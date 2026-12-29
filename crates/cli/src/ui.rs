@@ -3559,10 +3559,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             write_json(&mut stream, 200, &json!({ "ok": true, "data": { "term_id": req.term_id, "killed": true } })).await
         }
         ("GET", "/api/live/csv") => {
+            let sid = query_param(query, "session_id");
             let vars: Vec<String> = query_param(query, "vars")
                 .map(|s| s.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect())
                 .unwrap_or_default();
-            let resp = send_request(&state.pipe_name, &IpcRequest::HistoryDump { session_id: None, limit: 1024 }).await;
+            let resp = send_request(&state.pipe_name, &IpcRequest::HistoryDump { session_id: sid, limit: 1024 }).await;
             match resp {
                 Ok(r) if r.ok => {
                     let batches: Vec<SampleBatch> = r
@@ -3855,6 +3856,14 @@ fn open_native_file_dialog(kind: &str, initial_dir: Option<&str>) -> Option<Path
     }
 }
 
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
 fn build_csv(batches: &[SampleBatch], requested_vars: &[String]) -> String {
     let vars: Vec<String> = if !requested_vars.is_empty() {
         requested_vars.to_vec()
@@ -3880,8 +3889,8 @@ fn build_csv(batches: &[SampleBatch], requested_vars: &[String]) -> String {
         "source".into(),
     ];
     for v in &vars {
-        header.push(format!("{v}_raw"));
-        header.push(format!("{v}_val"));
+        header.push(csv_escape(&format!("{v}_raw")));
+        header.push(csv_escape(&format!("{v}_val")));
     }
     out.push_str(&header.join(","));
     out.push('\n');
@@ -3900,8 +3909,8 @@ fn build_csv(batches: &[SampleBatch], requested_vars: &[String]) -> String {
             if let Some(e) = b.entries.iter().find(|x| &x.variable == name) {
                 let raw_hex = e.raw_bytes.iter().map(|x| format!("{x:02x}")).collect::<String>();
                 let val_str = e.value.map(|v| format!("{}", v.as_f64())).unwrap_or_default();
-                cols.push(raw_hex);
-                cols.push(val_str);
+                cols.push(csv_escape(&raw_hex));
+                cols.push(csv_escape(&val_str));
             } else {
                 cols.push(String::new());
                 cols.push(String::new());

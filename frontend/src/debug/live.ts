@@ -871,6 +871,8 @@ export function renderWatchTables(): void {
 
 let pollInFlight = false;
 let userPausedPolling = false;
+let lastPollQuality = "valid";
+let memAddrUserEdited = false;
 
 export async function pollOnce(): Promise<void> {
   if (pollInFlight) return;
@@ -901,6 +903,13 @@ export async function pollOnce(): Promise<void> {
       return;
     }
     const { batch, bus_reads } = json.data;
+    const q = String(batch?.quality || "valid");
+    if (q !== "valid" && lastPollQuality === "valid") {
+      logEvent(`Live Watch 采样异常 (${q})，等待探针恢复…`, "error");
+    } else if (q === "valid" && lastPollQuality !== "valid") {
+      logEvent("Live Watch 采样已恢复。", "ok");
+    }
+    lastPollQuality = q;
     state.batches += 1;
     state.busReads += bus_reads || 0;
     const point: { t: number; values: Record<string, number> } = { t: Date.now(), values: {} };
@@ -946,6 +955,7 @@ export async function pollOnce(): Promise<void> {
 export function startPolling(fromUser = false): void {
   if (state.polling || !state.activeSession) return;
   if (fromUser) userPausedPolling = false;
+  lastPollQuality = "valid";
   state.polling = true;
   $("pollToggleBtn").textContent = "⏸";
   const ms = Math.max(50, Math.round(1000 / (Number($("hzSelect").value) || 10)));
@@ -1401,6 +1411,8 @@ let lastKnownState: boolean | null = null;
 export function resetLiveImpactPromptState(): void {
   skipLiveImpactPromptForSession = false;
   lastKnownState = null;
+  lastPollQuality = "valid";
+  memAddrUserEdited = false;
 }
 
 export function isDebugStateKnown(): boolean {
@@ -1635,14 +1647,36 @@ export async function refreshDisassembly(addrOverride?: number | null): Promise<
   }
 }
 
+function resolveDefaultMemoryAddress(): number {
+  if (typeof state.lastDebugSnapshot?.sp === "number" && state.lastDebugSnapshot.sp > 0) {
+    return (state.lastDebugSnapshot.sp >>> 0) & ~0xF;
+  }
+  const watchRam = allWatchVars().find((w) => typeof w.address === "number" && w.address >= 0x2000_0000 && w.address < 0x4000_0000);
+  if (watchRam && typeof watchRam.address === "number") {
+    return (watchRam.address >>> 0) & ~0xF;
+  }
+  const symRam = (state.symbolsCache || []).find((s: any) => typeof s.address === "number" && s.address >= 0x2000_0000 && s.address < 0x4000_0000);
+  if (symRam && typeof symRam.address === "number") {
+    return (symRam.address >>> 0) & ~0xF;
+  }
+  return 0x2000_0000;
+}
+
 export async function refreshMemoryDump(addrOverride?: number | null): Promise<void> {
   if (!state.activeSession) return;
   const body = $("memDumpBody");
   if (!body) return;
-  const raw = $("memAddrInput")?.value.trim() || "0x30000000";
-  const addr = addrOverride !== undefined && addrOverride !== null
-    ? addrOverride
-    : (parseAddressInput(raw) ?? 0x3000_0000);
+  const inp = $("memAddrInput") as HTMLInputElement | null;
+  let addr: number;
+  if (addrOverride !== undefined && addrOverride !== null) {
+    addr = addrOverride;
+  } else if (!memAddrUserEdited) {
+    addr = resolveDefaultMemoryAddress();
+    if (inp) inp.value = `0x${addr.toString(16).padStart(8, "0")}`;
+  } else {
+    const raw = inp?.value.trim() || "";
+    addr = parseAddressInput(raw) ?? resolveDefaultMemoryAddress();
+  }
   const length = Number($("memLenSelect")?.value) || 256;
   const width = Number($("memWidthSelect")?.value) || 8;
   const sidParam = state.activeSession?.session_id
@@ -2031,10 +2065,90 @@ export function initDebugEvents(): void {
     renderWatchTables();
     if (state.lastDebugSnapshot) renderCallStackLocals(state.lastDebugSnapshot);
   });
-  $("exportCsvBtn").addEventListener("click", () => {
-    const vars = allWatchVars().map((w) => w.name).join(",");
-    window.location.href = `/api/live/csv?vars=${encodeURIComponent(vars)}`;
-  });
+async function exportWatchCsv(): Promise<void> {
+  if (!state.activeSession) {
+    logEvent("请先进入调试会话后再导出 CSV。", "error");
+    return;
+  }
+  const pollKeys = allPollTargets().map((t) => t.key);
+  const params = new URLSearchParams();
+  if (state.activeSession?.session_id) params.set("session_id", String(state.activeSession.session_id));
+  if (pollKeys.length > 0) params.set("vars", pollKeys.join(","));
+  const url = `/api/live/csv${params.toString() ? `?${params.toString()}` : ""}`;
+  let csvText = "";
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        detail = errJson?.error?.message || detail;
+      } catch {
+        const txt = await res.text().catch(() => "");
+        if (txt) detail = txt.slice(0, 160);
+      }
+      const msg = `导出 CSV 失败: ${detail}`;
+      logEvent(msg, "error");
+      appendOutputLine(`[${tsNow()}] *** ${msg} ***`);
+      return;
+    }
+    csvText = await res.text();
+  } catch (err) {
+    const msg = `导出 CSV 失败: ${err}`;
+    logEvent(msg, "error");
+    appendOutputLine(`[${tsNow()}] *** ${msg} ***`);
+    return;
+  }
+  const lines = csvText.trim() ? csvText.trim().split(/\r?\n/) : [];
+  const rowCount = Math.max(0, lines.length - 1);
+  const now = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+  const filename = `mcu_watch_${stamp}.csv`;
+  const blob = new Blob(["\uFEFF" + csvText], { type: "text/csv;charset=utf-8" });
+
+  if (typeof (window as any).showSaveFilePicker === "function") {
+    try {
+      const handle = await (window as any).showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: "CSV 文件", accept: { "text/csv": [".csv"] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      logEvent(
+        rowCount === 0
+          ? `已导出 CSV（0 条采样，仅表头）: ${handle.name || filename}`
+          : `已导出 CSV (${rowCount} 条采样): ${handle.name || filename}`,
+        rowCount === 0 ? "info" : "ok",
+      );
+      return;
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        logEvent("已取消导出 CSV。", "info");
+        return;
+      }
+    }
+  }
+
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+  logEvent(
+    rowCount === 0
+      ? `已导出 CSV（0 条采样，仅表头），请确认 Live Watch 已开启采样。`
+      : `已导出 CSV (${rowCount} 条采样): ${filename}`,
+    rowCount === 0 ? "info" : "ok",
+  );
+}
+
+  $("exportCsvBtn").addEventListener("click", () => { void exportWatchCsv(); });
 
   $("symSearch").addEventListener("input", () => {
     if (state.symDebounce) clearTimeout(state.symDebounce);
@@ -2092,14 +2206,16 @@ export function initDebugEvents(): void {
   $("memSpBtn")?.addEventListener("click", () => {
     const sp = state.lastDebugSnapshot?.sp;
     if (sp != null && $("memAddrInput")) {
+      memAddrUserEdited = true;
       $("memAddrInput").value = `0x${sp.toString(16).padStart(8, "0")}`;
       refreshMemoryDump(sp);
     }
   });
   $("memLenSelect")?.addEventListener("change", () => refreshMemoryDump());
   $("memWidthSelect")?.addEventListener("change", () => refreshMemoryDump());
+  $("memAddrInput")?.addEventListener("input", () => { memAddrUserEdited = true; });
   $("memAddrInput")?.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key === "Enter") { e.preventDefault(); refreshMemoryDump(); }
+    if (e.key === "Enter") { e.preventDefault(); memAddrUserEdited = true; refreshMemoryDump(); }
   });
 
   // Wire Call Stack + Locals toolbar button & initial Periodic Window Update state

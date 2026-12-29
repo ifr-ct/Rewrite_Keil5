@@ -871,6 +871,7 @@ fn ui_server_serves_ide_and_runs_sim_live_tune_flow() {
     let (st, csv) = http_req_ext(port, "GET", "/api/live/csv?vars=tick,kp_shadow", None, &[]);
     assert_eq!(st, 200);
     assert!(csv.starts_with("seq,session_gen,"));
+    assert!(csv.lines().count() >= 2, "CSV must contain header + at least one sample row: {csv}");
 
     // Build cancel endpoint checks (token required, unknown job returns 404)
     let (st, _) = http_req_ext(port, "POST", "/api/project/build/cancel", Some(&json!({})), &[]);

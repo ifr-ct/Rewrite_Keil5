@@ -3575,6 +3575,8 @@
   }
   var pollInFlight = false;
   var userPausedPolling = false;
+  var lastPollQuality = "valid";
+  var memAddrUserEdited = false;
   async function pollOnce() {
     if (pollInFlight) return;
     const targets = allPollTargets();
@@ -3604,6 +3606,13 @@
         return;
       }
       const { batch, bus_reads } = json.data;
+      const q = String(batch?.quality || "valid");
+      if (q !== "valid" && lastPollQuality === "valid") {
+        logEvent(`Live Watch \u91C7\u6837\u5F02\u5E38 (${q})\uFF0C\u7B49\u5F85\u63A2\u9488\u6062\u590D\u2026`, "error");
+      } else if (q === "valid" && lastPollQuality !== "valid") {
+        logEvent("Live Watch \u91C7\u6837\u5DF2\u6062\u590D\u3002", "ok");
+      }
+      lastPollQuality = q;
       state.batches += 1;
       state.busReads += bus_reads || 0;
       const point = { t: Date.now(), values: {} };
@@ -3646,6 +3655,7 @@
   function startPolling(fromUser = false) {
     if (state.polling || !state.activeSession) return;
     if (fromUser) userPausedPolling = false;
+    lastPollQuality = "valid";
     state.polling = true;
     $("pollToggleBtn").textContent = "\u23F8";
     const ms = Math.max(50, Math.round(1e3 / (Number($("hzSelect").value) || 10)));
@@ -4058,6 +4068,8 @@
   function resetLiveImpactPromptState() {
     skipLiveImpactPromptForSession = false;
     lastKnownState = null;
+    lastPollQuality = "valid";
+    memAddrUserEdited = false;
   }
   function isDebugStateKnown() {
     return Boolean(
@@ -4255,12 +4267,35 @@
       ]));
     }
   }
+  function resolveDefaultMemoryAddress() {
+    if (typeof state.lastDebugSnapshot?.sp === "number" && state.lastDebugSnapshot.sp > 0) {
+      return state.lastDebugSnapshot.sp >>> 0 & ~15;
+    }
+    const watchRam = allWatchVars().find((w) => typeof w.address === "number" && w.address >= 536870912 && w.address < 1073741824);
+    if (watchRam && typeof watchRam.address === "number") {
+      return watchRam.address >>> 0 & ~15;
+    }
+    const symRam = (state.symbolsCache || []).find((s) => typeof s.address === "number" && s.address >= 536870912 && s.address < 1073741824);
+    if (symRam && typeof symRam.address === "number") {
+      return symRam.address >>> 0 & ~15;
+    }
+    return 536870912;
+  }
   async function refreshMemoryDump(addrOverride) {
     if (!state.activeSession) return;
     const body = $("memDumpBody");
     if (!body) return;
-    const raw = $("memAddrInput")?.value.trim() || "0x30000000";
-    const addr = addrOverride !== void 0 && addrOverride !== null ? addrOverride : parseAddressInput(raw) ?? 805306368;
+    const inp = $("memAddrInput");
+    let addr;
+    if (addrOverride !== void 0 && addrOverride !== null) {
+      addr = addrOverride;
+    } else if (!memAddrUserEdited) {
+      addr = resolveDefaultMemoryAddress();
+      if (inp) inp.value = `0x${addr.toString(16).padStart(8, "0")}`;
+    } else {
+      const raw = inp?.value.trim() || "";
+      addr = parseAddressInput(raw) ?? resolveDefaultMemoryAddress();
+    }
     const length = Number($("memLenSelect")?.value) || 256;
     const width = Number($("memWidthSelect")?.value) || 8;
     const sidParam = state.activeSession?.session_id ? `&session_id=${encodeURIComponent(state.activeSession.session_id)}` : "";
@@ -4626,9 +4661,84 @@
       renderWatchTables();
       if (state.lastDebugSnapshot) renderCallStackLocals(state.lastDebugSnapshot);
     });
+    async function exportWatchCsv() {
+      if (!state.activeSession) {
+        logEvent("\u8BF7\u5148\u8FDB\u5165\u8C03\u8BD5\u4F1A\u8BDD\u540E\u518D\u5BFC\u51FA CSV\u3002", "error");
+        return;
+      }
+      const pollKeys = allPollTargets().map((t2) => t2.key);
+      const params = new URLSearchParams();
+      if (state.activeSession?.session_id) params.set("session_id", String(state.activeSession.session_id));
+      if (pollKeys.length > 0) params.set("vars", pollKeys.join(","));
+      const url = `/api/live/csv${params.toString() ? `?${params.toString()}` : ""}`;
+      let csvText = "";
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            detail = errJson?.error?.message || detail;
+          } catch {
+            const txt = await res.text().catch(() => "");
+            if (txt) detail = txt.slice(0, 160);
+          }
+          const msg = `\u5BFC\u51FA CSV \u5931\u8D25: ${detail}`;
+          logEvent(msg, "error");
+          appendOutputLine(`[${tsNow()}] *** ${msg} ***`);
+          return;
+        }
+        csvText = await res.text();
+      } catch (err) {
+        const msg = `\u5BFC\u51FA CSV \u5931\u8D25: ${err}`;
+        logEvent(msg, "error");
+        appendOutputLine(`[${tsNow()}] *** ${msg} ***`);
+        return;
+      }
+      const lines = csvText.trim() ? csvText.trim().split(/\r?\n/) : [];
+      const rowCount = Math.max(0, lines.length - 1);
+      const now = /* @__PURE__ */ new Date();
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+      const filename = `mcu_watch_${stamp}.csv`;
+      const blob = new Blob(["\uFEFF" + csvText], { type: "text/csv;charset=utf-8" });
+      if (typeof window.showSaveFilePicker === "function") {
+        try {
+          const handle = await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: "CSV \u6587\u4EF6", accept: { "text/csv": [".csv"] } }]
+          });
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          logEvent(
+            rowCount === 0 ? `\u5DF2\u5BFC\u51FA CSV\uFF080 \u6761\u91C7\u6837\uFF0C\u4EC5\u8868\u5934\uFF09: ${handle.name || filename}` : `\u5DF2\u5BFC\u51FA CSV (${rowCount} \u6761\u91C7\u6837): ${handle.name || filename}`,
+            rowCount === 0 ? "info" : "ok"
+          );
+          return;
+        } catch (err) {
+          if (err?.name === "AbortError") {
+            logEvent("\u5DF2\u53D6\u6D88\u5BFC\u51FA CSV\u3002", "info");
+            return;
+          }
+        }
+      }
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 5e3);
+      logEvent(
+        rowCount === 0 ? `\u5DF2\u5BFC\u51FA CSV\uFF080 \u6761\u91C7\u6837\uFF0C\u4EC5\u8868\u5934\uFF09\uFF0C\u8BF7\u786E\u8BA4 Live Watch \u5DF2\u5F00\u542F\u91C7\u6837\u3002` : `\u5DF2\u5BFC\u51FA CSV (${rowCount} \u6761\u91C7\u6837): ${filename}`,
+        rowCount === 0 ? "info" : "ok"
+      );
+    }
     $("exportCsvBtn").addEventListener("click", () => {
-      const vars = allWatchVars().map((w) => w.name).join(",");
-      window.location.href = `/api/live/csv?vars=${encodeURIComponent(vars)}`;
+      void exportWatchCsv();
     });
     $("symSearch").addEventListener("input", () => {
       if (state.symDebounce) clearTimeout(state.symDebounce);
@@ -4681,15 +4791,20 @@
     $("memSpBtn")?.addEventListener("click", () => {
       const sp = state.lastDebugSnapshot?.sp;
       if (sp != null && $("memAddrInput")) {
+        memAddrUserEdited = true;
         $("memAddrInput").value = `0x${sp.toString(16).padStart(8, "0")}`;
         refreshMemoryDump(sp);
       }
     });
     $("memLenSelect")?.addEventListener("change", () => refreshMemoryDump());
     $("memWidthSelect")?.addEventListener("change", () => refreshMemoryDump());
+    $("memAddrInput")?.addEventListener("input", () => {
+      memAddrUserEdited = true;
+    });
     $("memAddrInput")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
+        memAddrUserEdited = true;
         refreshMemoryDump();
       }
     });

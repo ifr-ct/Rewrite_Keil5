@@ -829,6 +829,99 @@ fn bytes_to_words_le(bytes: &[u8], pad: u8) -> Vec<u32> {
         .collect()
 }
 
+fn dp_write_pipe<T: DapTransport>(pipe: &mut DapPipeline<T>, req: u8, val: u32) -> McuResult<()> {
+    let mut pkt = vec![CMD_TRANSFER, 0x00, 0x01, req];
+    pkt.extend_from_slice(&val.to_le_bytes());
+    let resp = pipe.send_sync(&pkt)?;
+    if resp.len() < 3 || (resp[2] & 0x07) != 1 {
+        return Err(dap_err(
+            FailureStage::FlashApply,
+            format!("SWD DP/AP write 0x{req:02x} failed: {:02x?}", &resp[..resp.len().min(4)]),
+        ));
+    }
+    Ok(())
+}
+
+fn clear_dp_errors_pipe<T: DapTransport>(pipe: &mut DapPipeline<T>) {
+    let mut pkt = vec![CMD_TRANSFER, 0x00, 0x01, REQ_DP_WRITE_ABORT];
+    pkt.extend_from_slice(&0x1Eu32.to_le_bytes());
+    let _ = pipe.send_sync(&pkt);
+}
+
+fn read_mem_32_pipe<T: DapTransport>(
+    pipe: &mut DapPipeline<T>,
+    mut addr: u32,
+    mut out: &mut [u32],
+) -> McuResult<()> {
+    let max_words = ((pipe.transport.packet_size().saturating_sub(6)) / 4).max(1);
+    while !out.is_empty() {
+        let max_bytes = 1024 - ((addr & 0x3FF) as usize);
+        let tar_words = (max_bytes / 4).max(1).min(out.len());
+        if dp_write_pipe(pipe, REQ_AP_WRITE_TAR, addr).is_err() {
+            clear_dp_errors_pipe(pipe);
+            if let Err(e) = dp_write_pipe(pipe, REQ_AP_WRITE_TAR, addr) {
+                clear_dp_errors_pipe(pipe);
+                return Err(e);
+            }
+        }
+        let mut read_off = 0usize;
+        while read_off < tar_words {
+            let cnt = (tar_words - read_off).min(max_words);
+            let mut pkt = vec![CMD_TRANSFER_BLOCK, 0x00];
+            pkt.extend_from_slice(&(cnt as u16).to_le_bytes());
+            pkt.push(REQ_AP_READ_DRW);
+            let expected_bytes = 4 + cnt * 4;
+            let chunk_addr = addr.wrapping_add((read_off * 4) as u32);
+            let resp = match pipe.send_sync(&pkt) {
+                Ok(r)
+                    if r.len() >= expected_bytes
+                        && (r[3] & 0x07) == 1
+                        && u16::from_le_bytes([r[1], r[2]]) as usize == cnt =>
+                {
+                    r
+                }
+                _ => {
+                    clear_dp_errors_pipe(pipe);
+                    if let Err(e) = dp_write_pipe(pipe, REQ_AP_WRITE_TAR, chunk_addr) {
+                        clear_dp_errors_pipe(pipe);
+                        return Err(e);
+                    }
+                    match pipe.send_sync(&pkt) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            clear_dp_errors_pipe(pipe);
+                            return Err(e);
+                        }
+                    }
+                }
+            };
+            if resp.len() < expected_bytes || (resp[3] & 0x07) != 1 {
+                clear_dp_errors_pipe(pipe);
+                return Err(dap_err(
+                    FailureStage::BusRead,
+                    format!("read_mem_32 @ 0x{chunk_addr:08x} failed"),
+                ));
+            }
+            let got = u16::from_le_bytes([resp[1], resp[2]]) as usize;
+            if got != cnt {
+                clear_dp_errors_pipe(pipe);
+                return Err(dap_err(
+                    FailureStage::BusRead,
+                    format!("read_mem_32 short read {got}/{cnt} @ 0x{chunk_addr:08x}"),
+                ));
+            }
+            for (i, slot) in out[read_off..read_off + cnt].iter_mut().enumerate() {
+                let b = &resp[4 + i * 4..8 + i * 4];
+                *slot = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            }
+            read_off += cnt;
+        }
+        addr = addr.wrapping_add((tar_words * 4) as u32);
+        out = &mut out[tar_words..];
+    }
+    Ok(())
+}
+
 pub struct FastCmsisDapSession {
     pipe: DapPipeline<HardwareDapTransport>,
     actual_speed_khz: u32,
@@ -923,23 +1016,12 @@ impl FastCmsisDapSession {
     }
 
     fn dp_write(&mut self, req: u8, val: u32) -> McuResult<()> {
-        let mut pkt = vec![CMD_TRANSFER, 0x00, 0x01, req];
-        pkt.extend_from_slice(&val.to_le_bytes());
-        let resp = self.pipe.send_sync(&pkt)?;
-        if resp.len() < 3 || (resp[2] & 0x07) != 1 {
-            return Err(dap_err(
-                FailureStage::FlashApply,
-                format!("SWD DP/AP write 0x{req:02x} failed: {:02x?}", &resp[..resp.len().min(4)]),
-            ));
-        }
-        Ok(())
+        dp_write_pipe(&mut self.pipe, req, val)
     }
 
     /// Clears DP sticky error flags after a transient SWD FAULT/WAIT/short transfer.
     fn clear_dp_errors(&mut self) {
-        let mut pkt = vec![CMD_TRANSFER, 0x00, 0x01, REQ_DP_WRITE_ABORT];
-        pkt.extend_from_slice(&0x1Eu32.to_le_bytes());
-        let _ = self.pipe.send_sync(&pkt);
+        clear_dp_errors_pipe(&mut self.pipe);
     }
 
     /// Re-runs SWD line reset and DP power-up after a link drop or HID packet desync.
@@ -1001,7 +1083,11 @@ impl FastCmsisDapSession {
             return Ok(v);
         }
         let _ = self.resync_swd();
-        self.read_mem_u32_once(addr)
+        let res = self.read_mem_u32_once(addr);
+        if res.is_err() {
+            self.clear_dp_errors();
+        }
+        res
     }
 
     fn write_mem_u32_once(&mut self, addr: u32, val: u32) -> McuResult<()> {
@@ -1031,7 +1117,11 @@ impl FastCmsisDapSession {
             return Ok(());
         }
         let _ = self.resync_swd();
-        self.write_mem_u32_once(addr, val)
+        let res = self.write_mem_u32_once(addr, val);
+        if res.is_err() {
+            self.clear_dp_errors();
+        }
+        res
     }
 
     /// Reads arbitrary unaligned byte slice using word-aligned `DAP_TransferBlock`.
@@ -1207,57 +1297,8 @@ impl FastCmsisDapSession {
         self.pipe.flush_pipeline()
     }
 
-    pub fn read_mem_32(&mut self, mut addr: u32, mut out: &mut [u32]) -> McuResult<()> {
-        let max_words = ((self.pipe.transport.packet_size().saturating_sub(6)) / 4).max(1);
-        while !out.is_empty() {
-            let max_bytes = 1024 - ((addr & 0x3FF) as usize);
-            let tar_words = (max_bytes / 4).max(1).min(out.len());
-            self.dp_write(REQ_AP_WRITE_TAR, addr)?;
-            let mut read_off = 0usize;
-            while read_off < tar_words {
-                let cnt = (tar_words - read_off).min(max_words);
-                let mut pkt = vec![CMD_TRANSFER_BLOCK, 0x00];
-                pkt.extend_from_slice(&(cnt as u16).to_le_bytes());
-                pkt.push(REQ_AP_READ_DRW);
-                let expected_bytes = 4 + cnt * 4;
-                let resp = match self.pipe.send_sync(&pkt) {
-                    Ok(r)
-                        if r.len() >= expected_bytes
-                            && (r[3] & 0x07) == 1
-                            && u16::from_le_bytes([r[1], r[2]]) as usize == cnt =>
-                    {
-                        r
-                    }
-                    _ => {
-                        self.clear_dp_errors();
-                        let chunk_addr = addr.wrapping_add((read_off * 4) as u32);
-                        self.dp_write(REQ_AP_WRITE_TAR, chunk_addr)?;
-                        self.pipe.send_sync(&pkt)?
-                    }
-                };
-                if resp.len() < expected_bytes || (resp[3] & 0x07) != 1 {
-                    return Err(dap_err(
-                        FailureStage::BusRead,
-                        format!("read_mem_32 @ 0x{addr:08x} failed"),
-                    ));
-                }
-                let got = u16::from_le_bytes([resp[1], resp[2]]) as usize;
-                if got != cnt {
-                    return Err(dap_err(
-                        FailureStage::BusRead,
-                        format!("read_mem_32 short read {got}/{cnt} @ 0x{addr:08x}"),
-                    ));
-                }
-                for (i, slot) in out[read_off..read_off + cnt].iter_mut().enumerate() {
-                    let b = &resp[4 + i * 4..8 + i * 4];
-                    *slot = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                }
-                read_off += cnt;
-            }
-            addr = addr.wrapping_add((tar_words * 4) as u32);
-            out = &mut out[tar_words..];
-        }
-        Ok(())
+    pub fn read_mem_32(&mut self, addr: u32, out: &mut [u32]) -> McuResult<()> {
+        read_mem_32_pipe(&mut self.pipe, addr, out)
     }
 
     pub fn reset_and_halt(&mut self) -> McuResult<()> {
@@ -2139,5 +2180,74 @@ mod tests {
         let v2_half = encode_fpb_comp(1, 0x0801_6452).unwrap();
         assert_eq!(decode_fpb_comp(1, v2_half), Some(0x0801_6452));
         assert_eq!(decode_fpb_comp(1, 0), None);
+    }
+
+    #[test]
+    fn read_mem_32_clears_sticky_error_so_subsequent_read_succeeds() {
+        struct StickyErrTransport {
+            tar: u32,
+            sticky_err: bool,
+            responses: VecDeque<McuResult<Vec<u8>>>,
+        }
+        impl DapTransport for StickyErrTransport {
+            fn packet_size(&self) -> usize { 64 }
+            fn packet_count(&self) -> usize { 1 }
+            fn transport_name(&self) -> &'static str { "sticky-mock" }
+            fn send_raw(&mut self, payload: &[u8]) -> McuResult<()> {
+                let resp = match payload[0] {
+                    CMD_TRANSFER => {
+                        let req = payload[3];
+                        let val = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                        if req == REQ_DP_WRITE_ABORT && (val & 0x1E) != 0 {
+                            self.sticky_err = false;
+                            vec![CMD_TRANSFER, 1, 1]
+                        } else if self.sticky_err {
+                            vec![CMD_TRANSFER, 0, 4] // FAULT while STICKYERR latched
+                        } else {
+                            if req == REQ_AP_WRITE_TAR {
+                                self.tar = val;
+                            }
+                            vec![CMD_TRANSFER, 1, 1]
+                        }
+                    }
+                    CMD_TRANSFER_BLOCK => {
+                        let cnt = u16::from_le_bytes([payload[2], payload[3]]) as usize;
+                        if self.sticky_err || (0x3000_0000..0x3000_1000).contains(&self.tar) {
+                            self.sticky_err = true;
+                            vec![CMD_TRANSFER_BLOCK, 0, 0, 4] // FAULT + latch STICKYERR
+                        } else {
+                            let mut r = vec![CMD_TRANSFER_BLOCK, payload[2], payload[3], 1];
+                            for i in 0..cnt {
+                                let w = self.tar.wrapping_add((i * 4) as u32) ^ 0xA5A5_0000;
+                                r.extend_from_slice(&w.to_le_bytes());
+                            }
+                            r
+                        }
+                    }
+                    other => vec![other, 0],
+                };
+                self.responses.push_back(Ok(resp));
+                Ok(())
+            }
+            fn recv_raw(&mut self, _timeout_ms: u32) -> McuResult<Vec<u8>> {
+                self.responses
+                    .pop_front()
+                    .unwrap_or_else(|| Err(dap_err(FailureStage::BusRead, "empty sticky-mock queue")))
+            }
+            fn drain(&mut self) {
+                self.responses.clear();
+            }
+        }
+
+        let mut pipe = DapPipeline::new(StickyErrTransport {
+            tar: 0,
+            sticky_err: false,
+            responses: VecDeque::new(),
+        });
+        let mut buf = [0u32; 1];
+        assert!(read_mem_32_pipe(&mut pipe, 0x3000_0000, &mut buf).is_err());
+        assert!(!pipe.transport.sticky_err, "STICKYERR must be cleared before returning Err");
+        read_mem_32_pipe(&mut pipe, 0x2000_02CC, &mut buf).unwrap();
+        assert_eq!(buf[0], 0x2000_02CC ^ 0xA5A5_0000);
     }
 }
