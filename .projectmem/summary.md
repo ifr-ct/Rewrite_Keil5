@@ -44,29 +44,29 @@ Windows-first embedded live debug, parameter tuning, and Keil/CMake interoperabi
 - No decisions logged yet.
 
 ## Notes
-- No notes logged yet.
+- New feature: feat: add Tauri v2 in-app auto-updater and bump desktop to v0.0.3 [crates/cli/src/ui.rs]
 
 ## Key files
 - `crates/live/src/manager.rs`
-- `crates/project/src/build.rs`
 - `crates/cli/ui/app.js`
+- `crates/project/src/build.rs`
+- `crates/cli/src/ui.rs`
 - `crates/cli/src/mcp.rs`
 - `main.c`
-- `crates/cli/src/ui.rs`
 - `frontend/src/editor/tabs.ts`
+- `crates/cli/ui/index.html`
 - `frontend/src/main.ts`
 - `frontend/src/debug/live.ts`
 - `frontend/src/project/project.ts`
+- `crates/desktop/tauri.conf.json`
 - `crates/cli/src/main.rs`
 - `manager.rs`
 - `crates/engine/src/model.rs`
 - `crates/daemon/src/pipe.rs`
 - `model.rs`
 - `cmake.rs`
-- `crates/cli/ui/index.html`
 - `acceptance_matrix.rs`
 - `frontend/test-find-startup.cjs`
-- `crates/cli/tests/ui_server.rs`
 
 ## Open questions
 - None logged yet.

@@ -241,7 +241,9 @@ pub fn run_command_build(
 
     let started = now_unix_ms();
     let t0 = std::time::Instant::now();
-    let output = Command::new(&disclosure.tool_path)
+    let mut cmd = Command::new(&disclosure.tool_path);
+    mcu_engine::hide_console_window(&mut cmd);
+    let output = cmd
         .args(args)
         .current_dir(&disclosure.working_dir)
         .output()
@@ -548,7 +550,9 @@ pub fn build_cmake(
 
     let started = now_unix_ms();
     let t0 = std::time::Instant::now();
-    let output = Command::new(&disclosure.tool_path)
+    let mut cmd = Command::new(&disclosure.tool_path);
+    mcu_engine::hide_console_window(&mut cmd);
+    let output = cmd
         .args(&args)
         .current_dir(&disclosure.working_dir)
         .output()
@@ -627,7 +631,9 @@ pub fn build_uvprojx_with_mode(
     let log_file = build_dir.join(format!("uv4-{started}.log"));
 
     let t0 = std::time::Instant::now();
-    let output = Command::new(&disclosure.tool_path)
+    let mut cmd = Command::new(&disclosure.tool_path);
+    mcu_engine::hide_console_window(&mut cmd);
+    let output = cmd
         .arg(mode.uv4_flag())
         .arg(uvprojx_path)
         .arg("-t")
@@ -669,7 +675,9 @@ pub fn flash_uv4(
     let log_file = log_dir.join(format!("uv4-flash-{started}.log"));
 
     let t0 = std::time::Instant::now();
-    let output = Command::new(&disclosure.tool_path)
+    let mut cmd = Command::new(&disclosure.tool_path);
+    mcu_engine::hide_console_window(&mut cmd);
+    let output = cmd
         .arg("-f")
         .arg(uvprojx_path)
         .arg("-t")

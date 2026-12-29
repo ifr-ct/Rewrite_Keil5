@@ -1,4 +1,5 @@
 import { getIconApi, initFileIcons, registerIconRefreshCallback } from "./core/fileIcons";
+import { getLocale, initI18n, setLocale, t, toggleLocale } from "./core/i18n";
 import { $, activateTab, api, appendOutputLine, logEvent, openOutputPanel, saveRunConfig, setBottomPanelOpen, setOutputText, state, tsNow } from "./core/state";
 import {
   initActivityBar,
@@ -112,6 +113,7 @@ function initEvents(): void {
   });
 
   $("panelToggleBtn").addEventListener("click", toggleBottomPanel);
+  $("langToggleBtn")?.addEventListener("click", toggleLocale);
   $("maximizePanelBtn").addEventListener("click", () => {
     const expanded = document.body.classList.toggle("panel-expanded");
     $("maximizePanelBtn").setAttribute("aria-pressed", String(expanded));
@@ -233,6 +235,7 @@ window.mcuStudio = {
   state,
   api,
   icons: getIconApi(),
+  i18n: { getLocale, setLocale, toggleLocale, t },
 };
 
 registerIconRefreshCallback(() => {
@@ -247,6 +250,7 @@ registerAllCommands();
 initActivityBar();
 initTabs();
 initTheme();
+initI18n();
 initFileIcons();
 initMonacoEditor();
 renderBreakpointsList();

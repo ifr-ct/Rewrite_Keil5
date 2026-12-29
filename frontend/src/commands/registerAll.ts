@@ -1,4 +1,5 @@
 import { openIconThemeDialog } from "../core/fileIcons";
+import { setLocale, toggleLocale } from "../core/i18n";
 import { $, activateTab, api, logEvent, openOutputPanel, setBottomPanelOpen, setOutputText, state, tsNow } from "../core/state";
 import { refreshGrants, toggleBottomPanel, toggleSidebar } from "../core/shell";
 import { commandRegistry } from "./registry";
@@ -117,6 +118,9 @@ export function registerAllCommands(): void {
     { id: "view.problems", category: "View", title: "Problems (问题)", run: () => bottomSwitch("btab-problems") },
     { id: "view.togglePanel", category: "View", title: "Toggle Bottom Panel", shortcut: "Ctrl+J", run: () => toggleBottomPanel() },
     { id: "view.iconTheme", category: "Preferences", title: "File Icon Theme (文件图标主题)…", run: () => openIconThemeDialog() },
+    { id: "view.toggleLocale", category: "Preferences", title: "Toggle Language (中文 / English)", run: () => toggleLocale() },
+    { id: "view.localeZh", category: "Preferences", title: "Language: 中文 (Chinese)", run: () => setLocale("zh") },
+    { id: "view.localeEn", category: "Preferences", title: "Language: English (英文)", run: () => setLocale("en") },
     { id: "view.toggleTheme", category: "View", title: "Toggle Dark / Light Theme", run: () => $("themeToggleBtn")?.click() },
 
     // Project

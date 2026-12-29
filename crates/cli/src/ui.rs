@@ -499,7 +499,9 @@ impl EmbeddedUiHandle {
             if let Some(pid) = pid_opt {
                 #[cfg(windows)]
                 {
-                    let _ = Command::new("taskkill")
+                    let mut cmd = Command::new("taskkill");
+                    mcu_engine::hide_console_window(&mut cmd);
+                    let _ = cmd
                         .args(["/PID", &pid.to_string(), "/T", "/F"])
                         .output();
                 }
@@ -534,9 +536,11 @@ pub async fn run_ui_server(pipe_name: String, port: u16, open_browser: bool) -> 
 
     if open_browser {
         #[cfg(windows)]
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn();
+        {
+            let mut cmd = std::process::Command::new("cmd");
+            mcu_engine::hide_console_window(&mut cmd);
+            let _ = cmd.args(["/C", "start", "", &url]).spawn();
+        }
     }
 
     serve_listener(listener, state).await;
@@ -2057,7 +2061,9 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             let log_bg = log_file.clone();
             tokio::task::spawn_blocking(move || {
                 let t0 = Instant::now();
-                let spawn_res = Command::new(&disc_bg.tool_path)
+                let mut cmd = Command::new(&disc_bg.tool_path);
+                mcu_engine::hide_console_window(&mut cmd);
+                let spawn_res = cmd
                     .arg(build_mode.uv4_flag())
                     .arg(&proj_bg)
                     .arg("-t")
@@ -2160,7 +2166,9 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             if let Some(pid) = pid_opt {
                 #[cfg(windows)]
                 {
-                    let _ = Command::new("taskkill")
+                    let mut cmd = Command::new("taskkill");
+                    mcu_engine::hide_console_window(&mut cmd);
+                    let _ = cmd
                         .args(["/PID", &pid.to_string(), "/T", "/F"])
                         .output();
                 }

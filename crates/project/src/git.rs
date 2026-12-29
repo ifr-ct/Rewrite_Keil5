@@ -111,6 +111,7 @@ pub struct GitBranchResult {
 fn git_cmd(cwd: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("-c").arg("core.quotepath=false").current_dir(cwd);
+    mcu_engine::hide_console_window(&mut cmd);
     cmd
 }
 

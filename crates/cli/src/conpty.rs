@@ -426,7 +426,9 @@ mod win {
                 }
             }
             if self.pid != 0 {
-                let _ = std::process::Command::new("taskkill")
+                let mut cmd = std::process::Command::new("taskkill");
+                mcu_engine::hide_console_window(&mut cmd);
+                let _ = cmd
                     .args(["/PID", &self.pid.to_string(), "/T", "/F"])
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())

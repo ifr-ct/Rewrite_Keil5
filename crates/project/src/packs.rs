@@ -421,11 +421,14 @@ pub fn parse_pack_filename(path: &Path) -> Option<(String, String, String)> {
 
 fn check_zip_entries_safe(pack_file: &Path) -> McuResult<()> {
     #[cfg(windows)]
-    let out = Command::new("tar.exe")
-        .arg("-tf")
-        .arg(pack_file)
-        .output()
-        .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
+    let out = {
+        let mut cmd = Command::new("tar.exe");
+        mcu_engine::hide_console_window(&mut cmd);
+        cmd.arg("-tf")
+            .arg(pack_file)
+            .output()
+            .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?
+    };
     #[cfg(not(windows))]
     let out = Command::new("unzip")
         .args(["-Z1"])
@@ -480,7 +483,9 @@ fn check_zip_entries_safe(pack_file: &Path) -> McuResult<()> {
 fn extract_archive(pack_file: &Path, staging: &Path) -> McuResult<()> {
     #[cfg(windows)]
     {
-        let tar_out = Command::new("tar.exe")
+        let mut tar_cmd = Command::new("tar.exe");
+        mcu_engine::hide_console_window(&mut tar_cmd);
+        let tar_out = tar_cmd
             .arg("-xf")
             .arg(pack_file)
             .arg("-C")
@@ -495,7 +500,9 @@ fn extract_archive(pack_file: &Path, staging: &Path) -> McuResult<()> {
         let tmp_zip = staging.with_extension("zip");
         std::fs::copy(pack_file, &tmp_zip)
             .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
-        let ps_out = Command::new("powershell")
+        let mut ps_cmd = Command::new("powershell");
+        mcu_engine::hide_console_window(&mut ps_cmd);
+        let ps_out = ps_cmd
             .args([
                 "-NoProfile",
                 "-Command",
@@ -734,7 +741,9 @@ pub fn download_and_install_pack(url: &str, pack_root: &Path) -> McuResult<Insta
     #[cfg(not(windows))]
     let curl_bin = "curl";
 
-    let out = Command::new(curl_bin)
+    let mut cmd = Command::new(curl_bin);
+    mcu_engine::hide_console_window(&mut cmd);
+    let out = cmd
         .args([
             "-fsSL",
             "--retry",
@@ -866,7 +875,9 @@ pub fn fetch_online_pack_index() -> McuResult<Vec<PackCatalogEntry>> {
     #[cfg(not(windows))]
     let curl_bin = "curl";
 
-    let out = Command::new(curl_bin)
+    let mut cmd = Command::new(curl_bin);
+    mcu_engine::hide_console_window(&mut cmd);
+    let out = cmd
         .args([
             "-fsSL",
             "--connect-timeout",

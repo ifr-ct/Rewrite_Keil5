@@ -147,9 +147,9 @@
   };
   function parseHexOpt(s) {
     if (!s) return void 0;
-    const t = s.trim();
-    if (!t) return void 0;
-    const n = Number.parseInt(t, t.toLowerCase().startsWith("0x") ? 16 : 10);
+    const t2 = s.trim();
+    if (!t2) return void 0;
+    const n = Number.parseInt(t2, t2.toLowerCase().startsWith("0x") ? 16 : 10);
     return Number.isFinite(n) && n >= 0 ? n : void 0;
   }
   function resolveEffectiveRunConfig() {
@@ -624,24 +624,24 @@
     if (!box) return;
     box.replaceChildren();
     const sampleFiles = ["main.c", "ctrl.cpp", "app.h", "startup.s", "demo.axf"];
-    for (const t of themesList) {
-      const active = t.id === activeThemeId;
-      const srcLabel = t.source === "builtin" ? "\u5185\u7F6E" : t.source === "vscode" ? "VS Code \u6269\u5C55" : "\u81EA\u5B9A\u4E49\u5BFC\u5165";
+    for (const t2 of themesList) {
+      const active = t2.id === activeThemeId;
+      const srcLabel = t2.source === "builtin" ? "\u5185\u7F6E" : t2.source === "vscode" ? "VS Code \u6269\u5C55" : "\u81EA\u5B9A\u4E49\u5BFC\u5165";
       const row = el("div", { class: active ? "icon-theme-item active" : "icon-theme-item" }, [
         el("button", {
           type: "button",
           class: "icon-theme-select-btn",
           onclick: async () => {
-            await applyIconTheme(t.id, true);
+            await applyIconTheme(t2.id, true);
             renderThemePickerList();
-            logEvent(`File icon theme: ${t.label}`, "ok");
+            logEvent(`File icon theme: ${t2.label}`, "ok");
           }
         }, [
-          el("span", { class: "icon-theme-name", text: `${active ? "\u2713 " : ""}${t.label}` }),
-          el("span", { class: "muted small", text: `${srcLabel}${t.has_folder_icons ? " \xB7 \u542B\u6587\u4EF6\u5939\u56FE\u6807" : ""}` })
+          el("span", { class: "icon-theme-name", text: `${active ? "\u2713 " : ""}${t2.label}` }),
+          el("span", { class: "muted small", text: `${srcLabel}${t2.has_folder_icons ? " \xB7 \u542B\u6587\u4EF6\u5939\u56FE\u6807" : ""}` })
         ])
       ]);
-      if (t.removable) {
+      if (t2.removable) {
         row.appendChild(el("button", {
           type: "button",
           class: "btn btn-xs btn-danger",
@@ -650,11 +650,11 @@
             e.stopPropagation();
             const { json } = await api("/api/ui/icon-themes/remove", {
               method: "POST",
-              body: JSON.stringify({ id: t.id })
+              body: JSON.stringify({ id: t2.id })
             });
             if (json.ok) {
               themesList = json.data?.themes || [];
-              if (activeThemeId === t.id) await applyIconTheme("vs-seti", true);
+              if (activeThemeId === t2.id) await applyIconTheme("vs-seti", true);
               renderThemePickerList();
             }
           }
@@ -765,6 +765,450 @@
     };
   }
 
+  // src/core/i18n.ts
+  var STORAGE_KEY = "mcu-ide-locale";
+  var PAIRS = [
+    // Top Menubar Triggers
+    ["File", "\u6587\u4EF6", "File"],
+    ["Edit", "\u7F16\u8F91", "Edit"],
+    ["View", "\u89C6\u56FE", "View"],
+    ["Project", "\u5DE5\u7A0B", "Project"],
+    ["Flash", "\u70E7\u5F55", "Flash"],
+    ["Debug", "\u8C03\u8BD5", "Debug"],
+    ["Peripherals", "\u5916\u8BBE", "Peripherals"],
+    ["Tools", "\u5DE5\u5177", "Tools"],
+    ["Git", "Git", "Git"],
+    ["Window", "\u7A97\u53E3", "Window"],
+    ["Help", "\u5E2E\u52A9", "Help"],
+    // File Menu
+    ["New File\u2026", "\u65B0\u5EFA\u6587\u4EF6\u2026", "New File\u2026"],
+    ["Open Project\u2026", "\u6253\u5F00\u5DE5\u7A0B\u2026", "Open Project\u2026"],
+    ["Open File\u2026", "\u6253\u5F00\u6587\u4EF6\u2026", "Open File\u2026"],
+    ["Save", "\u4FDD\u5B58", "Save"],
+    ["Save All", "\u5168\u90E8\u4FDD\u5B58", "Save All"],
+    ["Close Current Tab", "\u5173\u95ED\u5F53\u524D\u6807\u7B7E\u9875", "Close Current Tab"],
+    ["Close All Tabs", "\u5173\u95ED\u6240\u6709\u6807\u7B7E\u9875", "Close All Tabs"],
+    ["Export Live CSV\u2026", "\u5BFC\u51FA\u5B9E\u65F6 CSV\u2026", "Export Live CSV\u2026"],
+    // Edit Menu
+    ["Find\u2026", "\u67E5\u627E\u2026", "Find\u2026"],
+    ["Replace\u2026", "\u66FF\u6362\u2026", "Replace\u2026"],
+    ["Find in Files\u2026", "\u5728\u6587\u4EF6\u4E2D\u67E5\u627E\u2026", "Find in Files\u2026"],
+    ["Go to Line\u2026", "\u8DF3\u8F6C\u5230\u884C\u2026", "Go to Line\u2026"],
+    ["Go to Definition", "\u8DF3\u8F6C\u5230\u5B9A\u4E49", "Go to Definition"],
+    ["Go to Definition / Header", "\u8DF3\u8F6C\u5230\u5B9A\u4E49 / \u5934\u6587\u4EF6", "Go to Definition / Header"],
+    ["Go to Symbol in File\u2026", "\u8DF3\u8F6C\u5230\u6587\u4EF6\u7B26\u53F7\u2026", "Go to Symbol in File\u2026"],
+    ["Navigate Back", "\u540E\u9000", "Navigate Back"],
+    ["Navigate Forward", "\u524D\u8FDB", "Navigate Forward"],
+    // View Menu
+    ["Project Explorer", "\u5DE5\u7A0B\u8D44\u6E90\u7BA1\u7406\u5668", "Project Explorer"],
+    ["Toggle Side Bar", "\u5207\u6362\u4FA7\u8FB9\u680F", "Toggle Side Bar"],
+    ["Toggle Primary Side Bar", "\u5207\u6362\u4E3B\u4FA7\u8FB9\u680F", "Toggle Primary Side Bar"],
+    ["Symbols (ELF/AXF)", "\u7B26\u53F7\u6D4F\u89C8\u5668 (ELF/AXF)", "Symbols (ELF/AXF)"],
+    ["Peripheral Registers (SVD)", "\u5916\u8BBE\u5BC4\u5B58\u5668 (SVD)", "Peripheral Registers (SVD)"],
+    ["Git Source Control", "Git \u6E90\u4EE3\u7801\u7BA1\u7406", "Git Source Control"],
+    ["CMSIS Packs / RTE", "CMSIS \u8F6F\u4EF6\u5305 / RTE", "CMSIS Packs / RTE"],
+    ["Build Output", "\u6784\u5EFA\u8F93\u51FA", "Build Output"],
+    ["Terminal (PowerShell / CMD)", "\u7EC8\u7AEF (PowerShell / CMD)", "Terminal (PowerShell / CMD)"],
+    ["Call Stack Window", "\u8C03\u7528\u6808\u7A97\u53E3", "Call Stack Window"],
+    ["SWO/ITM Trace", "SWO/ITM \u8DDF\u8E2A", "SWO/ITM Trace"],
+    ["Problems (\u95EE\u9898)", "\u95EE\u9898", "Problems"],
+    ["Periodic Window Update", "\u5468\u671F\u5237\u65B0\u8C03\u8BD5\u7A97\u53E3", "Periodic Window Update"],
+    ["\u2713 Periodic Window Update", "\u2713 \u5468\u671F\u5237\u65B0\u8C03\u8BD5\u7A97\u53E3", "\u2713 Periodic Window Update"],
+    ["Toggle Bottom Panel", "\u5207\u6362\u5E95\u90E8\u9762\u677F", "Toggle Bottom Panel"],
+    ["File Icon Theme (\u6587\u4EF6\u56FE\u6807\u4E3B\u9898)\u2026", "\u6587\u4EF6\u56FE\u6807\u4E3B\u9898\u2026", "File Icon Theme\u2026"],
+    ["Toggle Dark / Light Theme", "\u5207\u6362\u660E\u6697\u4E3B\u9898", "Toggle Dark / Light Theme"],
+    ["Switch Language (\u4E2D / EN)", "\u5207\u6362\u8BED\u8A00\uFF1A\u82F1\u6587 (EN)", "Switch Language: Chinese (\u4E2D)"],
+    // Project Menu
+    ["Options for Target\u2026", "\u76EE\u6807\u9009\u9879\u2026", "Options for Target\u2026"],
+    ["Target Driver Setup\u2026", "\u8C03\u8BD5\u9A71\u52A8\u8BBE\u7F6E\u2026", "Target Driver Setup\u2026"],
+    ["New Project Group\u2026", "\u65B0\u5EFA\u5DE5\u7A0B\u7EC4\u2026", "New Project Group\u2026"],
+    ["Add File to Group\u2026", "\u6DFB\u52A0\u6587\u4EF6\u5230\u7EC4\u2026", "Add File to Group\u2026"],
+    ["Migrate Keil \u2192 CMake\u2026", "Keil \u8FC1\u79FB\u81F3 CMake\u2026", "Migrate Keil \u2192 CMake\u2026"],
+    ["Build Target", "\u6784\u5EFA\u76EE\u6807", "Build Target"],
+    ["Rebuild All Target Files", "\u91CD\u65B0\u6784\u5EFA\u5168\u90E8", "Rebuild All Target Files"],
+    ["Clean Targets", "\u6E05\u7406\u76EE\u6807\u4EA7\u7269", "Clean Targets"],
+    ["Stop Build", "\u7EC8\u6B62\u6784\u5EFA", "Stop Build"],
+    ["Rebuild C/C++ Index", "\u91CD\u5EFA C/C++ \u7D22\u5F15", "Rebuild C/C++ Index"],
+    ["Generate compile_commands.json", "\u751F\u6210 compile_commands.json", "Generate compile_commands.json"],
+    // Flash Menu
+    ["Download (\u70E7\u5F55\u4E0B\u8F7D)\u2026", "\u4E0B\u8F7D\u70E7\u5F55\u2026", "Download\u2026"],
+    ["Download Plan (Read-Only)\u2026", "\u4E0B\u8F7D\u8BA1\u5212\uFF08\u53EA\u8BFB\uFF09\u2026", "Download Plan (Read-Only)\u2026"],
+    ["Erase Flash (\u64E6\u9664\u82AF\u7247)\u2026", "\u64E6\u9664 Flash\u2026", "Erase Flash\u2026"],
+    ["Configure Flash Tools\u2026", "\u914D\u7F6E\u70E7\u5F55\u5DE5\u5177\u2026", "Configure Flash Tools\u2026"],
+    // Debug Menu
+    ["Start / Stop Live Debug", "\u5F00\u59CB / \u505C\u6B62\u8C03\u8BD5", "Start / Stop Live Debug"],
+    ["Halt Core (\u6682\u505C)", "\u6682\u505C\u6838\u5FC3", "Halt Core"],
+    ["Reset CPU (\u91CD\u7F6E\u5E76\u505C\u6838)", "\u590D\u4F4D\u5E76\u505C\u6838", "Reset CPU (Halt)"],
+    ["Reset & Run (\u91CD\u7F6E\u5E76\u8FD0\u884C)", "\u590D\u4F4D\u5E76\u8FD0\u884C", "Reset & Run"],
+    ["Run / Continue (\u7EE7\u7EED)", "\u8FD0\u884C / \u7EE7\u7EED", "Run / Continue"],
+    ["Step Over (\u5355\u6B65\u8DF3\u8FC7)", "\u5355\u6B65\u8DF3\u8FC7", "Step Over"],
+    ["Step Into (\u5355\u6B65\u8DF3\u5165)", "\u5355\u6B65\u8DF3\u5165", "Step Into"],
+    ["Step Out (\u5355\u6B65\u8DF3\u51FA)", "\u5355\u6B65\u8DF3\u51FA", "Step Out"],
+    ["Run to Cursor Line (\u8FD0\u884C\u5230\u5149\u6807\u884C)", "\u8FD0\u884C\u5230\u5149\u6807\u884C", "Run to Cursor Line"],
+    ["Step Instruction (\u6C47\u7F16\u5355\u6B65)", "\u6C47\u7F16\u5355\u6B65", "Step Instruction"],
+    ["Toggle Breakpoint", "\u5207\u6362\u65AD\u70B9", "Toggle Breakpoint"],
+    ["Call Stack & Locals", "\u8C03\u7528\u6808\u4E0E\u5C40\u90E8\u53D8\u91CF", "Call Stack & Locals"],
+    ["Disassembly Window (\u53CD\u6C47\u7F16)", "\u53CD\u6C47\u7F16\u7A97\u53E3", "Disassembly Window"],
+    ["Memory Window (\u5185\u5B58)", "\u5185\u5B58\u7A97\u53E3", "Memory Window"],
+    // Peripherals / Tools / Git / Window / Help Menus
+    ["System Viewer (CMSIS-SVD)", "\u7CFB\u7EDF\u5916\u8BBE\u89C6\u56FE (CMSIS-SVD)", "System Viewer (CMSIS-SVD)"],
+    ["Refresh SVD Registers", "\u5237\u65B0 SVD \u5BC4\u5B58\u5668", "Refresh SVD Registers"],
+    ["New PowerShell Terminal", "\u65B0\u5EFA PowerShell \u7EC8\u7AEF", "New PowerShell Terminal"],
+    ["New CMD Terminal", "\u65B0\u5EFA CMD \u7EC8\u7AEF", "New CMD Terminal"],
+    ["Split Active Terminal", "\u62C6\u5206\u5F53\u524D\u7EC8\u7AEF", "Split Active Terminal"],
+    ["Command Palette\u2026", "\u547D\u4EE4\u9762\u677F\u2026", "Command Palette\u2026"],
+    ["Quick Open File / Symbol\u2026", "\u5FEB\u901F\u6253\u5F00\u6587\u4EF6 / \u7B26\u53F7\u2026", "Quick Open File / Symbol\u2026"],
+    ["MCP Authorization Queue", "MCP \u6388\u6743\u961F\u5217", "MCP Authorization Queue"],
+    ["Refresh USB Probes", "\u5237\u65B0 USB \u63A2\u9488", "Refresh USB Probes"],
+    ["Source Control", "\u6E90\u4EE3\u7801\u7BA1\u7406", "Source Control"],
+    ["New Branch\u2026", "\u65B0\u5EFA\u5206\u652F\u2026", "New Branch\u2026"],
+    ["Reset Panel Layout", "\u91CD\u7F6E\u9762\u677F\u5E03\u5C40", "Reset Panel Layout"],
+    ["Close All Editor Tabs", "\u5173\u95ED\u6240\u6709\u7F16\u8F91\u6807\u7B7E", "Close All Editor Tabs"],
+    ["Focus Editor", "\u805A\u7126\u7F16\u8F91\u5668", "Focus Editor"],
+    ["Focus Terminal", "\u805A\u7126\u7EC8\u7AEF", "Focus Terminal"],
+    ["Doctor / Environment Info", "\u73AF\u5883\u8BCA\u65AD\u4FE1\u606F", "Doctor / Environment Info"],
+    ["Keyboard Shortcuts", "\u5FEB\u6377\u952E\u5217\u8868", "Keyboard Shortcuts"],
+    ["About Rust MCU Studio", "\u5173\u4E8E Rust MCU Studio", "About Rust MCU Studio"],
+    // Topbar & Debug Controls
+    ["\u6587\u4EF6\u4E0E\u4F1A\u8BDD", "\u6587\u4EF6\u4E0E\u4F1A\u8BDD", "File & Session"],
+    ["\u5DE5\u7A0B\u4E0E\u6784\u5EFA", "\u5DE5\u7A0B\u4E0E\u6784\u5EFA", "Project & Build"],
+    ["\u8C03\u8BD5\u63A7\u5236", "\u8C03\u8BD5\u63A7\u5236", "Debug Controls"],
+    ["\u4E3B\u83DC\u5355", "\u4E3B\u83DC\u5355", "Main Menu"],
+    ["\u4FA7\u680F\u5207\u6362", "\u4FA7\u680F\u5207\u6362", "Activity Bar"],
+    ["\u65B0\u5EFA\u6587\u4EF6", "\u65B0\u5EFA\u6587\u4EF6", "New File"],
+    ["\u6253\u5F00\u5DE5\u7A0B", "\u6253\u5F00\u5DE5\u7A0B", "Open Project"],
+    ["\u4FDD\u5B58", "\u4FDD\u5B58", "Save"],
+    ["\u4FDD\u5B58 (Ctrl+S)", "\u4FDD\u5B58 (Ctrl+S)", "Save (Ctrl+S)"],
+    ["\u5168\u90E8\u4FDD\u5B58", "\u5168\u90E8\u4FDD\u5B58", "Save All"],
+    ["\u540E\u9000 (Alt+\u2190)", "\u540E\u9000 (Alt+\u2190)", "Back (Alt+\u2190)"],
+    ["\u524D\u8FDB (Alt+\u2192)", "\u524D\u8FDB (Alt+\u2192)", "Forward (Alt+\u2192)"],
+    ["\u67E5\u627E (Ctrl+F)", "\u67E5\u627E (Ctrl+F)", "Find (Ctrl+F)"],
+    ["\u5FEB\u901F\u6253\u5F00 (Ctrl+P)", "\u5FEB\u901F\u6253\u5F00 (Ctrl+P)", "Quick Open (Ctrl+P)"],
+    ["\u547D\u4EE4", "\u547D\u4EE4", "Commands"],
+    ["\u5F00\u59CB\u8C03\u8BD5", "\u5F00\u59CB\u8C03\u8BD5", "Start Debug"],
+    ["\u9000\u51FA\u8C03\u8BD5", "\u9000\u51FA\u8C03\u8BD5", "Stop Debug"],
+    ["\u4E0D\u505C\u673A\u8C03\u8BD5", "\u4E0D\u505C\u673A\u8C03\u8BD5", "Live Debug"],
+    ["\u505C\u673A\u8C03\u8BD5", "\u505C\u673A\u8C03\u8BD5", "Halt Debug"],
+    ["\u5F00\u59CB\u8C03\u8BD5 - \u4E0D\u505C\u673A\u8C03\u8BD5 (Ctrl+F5)", "\u5F00\u59CB\u8C03\u8BD5 - \u4E0D\u505C\u673A\u8C03\u8BD5 (Ctrl+F5)", "Start Live Debug (Ctrl+F5)"],
+    ["\u9009\u62E9\u8C03\u8BD5\u542F\u52A8\u6A21\u5F0F", "\u9009\u62E9\u8C03\u8BD5\u542F\u52A8\u6A21\u5F0F", "Select Debug Mode"],
+    ["\u8C03\u8BD5\u542F\u52A8\u6A21\u5F0F", "\u8C03\u8BD5\u542F\u52A8\u6A21\u5F0F", "Debug Start Mode"],
+    ["\u5207\u6362\u5E95\u90E8\u9762\u677F (Ctrl+J)", "\u5207\u6362\u5E95\u90E8\u9762\u677F (Ctrl+J)", "Toggle Bottom Panel (Ctrl+J)"],
+    ["\u5207\u6362\u660E\u6697\u4E3B\u9898", "\u5207\u6362\u660E\u6697\u4E3B\u9898", "Toggle Theme"],
+    ["\u5207\u6362\u4E2D\u82F1\u6587", "\u5207\u6362\u8BED\u8A00 (\u4E2D/EN)", "Switch Language (EN/\u4E2D)"],
+    ["\u6784\u5EFA", "\u6784\u5EFA", "Build"],
+    ["\u6784\u5EFA (F7)", "\u6784\u5EFA (F7)", "Build (F7)"],
+    ["\u91CD\u5EFA", "\u91CD\u5EFA", "Rebuild"],
+    ["\u91CD\u5EFA\u5168\u90E8", "\u91CD\u5EFA\u5168\u90E8", "Rebuild All"],
+    ["\u6E05\u7406", "\u6E05\u7406", "Clean"],
+    ["\u6E05\u7406\u4EA7\u7269", "\u6E05\u7406\u4EA7\u7269", "Clean"],
+    ["\u23F9 \u7EC8\u6B62", "\u23F9 \u7EC8\u6B62", "\u23F9 Stop"],
+    ["\u7EC8\u6B62\u5F53\u524D\u6784\u5EFA", "\u7EC8\u6B62\u5F53\u524D\u6784\u5EFA", "Stop Build"],
+    ["\u4E0B\u8F7D", "\u4E0B\u8F7D", "Download"],
+    ["\u4E0B\u8F7D (F8)", "\u4E0B\u8F7D (F8)", "Download (F8)"],
+    ["\u8BA1\u5212", "\u8BA1\u5212", "Plan"],
+    ["\u53EA\u8BFB\u4E0B\u8F7D\u8BA1\u5212", "\u53EA\u8BFB\u4E0B\u8F7D\u8BA1\u5212", "Flash Plan (Read-Only)"],
+    ["\u76EE\u6807\u9009\u9879", "\u76EE\u6807\u9009\u9879", "Options"],
+    ["\u76EE\u6807\u9009\u9879 (Alt+F7)", "\u76EE\u6807\u9009\u9879 (Alt+F7)", "Options for Target (Alt+F7)"],
+    ["\u7EE7\u7EED", "\u7EE7\u7EED", "Continue"],
+    ["\u7EE7\u7EED / \u8FD0\u884C (F5)", "\u7EE7\u7EED / \u8FD0\u884C (F5)", "Continue (F5)"],
+    ["\u6682\u505C", "\u6682\u505C", "Pause"],
+    ["\u6682\u505C\u6267\u884C\u5E76\u505C\u6838\uFF0C\u4FDD\u6301\u8C03\u8BD5\u8FDE\u63A5 (F6)", "\u6682\u505C\u6267\u884C\u5E76\u505C\u6838\uFF0C\u4FDD\u6301\u8C03\u8BD5\u8FDE\u63A5 (F6)", "Pause Core (F6)"],
+    ["\u8DF3\u8FC7", "\u8DF3\u8FC7", "Step Over"],
+    ["\u5355\u6B65\u8DF3\u8FC7 (F10)", "\u5355\u6B65\u8DF3\u8FC7 (F10)", "Step Over (F10)"],
+    ["\u8DF3\u5165", "\u8DF3\u5165", "Step Into"],
+    ["\u5355\u6B65\u8DF3\u5165 (F11)", "\u5355\u6B65\u8DF3\u5165 (F11)", "Step Into (F11)"],
+    ["\u8DF3\u51FA", "\u8DF3\u51FA", "Step Out"],
+    ["\u5355\u6B65\u8DF3\u51FA / Step Out (Shift+F11)", "\u5355\u6B65\u8DF3\u51FA (Shift+F11)", "Step Out (Shift+F11)"],
+    ["\u5355\u6B65\u8DF3\u51FA (Shift+F11)", "\u5355\u6B65\u8DF3\u51FA (Shift+F11)", "Step Out (Shift+F11)"],
+    ["\u5230\u5149\u6807", "\u5230\u5149\u6807", "Run to Cursor"],
+    ["\u8FD0\u884C\u5230\u5149\u6807\u884C / Run to Cursor Line (Ctrl+F10)", "\u8FD0\u884C\u5230\u5149\u6807\u884C (Ctrl+F10)", "Run to Cursor Line (Ctrl+F10)"],
+    ["\u8FD0\u884C\u5230\u5149\u6807\u884C (Ctrl+F10)", "\u8FD0\u884C\u5230\u5149\u6807\u884C (Ctrl+F10)", "Run to Cursor Line (Ctrl+F10)"],
+    ["\u6307\u4EE4", "\u6307\u4EE4", "Step Inst"],
+    ["\u6C47\u7F16\u5355\u6B65 (\u5355\u6761\u6307\u4EE4)", "\u6C47\u7F16\u5355\u6B65\uFF08\u5355\u6761\u6307\u4EE4\uFF09", "Step Instruction"],
+    ["\u590D\u4F4D", "\u590D\u4F4D", "Reset"],
+    ["\u590D\u4F4D\u5E76\u505C\u6838 (Ctrl+Shift+F5)", "\u590D\u4F4D\u5E76\u505C\u6838 (Ctrl+Shift+F5)", "Reset & Halt (Ctrl+Shift+F5)"],
+    ["\u505C\u6B62", "\u505C\u6B62", "Stop"],
+    ["\u505C\u6B62\u8C03\u8BD5\u5E76\u65AD\u5F00\u4F1A\u8BDD (Ctrl+F5)", "\u505C\u6B62\u8C03\u8BD5\u5E76\u65AD\u5F00\u4F1A\u8BDD (Ctrl+F5)", "Stop Debug (Ctrl+F5)"],
+    ["\u8C03\u7528\u6808", "\u8C03\u7528\u6808", "Call Stack"],
+    ["\u8C03\u7528\u6808\u4E0E\u5C40\u90E8\u53D8\u91CF", "\u8C03\u7528\u6808\u4E0E\u5C40\u90E8\u53D8\u91CF", "Call Stack & Locals"],
+    ["\u5185\u5B58", "\u5185\u5B58", "Memory"],
+    // Activity Bar & Sidebars
+    ["\u5DE5\u7A0B\u8D44\u6E90\u7BA1\u7406\u5668", "\u5DE5\u7A0B\u8D44\u6E90\u7BA1\u7406\u5668", "Project Explorer"],
+    ["\u5DE5\u7A0B\u641C\u7D22", "\u5DE5\u7A0B\u641C\u7D22", "Search in Project"],
+    ["\u5DE5\u7A0B\u641C\u7D22 (Ctrl+Alt+F)", "\u5DE5\u7A0B\u641C\u7D22 (Ctrl+Alt+F)", "Find in Files (Ctrl+Alt+F)"],
+    ["Git \u53D8\u66F4", "Git \u53D8\u66F4", "Source Control"],
+    ["DWARF \u7B26\u53F7\u6D4F\u89C8\u5668", "DWARF \u7B26\u53F7\u6D4F\u89C8\u5668", "DWARF Symbols"],
+    ["\u5916\u8BBE\u5BC4\u5B58\u5668", "\u5916\u8BBE\u5BC4\u5B58\u5668", "Peripherals"],
+    ["+\u7EC4", "+\u7EC4", "+Group"],
+    ["+\u6587\u4EF6", "+\u6587\u4EF6", "+File"],
+    ["\u65B0\u5EFA Group", "\u65B0\u5EFA\u7EC4", "New Group"],
+    ["\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6", "\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6", "New / Add File"],
+    ["Keil \u2192 CMake \u5BFC\u51FA\u5411\u5BFC", "Keil \u2192 CMake \u5BFC\u51FA\u5411\u5BFC", "Keil \u2192 CMake Wizard"],
+    ["\u70B9\u51FB\u5DE6\u4E0A\u89D2\u6587\u4EF6\u5939\u6253\u5F00 Keil \u6216 CMake \u5DE5\u7A0B\u3002", "\u70B9\u51FB\u5DE6\u4E0A\u89D2\u6587\u4EF6\u5939\u6253\u5F00 Keil \u6216 CMake \u5DE5\u7A0B\u3002", "Click Open Project to load a Keil or CMake project."],
+    ["\u7B26\u53F7\u6D4F\u89C8\u5668 (ELF/AXF)", "\u7B26\u53F7\u6D4F\u89C8\u5668 (ELF/AXF)", "Symbols (ELF/AXF)"],
+    ["\u641C\u7D22\u53D8\u91CF\u2026", "\u641C\u7D22\u53D8\u91CF\u2026", "Filter symbols\u2026"],
+    ["\u641C\u7D22\u7B26\u53F7", "\u641C\u7D22\u7B26\u53F7", "Search symbols"],
+    ["\u4EC5 RAM", "\u4EC5 RAM", "RAM only"],
+    ["\u4EC5 32 \u4F4D", "\u4EC5 32 \u4F4D", "32-bit only"],
+    ["\u5C1A\u672A\u52A0\u8F7D ELF/AXF", "\u5C1A\u672A\u52A0\u8F7D ELF/AXF", "No ELF/AXF loaded"],
+    ["\u53D8\u91CF", "\u53D8\u91CF", "Symbol"],
+    ["\u5730\u5740", "\u5730\u5740", "Address"],
+    ["\u6DFB\u52A0", "\u6DFB\u52A0", "Add"],
+    ["\u5916\u8BBE\u5BC4\u5B58\u5668 (SVD)", "\u5916\u8BBE\u5BC4\u5B58\u5668 (SVD)", "Peripherals (SVD)"],
+    ["\u5237\u65B0", "\u5237\u65B0", "Refresh"],
+    ["\u6253\u5F00\u5DE5\u7A0B\u540E\u81EA\u52A8\u89E3\u6790 CMSIS-SVD\u3002", "\u6253\u5F00\u5DE5\u7A0B\u540E\u81EA\u52A8\u89E3\u6790 CMSIS-SVD\u3002", "Open a project to load CMSIS-SVD."],
+    ["\u9009\u62E9\u5916\u8BBE", "\u9009\u62E9\u5916\u8BBE", "Select peripheral"],
+    ["\u8FC7\u6EE4\u5BC4\u5B58\u5668\u2026", "\u8FC7\u6EE4\u5BC4\u5B58\u5668\u2026", "Filter registers\u2026"],
+    ["\u8FC7\u6EE4\u5BC4\u5B58\u5668", "\u8FC7\u6EE4\u5BC4\u5B58\u5668", "Filter registers"],
+    ["\u6E90\u4EE3\u7801\u7BA1\u7406", "\u6E90\u4EE3\u7801\u7BA1\u7406", "Source Control"],
+    ["\u66F4\u6539", "\u66F4\u6539", "Changes"],
+    ["\u6253\u5F00\u5DE5\u7A0B\u540E\u81EA\u52A8\u8BFB\u53D6 Git \u4ED3\u5E93\u4E0E\u5B50\u6A21\u5757\u3002", "\u6253\u5F00\u5DE5\u7A0B\u540E\u81EA\u52A8\u8BFB\u53D6 Git \u4ED3\u5E93\u4E0E\u5B50\u6A21\u5757\u3002", "Open a project to inspect Git repositories."],
+    ["\u5237\u65B0 Git \u72B6\u6001\u4E0E\u65F6\u95F4\u7EBF", "\u5237\u65B0 Git \u72B6\u6001\u4E0E\u65F6\u95F4\u7EBF", "Refresh Git status"],
+    ["\u63D0\u4EA4\u4FE1\u606F\u2026", "\u63D0\u4EA4\u4FE1\u606F\u2026", "Commit message\u2026"],
+    ["\u63D0\u4EA4", "\u63D0\u4EA4", "Commit"],
+    ["\u5206\u652F", "\u5206\u652F", "Branch"],
+    // Right Debug Sidebar
+    ["\u6838\u5FC3\u5BC4\u5B58\u5668 (Registers)", "\u6838\u5FC3\u5BC4\u5B58\u5668", "Core Registers"],
+    ["CPU \u5BC4\u5B58\u5668\u4E0E\u5C40\u90E8\u53D8\u91CF", "CPU \u5BC4\u5B58\u5668\u4E0E\u5C40\u90E8\u53D8\u91CF", "CPU Registers & Locals"],
+    ["\u5730\u5740\u6216 file:line", "\u5730\u5740\u6216 file:line", "Address or file:line"],
+    ["\u540C\u6B65", "\u540C\u6B65", "Sync"],
+    ["\u8C03\u53C2", "\u8C03\u53C2", "Hot Tune"],
+    ["\u8FD0\u884C\u6A21\u5F0F", "\u8FD0\u884C\u6A21\u5F0F", "Mode"],
+    ["\u65E7\u2192\u65B0", "\u65E7\u2192\u65B0", "Old\u2192New"],
+    ["\u72B6\u6001", "\u72B6\u6001", "Status"],
+    ["<\u8F93\u5165\u53D8\u91CF\u540D\u56DE\u8F66\u52A0\u5165 Watch 1>", "<\u8F93\u5165\u53D8\u91CF\u540D\u56DE\u8F66\u52A0\u5165 Watch 1>", "<Enter variable name for Watch 1>"],
+    ["<\u8F93\u5165\u53D8\u91CF\u540D\u56DE\u8F66\u52A0\u5165 Watch 2>", "<\u8F93\u5165\u53D8\u91CF\u540D\u56DE\u8F66\u52A0\u5165 Watch 2>", "<Enter variable name for Watch 2>"],
+    ["\u6682\u505C/\u7EE7\u7EED\u8F6E\u8BE2", "\u6682\u505C/\u7EE7\u7EED\u8F6E\u8BE2", "Pause / Resume Polling"],
+    ["\u5207\u6362\u5341\u8FDB\u5236/\u5341\u516D\u8FDB\u5236", "\u5207\u6362\u5341\u8FDB\u5236/\u5341\u516D\u8FDB\u5236", "Toggle Dec / Hex"],
+    ["\u5BFC\u51FA CSV", "\u5BFC\u51FA CSV", "Export CSV"],
+    ["\u5173\u95ED", "\u5173\u95ED", "Close"],
+    ["\u53D6\u6D88", "\u53D6\u6D88", "Cancel"],
+    ["\u786E\u8BA4", "\u786E\u8BA4", "Confirm"],
+    ["\u786E\u5B9A", "\u786E\u5B9A", "OK"],
+    ["\u5E94\u7528", "\u5E94\u7528", "Apply"],
+    ["\u521B\u5EFA", "\u521B\u5EFA", "Create"],
+    // Bottom Panel Tabs & Controls
+    ["\u95EE\u9898", "\u95EE\u9898", "Problems"],
+    ["\u8F93\u51FA", "\u8F93\u51FA", "Output"],
+    ["\u7EC8\u7AEF", "\u7EC8\u7AEF", "Terminal"],
+    ["\u8C03\u8BD5\u63A7\u5236\u53F0", "\u8C03\u8BD5\u63A7\u5236\u53F0", "Debug Console"],
+    ["\u641C\u7D22\u7ED3\u679C", "\u641C\u7D22\u7ED3\u679C", "Search Results"],
+    ["\u53CD\u6C47\u7F16", "\u53CD\u6C47\u7F16", "Disassembly"],
+    ["MCP \u6388\u6743", "MCP \u6388\u6743", "MCP Grants"],
+    ["\u9762\u677F", "\u9762\u677F", "Panel"],
+    ["\u6E05\u7A7A\u8F93\u51FA", "\u6E05\u7A7A\u8F93\u51FA", "Clear Output"],
+    ["\u6700\u5927\u5316\u6216\u8FD8\u539F\u9762\u677F", "\u6700\u5927\u5316\u6216\u8FD8\u539F\u9762\u677F", "Maximize / Restore Panel"],
+    ["\u5173\u95ED\u9762\u677F (Ctrl+J)", "\u5173\u95ED\u9762\u677F (Ctrl+J)", "Close Panel (Ctrl+J)"],
+    ["\u5173\u95ED\u5E95\u90E8\u9762\u677F", "\u5173\u95ED\u5E95\u90E8\u9762\u677F", "Close Bottom Panel"],
+    ["\u672A\u542F\u52A8\u7EC8\u7AEF", "\u672A\u542F\u52A8\u7EC8\u7AEF", "No terminal"],
+    ["+ \u65B0\u5EFA", "+ \u65B0\u5EFA", "+ New"],
+    ["\u25EB \u62C6\u5206", "\u25EB \u62C6\u5206", "\u25EB Split"],
+    ["\u232B \u6E05\u5C4F", "\u232B \u6E05\u5C4F", "\u232B Clear"],
+    ["\u{1F5D1} \u7EC8\u6B62", "\u{1F5D1} \u7EC8\u6B62", "\u{1F5D1} Kill"],
+    ["\u65B0\u5EFA\u7EC8\u7AEF", "\u65B0\u5EFA\u7EC8\u7AEF", "New Terminal"],
+    ["\u62C6\u5206\u5F53\u524D\u7EC8\u7AEF (Ctrl+Shift+5)", "\u62C6\u5206\u5F53\u524D\u7EC8\u7AEF (Ctrl+Shift+5)", "Split Terminal (Ctrl+Shift+5)"],
+    ["\u6E05\u7A7A\u5F53\u524D\u7EC8\u7AEF\u8F93\u51FA", "\u6E05\u7A7A\u5F53\u524D\u7EC8\u7AEF\u8F93\u51FA", "Clear Terminal"],
+    ["\u7EC8\u6B62\u5F53\u524D\u7EC8\u7AEF (Del)", "\u7EC8\u6B62\u5F53\u524D\u7EC8\u7AEF (Del)", "Kill Terminal (Del)"],
+    ["\u6309 Ctrl+Alt+F \u6253\u5F00\u67E5\u627E\u7A97\u53E3\uFF0C\u70B9\u51FB Find All \u5728\u6B64\u663E\u793A Keil \u98CE\u683C\u641C\u7D22\u7ED3\u679C\uFF08\u70B9\u51FB\u4EFB\u610F\u884C\u8DF3\u8F6C\uFF09\u3002", "\u6309 Ctrl+Alt+F \u6253\u5F00\u67E5\u627E\u7A97\u53E3\uFF0C\u70B9\u51FB\u300C\u67E5\u627E\u5168\u90E8\u300D\u5728\u6B64\u663E\u793A\u641C\u7D22\u7ED3\u679C\uFF08\u70B9\u51FB\u4EFB\u610F\u884C\u8DF3\u8F6C\uFF09\u3002", "Press Ctrl+Alt+F to open Find in Files. Click Find All to list matches here."],
+    ["0x08000200 (\u7559\u7A7A\u8DDF\u968F PC)", "0x08000200\uFF08\u7559\u7A7A\u8DDF\u968F PC\uFF09", "0x08000200 (blank = follow PC)"],
+    ["\u8DDF\u968F PC", "\u8DDF\u968F PC", "Follow PC"],
+    ["\u5355\u6761\u6C47\u7F16\u6307\u4EE4\u6B65\u8FDB", "\u5355\u6761\u6C47\u7F16\u6307\u4EE4\u6B65\u8FDB", "Step one instruction"],
+    ["\u673A\u5668\u7801", "\u673A\u5668\u7801", "Bytes"],
+    ["\u6E90\u7801/\u7B26\u53F7", "\u6E90\u7801/\u7B26\u53F7", "Source / Symbol"],
+    ["\u8BFB\u53D6", "\u8BFB\u53D6", "Read"],
+    ["\u7EA7\u522B", "\u7EA7\u522B", "Severity"],
+    ["\u4F4D\u7F6E", "\u4F4D\u7F6E", "Location"],
+    ["\u4FE1\u606F", "\u4FE1\u606F", "Message"],
+    ["Agent \u8C03\u53C2\u7533\u8BF7\u9700\u672C\u673A\u4E00\u6B21\u6027\u6279\u51C6\u3002", "\u4EE3\u7406\u8C03\u53C2\u7533\u8BF7\u9700\u672C\u673A\u4E00\u6B21\u6027\u6279\u51C6\u3002", "Agent tune requests require local one-time approval."],
+    ["\u6765\u6E90", "\u6765\u6E90", "Source"],
+    ["\u8BE6\u60C5", "\u8BE6\u60C5", "Detail"],
+    ["\u64CD\u4F5C", "\u64CD\u4F5C", "Action"],
+    ["\u25B6 \u542F\u52A8 Trace", "\u25B6 \u542F\u52A8\u8DDF\u8E2A", "\u25B6 Start Trace"],
+    ["\u6E05\u7A7A", "\u6E05\u7A7A", "Clear"],
+    ["\u7C7B\u578B", "\u7C7B\u578B", "Type"],
+    ["\u5185\u5BB9", "\u5185\u5BB9", "Data"],
+    ["\u6253\u5F00\u5DE6\u4FA7\u5DE5\u7A0B\u6587\u4EF6\u5F00\u59CB\u7F16\u8F91\u4E0E\u6D4F\u89C8", "\u6253\u5F00\u5DE6\u4FA7\u5DE5\u7A0B\u6587\u4EF6\u5F00\u59CB\u7F16\u8F91\u4E0E\u6D4F\u89C8", "Open a file from Project Explorer to start editing"],
+    ["\u4ECE\u5DE6\u4FA7\u5DE5\u7A0B\u6811\u70B9\u51FB\u6E90\u6587\u4EF6\u6253\u5F00\uFF0C\u6216\u6309 Ctrl+O \u6253\u5F00\u6587\u4EF6\u2026", "\u4ECE\u5DE6\u4FA7\u5DE5\u7A0B\u6811\u70B9\u51FB\u6E90\u6587\u4EF6\u6253\u5F00\uFF0C\u6216\u6309 Ctrl+O \u6253\u5F00\u6587\u4EF6\u2026", "Select a source file on the left, or press Ctrl+O to open a file\u2026"],
+    ["\u8DF3\u8F6C\u5230\u884C (Ctrl+G)", "\u8DF3\u8F6C\u5230\u884C (Ctrl+G)", "Go to Line (Ctrl+G)"],
+    ["C/C++ \u8BED\u8A00\u5F15\u64CE\u72B6\u6001\uFF08\u70B9\u51FB\u67E5\u770B/\u91CD\u8FDE\uFF09", "C/C++ \u8BED\u8A00\u5F15\u64CE\u72B6\u6001\uFF08\u70B9\u51FB\u67E5\u770B/\u91CD\u8FDE\uFF09", "C/C++ Language Server Status (Click to inspect/reconnect)"],
+    ["\u5207\u6362\u95EE\u9898\u9762\u677F", "\u5207\u6362\u95EE\u9898\u9762\u677F", "Toggle Problems Panel"],
+    // Common Dialogs
+    ["\u8FDB\u5165\u8FD0\u884C\u6001\u8C03\u8BD5 (Live Debug)", "\u8FDB\u5165\u8FD0\u884C\u6001\u8C03\u8BD5", "Start Live Debug"],
+    ["\u63A2\u9488", "\u63A2\u9488", "Probe"],
+    ["\u82AF\u7247\u578B\u53F7", "\u82AF\u7247\u578B\u53F7", "Device / Chip"],
+    ["ELF / AXF \u56FA\u4EF6\u8DEF\u5F84", "ELF / AXF \u56FA\u4EF6\u8DEF\u5F84", "ELF / AXF Firmware Path"],
+    ["\u5B89\u5168\u767D\u540D\u5355 TOML\uFF08\u53EF\u9009\uFF0C\u4E0D\u586B\u4E3A\u7EAF\u53EA\u8BFB\uFF09", "\u5B89\u5168\u767D\u540D\u5355 TOML\uFF08\u53EF\u9009\uFF0C\u7559\u7A7A\u4E3A\u53EA\u8BFB\uFF09", "Safety Whitelist TOML (optional, blank = read-only)"],
+    ["\u7559\u7A7A\u5219\u4E3A\u53EA\u8BFB\u6A21\u5F0F", "\u7559\u7A7A\u5219\u4E3A\u53EA\u8BFB\u6A21\u5F0F", "Leave blank for read-only mode"],
+    ["\u4E0D\u505C\u6838\u8FDE\u63A5\u5E76\u6253\u5F00 Live Watch", "\u4E0D\u505C\u6838\u8FDE\u63A5\u5E76\u6253\u5F00 Live Watch", "Attach Live (No-Halt) & Open Watch"],
+    ["\u786E\u8BA4\u8FD0\u884C\u6001\u70ED\u4FEE\u6539", "\u786E\u8BA4\u8FD0\u884C\u6001\u70ED\u4FEE\u6539", "Confirm Live Hot-Tune"],
+    ["\u786E\u8BA4\u5199\u5165\u5E76\u56DE\u8BFB\u9A8C\u8BC1", "\u786E\u8BA4\u5199\u5165\u5E76\u56DE\u8BFB\u9A8C\u8BC1", "Write & Verify Readback"],
+    ["\u786E\u8BA4\u6267\u884C Keil \u6784\u5EFA", "\u786E\u8BA4\u6267\u884C Keil \u6784\u5EFA", "Confirm Keil Build"],
+    ["\u672C\u6B21\u4F1A\u8BDD\u8BB0\u4F4F\u6B64\u5DE5\u7A0B\u4FE1\u4EFB\uFF0C\u540E\u7EED\u6309 F7 \u76F4\u63A5\u5F00\u59CB\u6784\u5EFA", "\u672C\u6B21\u4F1A\u8BDD\u8BB0\u4F4F\u6B64\u5DE5\u7A0B\u4FE1\u4EFB\uFF0C\u540E\u7EED\u6309 F7 \u76F4\u63A5\u5F00\u59CB\u6784\u5EFA", "Trust this project for this session (F7 builds immediately)"],
+    ["\u4FE1\u4EFB\u5E76\u8FD0\u884C UV4", "\u4FE1\u4EFB\u5E76\u8FD0\u884C UV4", "Trust & Run UV4"],
+    ["Find in Files\uFF08\u53EF\u62D6\u52A8\uFF09", "\u5728\u6587\u4EF6\u4E2D\u67E5\u627E\uFF08\u53EF\u62D6\u52A8\uFF09", "Find in Files (Draggable)"],
+    ["\u5173\u95ED\u67E5\u627E\u7A97\u53E3", "\u5173\u95ED\u67E5\u627E\u7A97\u53E3", "Close Find Dialog"],
+    ["Find what:", "\u67E5\u627E\u5185\u5BB9:", "Find what:"],
+    ["File types:", "\u6587\u4EF6\u7C7B\u578B:", "File types:"],
+    ["Look in:", "\u67E5\u627E\u8303\u56F4:", "Look in:"],
+    ["Current Project (\u5168\u90E8\u5DE5\u7A0B\u6587\u4EF6)", "\u5F53\u524D\u5DE5\u7A0B\uFF08\u5168\u90E8\u6587\u4EF6\uFF09", "Current Project (All files)"],
+    ["Project Folder (\u6574\u4E2A\u76EE\u5F55)", "\u5DE5\u7A0B\u76EE\u5F55\uFF08\u6574\u4E2A\u6587\u4EF6\u5939\uFF09", "Project Folder (Entire directory)"],
+    ["All Open Documents (\u5DF2\u6253\u5F00\u6807\u7B7E)", "\u5DF2\u6253\u5F00\u6587\u4EF6", "All Open Documents"],
+    ["Current Document (\u5F53\u524D\u6587\u4EF6)", "\u5F53\u524D\u6587\u4EF6", "Current Document"],
+    ["Find All", "\u67E5\u627E\u5168\u90E8", "Find All"],
+    ["\u6587\u4EF6\u56FE\u6807\u4E3B\u9898", "\u6587\u4EF6\u56FE\u6807\u4E3B\u9898", "File Icon Theme"],
+    ["\u5BFC\u5165\u4E3B\u9898", "\u5BFC\u5165\u4E3B\u9898", "Import Theme"],
+    ["\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6\u5230\u5DE5\u7A0B", "\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6\u5230\u5DE5\u7A0B", "New / Add File to Project"],
+    ["\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA", "\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA", "Create file on disk if missing"],
+    ["\u6D4F\u89C8\u5DF2\u6709\u6587\u4EF6\u2026", "\u6D4F\u89C8\u5DF2\u6709\u6587\u4EF6\u2026", "Browse Existing File\u2026"],
+    ["\u8F93\u5165\u53D8\u91CF\u540D\u2026", "\u8F93\u5165\u53D8\u91CF\u540D\u2026", "Variable name\u2026"],
+    ["\u4FDD\u5B58 (Ctrl+S)", "\u4FDD\u5B58 (Ctrl+S)", "Save (Ctrl+S)"]
+  ];
+  var REVERSE_MAP = /* @__PURE__ */ new Map();
+  for (const [src, zh, en] of PAIRS) {
+    const entry = { zh, en };
+    REVERSE_MAP.set(src, entry);
+    REVERSE_MAP.set(zh, entry);
+    REVERSE_MAP.set(en, entry);
+  }
+  var origText = /* @__PURE__ */ new WeakMap();
+  var origAttr = /* @__PURE__ */ new WeakMap();
+  var SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, code, pre, script, style, textarea";
+  var currentLocale = "zh";
+  var observer = null;
+  var pendingFlush = false;
+  var localeCallbacks = [];
+  function getLocale() {
+    return currentLocale;
+  }
+  function t(zh, en) {
+    return currentLocale === "en" ? en : zh;
+  }
+  function lookupTranslation(raw, locale) {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const hit = REVERSE_MAP.get(trimmed);
+    if (!hit) return null;
+    const next = locale === "en" ? hit.en : hit.zh;
+    if (next === trimmed) return null;
+    const lead = raw.slice(0, raw.indexOf(trimmed));
+    const tail = raw.slice(raw.indexOf(trimmed) + trimmed.length);
+    return `${lead}${next}${tail}`;
+  }
+  function shouldSkipElement(el2) {
+    if (!el2) return true;
+    if (el2.closest(SKIP_SELECTOR)) return true;
+    return false;
+  }
+  function translateTextNode(node, locale) {
+    const parent = node.parentElement;
+    if (shouldSkipElement(parent)) return;
+    const cur = node.nodeValue ?? "";
+    if (!origText.has(node)) {
+      origText.set(node, cur);
+    }
+    const base = origText.get(node) ?? cur;
+    const target = lookupTranslation(base, locale) ?? lookupTranslation(cur, locale);
+    if (target !== null && target !== cur) {
+      node.nodeValue = target;
+    } else if (locale === "zh" && target === null) {
+      const fromBase = lookupTranslation(base, "zh");
+      if (fromBase !== null && fromBase !== cur) node.nodeValue = fromBase;
+    }
+  }
+  var ATTRS = ["title", "aria-label", "placeholder"];
+  function translateElementAttrs(el2, locale) {
+    if (shouldSkipElement(el2)) return;
+    let map = origAttr.get(el2);
+    if (!map) {
+      map = /* @__PURE__ */ new Map();
+      origAttr.set(el2, map);
+    }
+    for (const attr of ATTRS) {
+      const val = el2.getAttribute(attr);
+      if (val === null) continue;
+      if (!map.has(attr)) map.set(attr, val);
+      const base = map.get(attr) ?? val;
+      const target = lookupTranslation(base, locale) ?? lookupTranslation(val, locale);
+      if (target !== null && target !== val) {
+        el2.setAttribute(attr, target);
+      }
+    }
+  }
+  function translateDom(root = document.body, locale = currentLocale) {
+    if (!root) return;
+    if (root instanceof Element) {
+      translateElementAttrs(root, locale);
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let node;
+    while (node = walker.nextNode()) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        translateTextNode(node, locale);
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        translateElementAttrs(node, locale);
+      }
+    }
+  }
+  function updateToggleUi(locale) {
+    document.documentElement.lang = locale === "en" ? "en" : "zh-CN";
+    document.documentElement.dataset.locale = locale;
+    const btn = document.getElementById("langToggleBtn");
+    if (btn) {
+      btn.textContent = locale === "en" ? "\u4E2D" : "EN";
+      btn.title = locale === "en" ? "Switch to Chinese (\u4E2D\u6587)" : "\u5207\u6362\u4E3A\u82F1\u6587 (English)";
+      btn.setAttribute("aria-label", btn.title);
+    }
+    const menuBtn = document.getElementById("menuLocaleBtn");
+    if (menuBtn) {
+      menuBtn.textContent = locale === "en" ? "Language: \u4E2D\u6587 (Switch to Chinese)" : "\u5207\u6362\u8BED\u8A00\uFF1AEnglish";
+    }
+  }
+  function setLocale(locale) {
+    currentLocale = locale === "en" ? "en" : "zh";
+    try {
+      localStorage.setItem(STORAGE_KEY, currentLocale);
+    } catch {
+    }
+    updateToggleUi(currentLocale);
+    translateDom(document.body, currentLocale);
+    for (const cb of localeCallbacks) {
+      try {
+        cb(currentLocale);
+      } catch {
+      }
+    }
+  }
+  function toggleLocale() {
+    setLocale(currentLocale === "zh" ? "en" : "zh");
+  }
+  function startObserver() {
+    if (observer || typeof MutationObserver === "undefined") return;
+    observer = new MutationObserver(() => {
+      if (pendingFlush) return;
+      pendingFlush = true;
+      queueMicrotask(() => {
+        pendingFlush = false;
+        translateDom(document.body, currentLocale);
+      });
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+  function initI18n() {
+    let saved = null;
+    try {
+      saved = localStorage.getItem(STORAGE_KEY);
+    } catch {
+    }
+    currentLocale = saved === "en" ? "en" : "zh";
+    updateToggleUi(currentLocale);
+    translateDom(document.body, currentLocale);
+    startObserver();
+  }
+
   // src/commands/registry.ts
   var CommandRegistry = class {
     commands = /* @__PURE__ */ new Map();
@@ -860,8 +1304,8 @@
       tablist.appendChild(btn);
       panelsRoot.appendChild(panel);
       btn.addEventListener("click", () => {
-        tablist.querySelectorAll('[role="tab"]').forEach((t) => {
-          t.setAttribute("aria-selected", t === btn ? "true" : "false");
+        tablist.querySelectorAll('[role="tab"]').forEach((t2) => {
+          t2.setAttribute("aria-selected", t2 === btn ? "true" : "false");
         });
         panelsRoot.querySelectorAll(':scope > [role="tabpanel"]').forEach((p) => {
           p.hidden = p !== panel;
@@ -1039,7 +1483,7 @@
       }
       if (msg.method === "textDocument/publishDiagnostics" && msg.params?.uri && window.monaco?.editor) {
         const targetKey = normalizePathKey(this.pathFromUri(msg.params.uri));
-        const tab = state.openTabs.find((t) => normalizePathKey(t.path) === targetKey);
+        const tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === targetKey);
         if (!tab?.model) return;
         const maxLine = tab.model.getLineCount();
         const markers = (msg.params.diagnostics || []).map((d) => {
@@ -1431,7 +1875,7 @@
     const def = defaultDriverSetup();
     const s = setup || def;
     const d = s.debug || def.debug;
-    const t = s.trace || def.trace;
+    const t2 = s.trace || def.trace;
     const f = s.flash || def.flash;
     const p = s.pack || def.pack;
     const [title, key] = driverTitleForDll($("opt_d_pmon").value);
@@ -1459,26 +1903,26 @@
     tdsState.devices = structuredClone(d.devices || []);
     tdsState.selectedDev = tdsState.devices.length ? 0 : -1;
     renderTdsDevices();
-    $("tds_tr_core_clk").value = t.core_clock_mhz || "10.0";
-    $("tds_tr_enable").checked = Boolean(t.trace_enable);
-    $("tds_tr_port").value = t.trace_port || "swo_manchester";
-    $("tds_tr_swo_auto").checked = Boolean(t.swo_autodetect);
-    $("tds_tr_swo_pre").value = String(t.swo_prescaler ?? 7);
-    $("tds_tr_swo_clk").value = t.swo_clock_mhz || "10.0";
-    $("tds_tr_ts_en").checked = Boolean(t.timestamps_enable);
-    $("tds_tr_ts_pre").value = String(t.timestamps_prescaler ?? 0);
-    $("tds_tr_pc_en").checked = Boolean(t.pc_sampling_enable);
-    $("tds_tr_pc_pre").value = String(t.pc_sampling_prescaler ?? 0);
-    const ev = t.trace_events_mask ?? 31;
+    $("tds_tr_core_clk").value = t2.core_clock_mhz || "10.0";
+    $("tds_tr_enable").checked = Boolean(t2.trace_enable);
+    $("tds_tr_port").value = t2.trace_port || "swo_manchester";
+    $("tds_tr_swo_auto").checked = Boolean(t2.swo_autodetect);
+    $("tds_tr_swo_pre").value = String(t2.swo_prescaler ?? 7);
+    $("tds_tr_swo_clk").value = t2.swo_clock_mhz || "10.0";
+    $("tds_tr_ts_en").checked = Boolean(t2.timestamps_enable);
+    $("tds_tr_ts_pre").value = String(t2.timestamps_prescaler ?? 0);
+    $("tds_tr_pc_en").checked = Boolean(t2.pc_sampling_enable);
+    $("tds_tr_pc_pre").value = String(t2.pc_sampling_prescaler ?? 0);
+    const ev = t2.trace_events_mask ?? 31;
     $("tds_ev_cpi").checked = (ev & 1) !== 0;
     $("tds_ev_exc").checked = (ev & 2) !== 0;
     $("tds_ev_sleep").checked = (ev & 4) !== 0;
     $("tds_ev_lsu").checked = (ev & 8) !== 0;
     $("tds_ev_fold").checked = (ev & 16) !== 0;
     $("tds_ev_exctrc").checked = (ev & 32) !== 0;
-    const itmMask = (t.itm_enable_mask ?? 4294967295) >>> 0;
+    const itmMask = (t2.itm_enable_mask ?? 4294967295) >>> 0;
     $("tds_itm_en").value = `0x${itmMask.toString(16).toUpperCase().padStart(8, "0")}`;
-    $("tds_itm_priv").value = `0x${((t.itm_privilege_mask ?? 8) >>> 0).toString(16).toUpperCase().padStart(2, "0")}`;
+    $("tds_itm_priv").value = `0x${((t2.itm_privilege_mask ?? 8) >>> 0).toString(16).toUpperCase().padStart(2, "0")}`;
     buildItmGrid(itmMask);
     $("tds_fl_full").checked = f.erase_mode === "erase_full_chip";
     $("tds_fl_sect").checked = f.erase_mode === "erase_sectors";
@@ -1784,7 +2228,7 @@
       MAX_RECENT_PROJECTS
     );
     const entry = {
-      openFiles: state.openTabs.map((t) => t.path),
+      openFiles: state.openTabs.map((t2) => t2.path),
       activeFile: state.activeTabPath || null,
       activeTarget: state.activeTarget?.name || null,
       watch1: state.watch1.map((w) => w.path || w.name),
@@ -1847,7 +2291,7 @@
         } catch {
         }
       }
-      if (entry.activeFile && state.openTabs.some((t) => t.path === entry.activeFile)) {
+      if (entry.activeFile && state.openTabs.some((t2) => t2.path === entry.activeFile)) {
         deps.setActiveTab(entry.activeFile);
       }
     } finally {
@@ -2299,7 +2743,7 @@
     }
     if (json.data?.project) {
       state.project = json.data.project;
-      state.activeTarget = (state.project.targets || []).find((t) => t.name === updated.target_name) || state.project.targets?.[0] || null;
+      state.activeTarget = (state.project.targets || []).find((t2) => t2.name === updated.target_name) || state.project.targets?.[0] || null;
       renderProjectTree();
       renderPacks();
     }
@@ -3135,18 +3579,18 @@
     if (pollInFlight) return;
     const targets = allPollTargets();
     if (!state.activeSession || !targets.length) return;
-    const vars = targets.map((t) => t.key);
+    const vars = targets.map((t2) => t2.key);
     const byAddr = /* @__PURE__ */ new Map();
     const byName = /* @__PURE__ */ new Map();
-    for (const t of targets) {
-      if (t.node.address !== null && t.node.address !== void 0) {
-        const arr = byAddr.get(t.node.address) || [];
-        arr.push(t.node);
-        byAddr.set(t.node.address, arr);
+    for (const t2 of targets) {
+      if (t2.node.address !== null && t2.node.address !== void 0) {
+        const arr = byAddr.get(t2.node.address) || [];
+        arr.push(t2.node);
+        byAddr.set(t2.node.address, arr);
       }
-      const nm = byName.get(t.node.name) || [];
-      nm.push(t.node);
-      byName.set(t.node.name, nm);
+      const nm = byName.get(t2.node.name) || [];
+      nm.push(t2.node);
+      byName.set(t2.node.name, nm);
     }
     pollInFlight = true;
     try {
@@ -3318,15 +3762,15 @@
     const cleaned = dwarfFile.replace(/\\/g, "/");
     const norm = normalizePathKey(dwarfFile);
     const base = cleaned.split("/").pop()?.toLowerCase() || "";
-    const tabMatch = state.openTabs.find((t) => {
-      const tn = normalizePathKey(t.path);
+    const tabMatch = state.openTabs.find((t2) => {
+      const tn = normalizePathKey(t2.path);
       const tb = tn.split("\\").pop() || "";
       return tn === norm || tn.endsWith(`\\${norm}`) || base && tb === base;
     });
     if (tabMatch) return tabMatch.path;
     const files = [];
-    for (const t of state.project?.targets || []) {
-      for (const g of t.groups || []) {
+    for (const t2 of state.project?.targets || []) {
+      for (const g of t2.groups || []) {
         for (const f of g.files || []) files.push(f.path || f);
       }
     }
@@ -3346,14 +3790,14 @@
     return btn?.getAttribute("aria-selected") === "true" && document.body.dataset.panelOpen !== "false";
   }
   function parseAddressInput(raw) {
-    const t = (raw || "").trim();
-    if (!t) return null;
-    if (t.toUpperCase() === "SP") return state.lastDebugSnapshot?.sp ?? null;
-    if (t.toUpperCase() === "PC") return state.lastDebugSnapshot?.pc ?? null;
-    if (t.toUpperCase() === "LR") return state.lastDebugSnapshot?.lr ?? null;
-    if (/^0x[0-9a-f]+$/i.test(t)) return Number.parseInt(t, 16);
-    if (/^\d+$/.test(t)) return Number.parseInt(t, 10);
-    const sym = (state.symbolsCache || []).find((s) => s.name === t || s.qualified_name === t);
+    const t2 = (raw || "").trim();
+    if (!t2) return null;
+    if (t2.toUpperCase() === "SP") return state.lastDebugSnapshot?.sp ?? null;
+    if (t2.toUpperCase() === "PC") return state.lastDebugSnapshot?.pc ?? null;
+    if (t2.toUpperCase() === "LR") return state.lastDebugSnapshot?.lr ?? null;
+    if (/^0x[0-9a-f]+$/i.test(t2)) return Number.parseInt(t2, 16);
+    if (/^\d+$/.test(t2)) return Number.parseInt(t2, 10);
+    const sym = (state.symbolsCache || []).find((s) => s.name === t2 || s.qualified_name === t2);
     if (sym && typeof sym.address === "number") return sym.address;
     return null;
   }
@@ -3414,8 +3858,8 @@
   function formatLocalDisplayValue(lv) {
     const rawVal = String(lv.value ?? "");
     if (rawVal === "<not in scope>" || rawVal === "<optimized out>") return rawVal;
-    const t = String(lv.type_name || "").toLowerCase();
-    const isChar = t.includes("char") || t === "uint8_t" || t === "int8_t" || t === "u8" || t === "i8";
+    const t2 = String(lv.type_name || "").toLowerCase();
+    const isChar = t2.includes("char") || t2 === "uint8_t" || t2 === "int8_t" || t2 === "u8" || t2 === "i8";
     if (isChar && lv.raw_hex) {
       const byte = Number.parseInt(lv.raw_hex, 16) & 255;
       const ch = byte === 0 ? "\\0" : byte === 10 ? "\\n" : byte === 13 ? "\\r" : byte === 9 ? "\\t" : byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : ".";
@@ -4023,7 +4467,7 @@
     let lastSnap = null;
     let boundCount = 0;
     for (const [key, set] of Array.from(state.sourceBreakpoints.entries())) {
-      const openTab = state.openTabs.find((t) => normalizePathKey(t.path) === key);
+      const openTab = state.openTabs.find((t2) => normalizePathKey(t2.path) === key);
       const filePath = openTab?.path || key;
       const baseName = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
       for (const ln of Array.from(set)) {
@@ -4379,7 +4823,7 @@
   function applyBuildRecordResult(rec, buildMode, projectKey, targetName) {
     if (projectKey && !isBuildContextActive(projectKey, targetName || "")) {
       if (normalizePathKey(state.project?.project_path || "") === projectKey && targetName) {
-        const matchedTarget = (state.project?.targets || []).find((t) => t.name === targetName);
+        const matchedTarget = (state.project?.targets || []).find((t2) => t2.name === targetName);
         if (matchedTarget) {
           matchedTarget.artifact_candidates = rec?.succeeded && buildMode !== "clean" && rec.artifact?.elf_path ? [rec.artifact.elf_path] : [];
         }
@@ -5676,7 +6120,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     if (!updated) return;
     const curName = state.activeTarget?.name;
     state.project = updated;
-    state.activeTarget = (updated.targets || []).find((t) => t.name === curName) || updated.targets?.[0] || null;
+    state.activeTarget = (updated.targets || []).find((t2) => t2.name === curName) || updated.targets?.[0] || null;
     renderProjectTree();
     indexCppProject(true);
   }
@@ -5810,10 +6254,10 @@ ${c.author} \xB7 ${c.relative_time}`,
     });
   }
   function getAllGroupNames() {
-    const t = state.activeTarget;
-    if (!t) return [];
-    const names = new Set(t.groups || []);
-    for (const f of t.files || []) if (f.group) names.add(f.group);
+    const t2 = state.activeTarget;
+    if (!t2) return [];
+    const names = new Set(t2.groups || []);
+    for (const f of t2.files || []) if (f.group) names.add(f.group);
     return Array.from(names);
   }
   function openAddFileDialog(defaultGroup, createOnDisk = true) {
@@ -5925,7 +6369,7 @@ ${c.author} \xB7 ${c.relative_time}`,
           return;
         }
         const oldKey = normalizePathKey(json.data?.old_path || f.resolved_path);
-        const tab = state.openTabs.find((t) => normalizePathKey(t.path) === oldKey);
+        const tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === oldKey);
         if (tab && json.data?.new_path) {
           const wasActive = state.activeTabPath === tab.path;
           disposeTabModel(tab);
@@ -6009,7 +6453,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         }
         if (diskChk.checked && json.data?.removed_path) {
           const key = normalizePathKey(json.data.removed_path);
-          const tab = state.openTabs.find((t) => normalizePathKey(t.path) === key);
+          const tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === key);
           if (tab) {
             disposeTabModel(tab);
             state.openTabs = state.openTabs.filter((x) => x !== tab);
@@ -6056,16 +6500,16 @@ ${c.author} \xB7 ${c.relative_time}`,
   var inspectProjectInFlight = false;
   var targetSwitchInFlight = false;
   function confirmNewlyDirtyTabs(confirmedDirtyContent, phaseHint) {
-    const newlyDirty = state.openTabs.filter((t) => t.dirty && confirmedDirtyContent.get(t.path) !== t.content);
+    const newlyDirty = state.openTabs.filter((t2) => t2.dirty && confirmedDirtyContent.get(t2.path) !== t2.content);
     if (newlyDirty.length === 0) return true;
-    const names = newlyDirty.slice(0, 3).map((t) => t.name).join("\u3001");
+    const names = newlyDirty.slice(0, 3).map((t2) => t2.name).join("\u3001");
     const suffix = newlyDirty.length > 3 ? ` \u7B49 ${newlyDirty.length} \u4E2A\u6587\u4EF6` : "";
     if (!window.confirm(`${phaseHint}\u4EE5\u4E0B\u6587\u4EF6\u4EA7\u751F\u4E86\u65B0\u7684\u672A\u4FDD\u5B58\u4FEE\u6539\uFF1A${names}${suffix}\u3002
 \u7EE7\u7EED\u5207\u6362\u5C06\u4E22\u5F03\u8FD9\u4E9B\u4FEE\u6539\uFF0C\u786E\u5B9A\u7EE7\u7EED\uFF1F`)) {
       return false;
     }
-    for (const t of newlyDirty) {
-      confirmedDirtyContent.set(t.path, t.content);
+    for (const t2 of newlyDirty) {
+      confirmedDirtyContent.set(t2.path, t2.content);
     }
     return true;
   }
@@ -6098,7 +6542,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
     targetSwitchInFlight = true;
     try {
-      const nextTarget = (state.project.targets || []).find((t) => t.name === nextTargetName) || null;
+      const nextTarget = (state.project.targets || []).find((t2) => t2.name === nextTargetName) || null;
       if (state.activeSession) {
         if (!window.confirm("\u5F53\u524D\u6709\u6D3B\u52A8\u8C03\u8BD5\u4F1A\u8BDD\uFF0C\u5207\u6362 Target \u5C06\u65AD\u5F00\u5F53\u524D\u8C03\u8BD5\u8FDE\u63A5\uFF0C\u786E\u5B9A\u7EE7\u7EED\uFF1F")) {
           if (tSel) tSel.value = prevName;
@@ -6140,16 +6584,16 @@ ${c.author} \xB7 ${c.relative_time}`,
       let confirmedDebugClose = false;
       let confirmedBuildCancel = false;
       if (isSwitching) {
-        const dirtyTabs = state.openTabs.filter((t) => t.dirty);
+        const dirtyTabs = state.openTabs.filter((t2) => t2.dirty);
         if (dirtyTabs.length > 0) {
-          const names = dirtyTabs.slice(0, 3).map((t) => t.name).join("\u3001");
+          const names = dirtyTabs.slice(0, 3).map((t2) => t2.name).join("\u3001");
           const suffix = dirtyTabs.length > 3 ? ` \u7B49 ${dirtyTabs.length} \u4E2A\u6587\u4EF6` : "";
           if (!window.confirm(`\u4EE5\u4E0B\u6587\u4EF6\u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF1A${names}${suffix}\u3002
 \u5207\u6362\u5DE5\u7A0B\u5C06\u4E22\u5F03\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u7EE7\u7EED\uFF1F`)) {
             return;
           }
-          for (const t of dirtyTabs) {
-            confirmedDirtyContent.set(t.path, t.content);
+          for (const t2 of dirtyTabs) {
+            confirmedDirtyContent.set(t2.path, t2.content);
           }
         }
         if (state.activeSession) {
@@ -6230,8 +6674,8 @@ ${c.author} \xB7 ${c.relative_time}`,
       const tSel = $("targetSelect");
       tSel.replaceChildren();
       const targets = state.project.targets || [];
-      targets.forEach((t) => tSel.appendChild(el("option", { value: t.name, text: t.name })));
-      const preferredTarget = !target && saved?.activeTarget ? targets.find((t) => t.name === saved.activeTarget) : targets.find((t) => target && t.name === target);
+      targets.forEach((t2) => tSel.appendChild(el("option", { value: t2.name, text: t2.name })));
+      const preferredTarget = !target && saved?.activeTarget ? targets.find((t2) => t2.name === saved.activeTarget) : targets.find((t2) => target && t2.name === target);
       state.activeTarget = preferredTarget || targets[0] || null;
       if (state.activeTarget) tSel.value = state.activeTarget.name;
       if (state.activeTarget?.device && !state.runConfig.chip) {
@@ -6284,24 +6728,24 @@ ${c.author} \xB7 ${c.relative_time}`,
     const meta = $("targetMeta");
     const tree = $("projectTree");
     tree.replaceChildren();
-    const t = state.activeTarget;
+    const t2 = state.activeTarget;
     const keil = isKeilProject();
     if ($("treeAddGroupBtn")) $("treeAddGroupBtn").disabled = !keil;
     if ($("treeAddFileBtn")) $("treeAddFileBtn").disabled = !keil;
     if ($("openMigrateBtn")) $("openMigrateBtn").disabled = !keil;
-    if (!t) {
+    if (!t2) {
       meta.textContent = "\u672A\u627E\u5230\u76EE\u6807\u3002";
       return;
     }
     meta.replaceChildren(
-      el("div", { text: `Device: ${t.device || "unknown"}` }),
-      el("div", { text: `Files: ${t.files?.length || 0} \xB7 Defines: ${t.defines?.length || 0}` })
+      el("div", { text: `Device: ${t2.device || "unknown"}` }),
+      el("div", { text: `Files: ${t2.files?.length || 0} \xB7 Defines: ${t2.defines?.length || 0}` })
     );
     const groups = /* @__PURE__ */ new Map();
-    for (const g of t.groups || []) {
+    for (const g of t2.groups || []) {
       if (g && !groups.has(g)) groups.set(g, []);
     }
-    for (const f of t.files || []) {
+    for (const f of t2.files || []) {
       if (!groups.has(f.group)) groups.set(f.group, []);
       groups.get(f.group).push(f);
     }
@@ -6626,14 +7070,14 @@ ${c.author} \xB7 ${c.relative_time}`,
           return;
         }
         const r = json.data;
-        const t = r.timings;
-        const speedInfo = t ? ` \xB7 ${(t.kb_per_sec || 0).toFixed(1)} KB/s${t.actual_speed_khz ? ` \xB7 SWD=${t.actual_speed_khz}kHz` : ""}` : "";
+        const t2 = r.timings;
+        const speedInfo = t2 ? ` \xB7 ${(t2.kb_per_sec || 0).toFixed(1)} KB/s${t2.actual_speed_khz ? ` \xB7 SWD=${t2.actual_speed_khz}kHz` : ""}` : "";
         ok = true;
         summary = `${(r.bytes_written / 1024).toFixed(1)} KB`;
         prog.finish(true, summary);
         appendOutputLine(`*** Flash Download SUCCEEDED: ${r.bytes_written}B, verified=${r.verified}, reset=${r.reset_issued}, ${r.duration_ms}ms${speedInfo} ***`);
-        if (t) {
-          appendOutputLine(`  Timings: connect=${t.connect_ms}ms dbgconf=${t.dbgconf_ms}ms erase=${t.erase_ms}ms program=${t.program_ms}ms verify=${t.verify_ms}ms reset=${t.reset_ms}ms`);
+        if (t2) {
+          appendOutputLine(`  Timings: connect=${t2.connect_ms}ms dbgconf=${t2.dbgconf_ms}ms erase=${t2.erase_ms}ms program=${t2.program_ms}ms verify=${t2.verify_ms}ms reset=${t2.reset_ms}ms`);
         }
         if (r.flm_algorithm) appendOutputLine(`  FLM Algorithm: ${r.flm_algorithm}`);
         if (r.log) appendOutputLine(`  ${r.log}`);
@@ -6820,7 +7264,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     return { lineNum: pos.lineNumber, lineText, symbol: word?.word || "" };
   }
   function jumpToLine(lineNo, colStart, matchLen) {
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     const monacoEditor2 = getMonacoEditor();
     if (!tab || !lineNo || lineNo < 1 || !monacoEditor2 || !window.monaco) return;
     const model = tab.model || monacoEditor2.getModel();
@@ -6838,7 +7282,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     const host = $("monacoContainer");
     const empty = $("editorEmptyState");
     const monacoEditor2 = getMonacoEditor();
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!tab) {
       if (host) host.hidden = true;
       if (empty) empty.hidden = false;
@@ -6875,17 +7319,17 @@ ${c.author} \xB7 ${c.relative_time}`,
     const bar = $("editorTabs");
     const monacoEditor2 = getMonacoEditor();
     bar.replaceChildren();
-    for (const t of state.openTabs) {
-      const active = t.path === state.activeTabPath;
-      const ext = t.name.split(".").pop()?.toLowerCase();
-      const duplicate = state.openTabs.some((other) => other !== t && other.name === t.name);
+    for (const t2 of state.openTabs) {
+      const active = t2.path === state.activeTabPath;
+      const ext = t2.name.split(".").pop()?.toLowerCase();
+      const duplicate = state.openTabs.some((other) => other !== t2 && other.name === t2.name);
       const item = el("div", {
         class: "editor-tab",
-        title: displayPath(t.path),
+        title: displayPath(t2.path),
         role: "tab",
         "aria-selected": active ? "true" : "false",
         onclick: () => {
-          if (state.activeTabPath !== t.path) {
+          if (state.activeTabPath !== t2.path) {
             const cur = state.openTabs.find((x) => x.path === state.activeTabPath);
             if (cur) {
               if (monacoEditor2 && monacoEditor2.getModel() === cur.model) {
@@ -6893,27 +7337,27 @@ ${c.author} \xB7 ${c.relative_time}`,
               }
               pushNavHistory(cur.path, getCaretContext().lineNum);
             }
-            state.activeTabPath = t.path;
+            state.activeTabPath = t2.path;
             renderEditorTabs();
             syncEditorView(null);
             scheduleSaveWorkspaceMemory();
           }
         }
       }, [
-        createFileIcon(t.name),
-        el("span", { text: t.dirty ? `\u25CF ${t.name}` : t.name }),
-        duplicate ? el("small", { text: displayPath(t.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
+        createFileIcon(t2.name),
+        el("span", { text: t2.dirty ? `\u25CF ${t2.name}` : t2.name }),
+        duplicate ? el("small", { text: displayPath(t2.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
         el("button", {
           type: "button",
           class: "tab-close",
           text: "\xD7",
-          "aria-label": `\u5173\u95ED ${t.name}`,
+          "aria-label": `\u5173\u95ED ${t2.name}`,
           onclick: (e) => {
             e.stopPropagation();
-            if (t.dirty && !window.confirm(`"${t.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
-            disposeTabModel(t);
-            state.openTabs = state.openTabs.filter((x) => x.path !== t.path);
-            if (state.activeTabPath === t.path) {
+            if (t2.dirty && !window.confirm(`"${t2.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
+            disposeTabModel(t2);
+            state.openTabs = state.openTabs.filter((x) => x.path !== t2.path);
+            if (state.activeTabPath === t2.path) {
               state.activeTabPath = state.openTabs.at(-1)?.path || null;
             }
             renderEditorTabs();
@@ -6929,9 +7373,9 @@ ${c.author} \xB7 ${c.relative_time}`,
   async function openEditorFile(filePath, jumpLine, diagInfo, recordHistory = true) {
     const reqKey = normalizePathKey(filePath);
     const monacoEditor2 = getMonacoEditor();
-    const curTab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const curTab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     const curLine = curTab ? getCaretContext().lineNum : 1;
-    let tab = state.openTabs.find((t) => normalizePathKey(t.path) === reqKey);
+    let tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === reqKey);
     if (!tab) {
       const { status, json } = await api(`/api/project/file?path=${encodeURIComponent(filePath)}`);
       if (!json.ok) {
@@ -6963,7 +7407,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         logEvent(`\u6587\u4EF6\u542B\u975E UTF-8 \u5B57\u7B26\uFF0C\u5DF2\u6309\u517C\u5BB9\u6A21\u5F0F\u53EA\u8BFB\u89E3\u7801\u663E\u793A: ${cleanPath}`, "info");
       }
       const canonKey = normalizePathKey(cleanPath);
-      tab = state.openTabs.find((t) => normalizePathKey(t.path) === canonKey);
+      tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === canonKey);
       if (!tab) {
         const name = cleanPath.split(/[\\/]/).pop() || cleanPath;
         const raw = json.data.content || "";
@@ -7039,7 +7483,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
   }
   async function triggerGotoDefinition(overrideCtx) {
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     const projPath = state.project?.project_path;
     if (!tab || !projPath) return;
     const ctx = overrideCtx && typeof overrideCtx.lineText === "string" ? overrideCtx : getCaretContext();
@@ -7071,7 +7515,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
   }
   async function navHistory(dir) {
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     const curLine = tab ? getCaretContext().lineNum : 1;
     if (dir < 0 && state.navBack.length) {
       const dest = state.navBack.pop();
@@ -7135,7 +7579,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     return true;
   }
   async function saveActiveFile() {
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!tab) return;
     if (await saveTab(tab)) {
       renderEditorTabs();
@@ -7143,17 +7587,17 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
   }
   async function saveAllDirtyTabs(filter) {
-    const dirtyTabs = state.openTabs.filter((t) => t.dirty && (!filter || filter(t)));
+    const dirtyTabs = state.openTabs.filter((t2) => t2.dirty && (!filter || filter(t2)));
     const savedNames = [];
     const failedNames = [];
-    for (const t of dirtyTabs) {
-      if (await saveTab(t)) savedNames.push(t.name);
-      else failedNames.push(t.name);
+    for (const t2 of dirtyTabs) {
+      if (await saveTab(t2)) savedNames.push(t2.name);
+      else failedNames.push(t2.name);
     }
     if (dirtyTabs.length) {
       renderEditorTabs();
       if (state.activeTabPath) {
-        const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
+        const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
         $("editorDirtyHint").textContent = cur?.dirty ? "\u672A\u4FDD\u5B58 (Ctrl+S)" : "\u5DF2\u4FDD\u5B58";
       }
     }
@@ -7167,7 +7611,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     if (Number.isInteger(n) && n > 0) jumpToLine(n);
   }
   function closeActiveTab() {
-    const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!cur) return;
     if (cur.dirty && !window.confirm(`"${cur.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
     disposeTabModel(cur);
@@ -7178,7 +7622,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     scheduleSaveWorkspaceMemory();
   }
   function closeAllTabs() {
-    if (state.openTabs.some((t) => t.dirty) && !window.confirm("\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u786E\u5B9A\u5168\u90E8\u5173\u95ED\uFF1F")) return;
+    if (state.openTabs.some((t2) => t2.dirty) && !window.confirm("\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u786E\u5B9A\u5168\u90E8\u5173\u95ED\uFF1F")) return;
     state.openTabs.forEach(disposeTabModel);
     state.openTabs = [];
     state.activeTabPath = null;
@@ -7232,7 +7676,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         const oldestStr = previewModelQueue.shift();
         const oldUri = window.monaco.Uri.parse(oldestStr);
         const isOpenTab = state.openTabs.some(
-          (t) => t.model && t.model.uri.toString() === oldestStr
+          (t2) => t2.model && t2.model.uri.toString() === oldestStr
         );
         if (!isOpenTab) {
           const oldModel = window.monaco.editor.getModel(oldUri);
@@ -7324,7 +7768,7 @@ ${c.author} \xB7 ${c.relative_time}`,
   }
   function syncEditorDecorations() {
     if (!monacoEditor || !monacoDecorations || !window.monaco) return;
-    const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!tab?.model) {
       monacoDecorations.set([]);
       return;
@@ -7437,7 +7881,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
     const shownAddrs = /* @__PURE__ */ new Set();
     for (const [key, set] of state.sourceBreakpoints.entries()) {
-      const openTab = state.openTabs.find((t) => normalizePathKey(t.path) === key);
+      const openTab = state.openTabs.find((t2) => normalizePathKey(t2.path) === key);
       const fullPath = openTab?.path || key;
       const baseName = fullPath.split(/[\\/]/).pop() || fullPath;
       for (const ln of Array.from(set).sort((a, b) => a - b)) {
@@ -8512,10 +8956,10 @@ ${c.value}
         )
       );
       const select = (tab) => {
-        tabs.forEach((t) => {
-          const active = t === tab;
-          t.setAttribute("aria-selected", active ? "true" : "false");
-          t.setAttribute("tabindex", active ? "0" : "-1");
+        tabs.forEach((t2) => {
+          const active = t2 === tab;
+          t2.setAttribute("aria-selected", active ? "true" : "false");
+          t2.setAttribute("tabindex", active ? "0" : "-1");
         });
         panels.forEach((p) => {
           const match = p.getAttribute("aria-labelledby") === tab.id;
@@ -8535,9 +8979,9 @@ ${c.value}
           titleEl.textContent = tab.id.startsWith("rtab-w") ? "Live " + tab.textContent : tab.textContent;
         }
       };
-      tabs.forEach((t, idx) => {
-        t.addEventListener("click", () => select(t));
-        t.addEventListener("keydown", (e) => {
+      tabs.forEach((t2, idx) => {
+        t2.addEventListener("click", () => select(t2));
+        t2.addEventListener("keydown", (e) => {
           if (e.key === "ArrowRight") {
             const n = tabs[(idx + 1) % tabs.length];
             select(n);
@@ -8687,7 +9131,7 @@ ${c.value}
     const q = (cmdOnly || symOnly ? raw.slice(1) : raw).trim().toLowerCase();
     const items = [];
     if (symOnly) {
-      const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+      const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
       if (tab) {
         const { json } = await api("/api/lang/file_symbols", {
           method: "POST",
@@ -8844,20 +9288,20 @@ ${c.value}
     const re = buildJsSearchRegex(q, matchCase, wholeWord, useRegex);
     const matches = [];
     const matchedFiles = /* @__PURE__ */ new Set();
-    for (const t of tabs) {
-      const lines = t.content.split(/\r?\n/);
+    for (const t2 of tabs) {
+      const lines = t2.content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
         re.lastIndex = 0;
         const m = re.exec(lines[i]);
         if (m) {
           matches.push({
-            file: t.path,
+            file: t2.path,
             line: i + 1,
             column: m.index + 1,
             length: m[0].length,
             line_text: lines[i]
           });
-          matchedFiles.add(t.path);
+          matchedFiles.add(t2.path);
           if (matches.length >= 1e3) break;
         }
       }
@@ -8888,7 +9332,7 @@ ${c.value}
     const useRegex = $("fifOptRegex").checked;
     const includeSubfolders = $("fifSubfolders").checked;
     if (lookIn === "current_document" || lookIn === "open_documents") {
-      const tabs = lookIn === "current_document" ? state.openTabs.filter((t) => t.path === state.activeTabPath) : state.openTabs;
+      const tabs = lookIn === "current_document" ? state.openTabs.filter((t2) => t2.path === state.activeTabPath) : state.openTabs;
       if (!tabs.length) {
         $("fifStatus").textContent = "\u5F53\u524D\u65E0\u6253\u5F00\u6587\u4EF6";
         return;
@@ -9021,9 +9465,9 @@ ${c.value}
     $("migSourceInput").value = projPath;
     const tSel = $("migTargetSelect");
     tSel.replaceChildren();
-    for (const t of state.project.targets || []) {
-      const opt = el("option", { value: t.name, text: t.name });
-      if (state.activeTarget?.name === t.name) opt.selected = true;
+    for (const t2 of state.project.targets || []) {
+      const opt = el("option", { value: t2.name, text: t2.name });
+      if (state.activeTarget?.name === t2.name) opt.selected = true;
       tSel.appendChild(opt);
     }
     const baseDir = (state.project.base_dir || "").replace(/[\\/]+$/, "");
@@ -9248,6 +9692,9 @@ ${c.value}
       { id: "view.problems", category: "View", title: "Problems (\u95EE\u9898)", run: () => bottomSwitch("btab-problems") },
       { id: "view.togglePanel", category: "View", title: "Toggle Bottom Panel", shortcut: "Ctrl+J", run: () => toggleBottomPanel() },
       { id: "view.iconTheme", category: "Preferences", title: "File Icon Theme (\u6587\u4EF6\u56FE\u6807\u4E3B\u9898)\u2026", run: () => openIconThemeDialog() },
+      { id: "view.toggleLocale", category: "Preferences", title: "Toggle Language (\u4E2D\u6587 / English)", run: () => toggleLocale() },
+      { id: "view.localeZh", category: "Preferences", title: "Language: \u4E2D\u6587 (Chinese)", run: () => setLocale("zh") },
+      { id: "view.localeEn", category: "Preferences", title: "Language: English (\u82F1\u6587)", run: () => setLocale("en") },
       { id: "view.toggleTheme", category: "View", title: "Toggle Dark / Light Theme", run: () => $("themeToggleBtn")?.click() },
       // Project
       { id: "project.options", category: "Project", title: "Options for Target\u2026", shortcut: "Alt+F7", run: () => openTargetOptions() },
@@ -9401,7 +9848,7 @@ ${JSON.stringify(json, null, 2)}`);
             window.alert(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C (${info.currentVersion})\u3002`);
             return;
           }
-          const dirtyHint = state.openTabs.some((t) => t.dirty) ? "\n\n\u6CE8\u610F\uFF1A\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u66F4\u65B0\u540E\u5C06\u91CD\u542F\u5E94\u7528\u3002" : "";
+          const dirtyHint = state.openTabs.some((t2) => t2.dirty) ? "\n\n\u6CE8\u610F\uFF1A\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u66F4\u65B0\u540E\u5C06\u91CD\u542F\u5E94\u7528\u3002" : "";
           const notes = info.notes ? `
 
 \u66F4\u65B0\u8BF4\u660E\uFF1A
@@ -9494,7 +9941,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
         if (isOpen) positionMenuFallback(pop, btn);
       });
       btn.addEventListener("pointerenter", () => {
-        const anyOpen = triggers.some((t) => menuFor(t)?.matches(":popover-open"));
+        const anyOpen = triggers.some((t2) => menuFor(t2)?.matches(":popover-open"));
         if (anyOpen && !pop.matches(":popover-open")) {
           closeAllMenus();
           try {
@@ -9558,7 +10005,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     });
     bar.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        const openBtn = triggers.find((t) => menuFor(t)?.matches(":popover-open"));
+        const openBtn = triggers.find((t2) => menuFor(t2)?.matches(":popover-open"));
         if (openBtn) {
           closeAllMenus();
           openBtn.focus();
@@ -9639,6 +10086,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
       }
     });
     $("panelToggleBtn").addEventListener("click", toggleBottomPanel);
+    $("langToggleBtn")?.addEventListener("click", toggleLocale);
     $("maximizePanelBtn").addEventListener("click", () => {
       const expanded = document.body.classList.toggle("panel-expanded");
       $("maximizePanelBtn").setAttribute("aria-pressed", String(expanded));
@@ -9750,7 +10198,7 @@ Connected: ${lspClient.ready}`);
       commandRegistry.dispatchKeyEvent(e);
     }, true);
     window.addEventListener("beforeunload", (e) => {
-      if (state.openTabs.some((t) => t.dirty) || state.isBuilding || Boolean(state.activeSession)) {
+      if (state.openTabs.some((t2) => t2.dirty) || state.isBuilding || Boolean(state.activeSession)) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -9760,7 +10208,8 @@ Connected: ${lspClient.ready}`);
     commands: commandRegistry,
     state,
     api,
-    icons: getIconApi()
+    icons: getIconApi(),
+    i18n: { getLocale, setLocale, toggleLocale, t }
   };
   registerIconRefreshCallback(() => {
     renderProjectTree();
@@ -9773,6 +10222,7 @@ Connected: ${lspClient.ready}`);
   initActivityBar();
   initTabs();
   initTheme();
+  initI18n();
   initFileIcons();
   initMonacoEditor();
   renderBreakpointsList();

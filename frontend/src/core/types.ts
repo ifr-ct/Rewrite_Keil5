@@ -211,6 +211,7 @@ declare global {
       state: StudioState;
       api: (url: string, opts?: RequestInit) => Promise<ApiResult>;
       icons?: any;
+      i18n?: any;
     };
   }
 }
