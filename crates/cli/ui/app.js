@@ -6959,6 +6959,9 @@ ${c.author} \xB7 ${c.relative_time}`,
         return;
       }
       const cleanPath = displayPath(json.data.path);
+      if (json.data.lossy_utf8) {
+        logEvent(`\u6587\u4EF6\u542B\u975E UTF-8 \u5B57\u7B26\uFF0C\u5DF2\u6309\u517C\u5BB9\u6A21\u5F0F\u53EA\u8BFB\u89E3\u7801\u663E\u793A: ${cleanPath}`, "info");
+      }
       const canonKey = normalizePathKey(cleanPath);
       tab = state.openTabs.find((t) => normalizePathKey(t.path) === canonKey);
       if (!tab) {

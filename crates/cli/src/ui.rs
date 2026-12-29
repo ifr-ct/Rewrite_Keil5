@@ -1147,6 +1147,14 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                                 state.add_allowed_root(ip).await;
                             }
                         }
+                        for f in &tgt.files {
+                            let fp = Path::new(&f.resolved_path);
+                            if fp.exists() {
+                                if let Some(parent) = fp.parent() {
+                                    state.add_allowed_root(parent).await;
+                                }
+                            }
+                        }
                     }
                     write_json(&mut stream, 200, &json!({ "ok": true, "data": model })).await
                 }
@@ -1158,8 +1166,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Missing path param" } })).await;
             };
             match state.check_read_access(Path::new(&raw_path)).await {
-                PathAccess::Allowed(safe_path) => match std::fs::read_to_string(&safe_path) {
-                    Ok(content) => {
+                PathAccess::Allowed(safe_path) => match std::fs::read(&safe_path) {
+                    Ok(raw_bytes) => {
+                        let (content, lossy) = match String::from_utf8(raw_bytes) {
+                            Ok(s) => (s, false),
+                            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+                        };
                         let line_count = content.lines().count();
                         let mtime_ms = file_mtime_ms(&safe_path);
                         let clean_path = safe_path
@@ -1168,10 +1180,15 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                             .to_string();
                         write_json(&mut stream, 200, &json!({
                             "ok": true,
-                            "data": { "path": clean_path, "content": content, "line_count": line_count, "mtime_ms": mtime_ms }
+                            "data": { "path": clean_path, "content": content, "line_count": line_count, "mtime_ms": mtime_ms, "lossy_utf8": lossy }
                         })).await
                     }
-                    Err(e) => write_json(&mut stream, 404, &json!({ "ok": false, "error": { "code": "NOT_FOUND", "message": e.to_string(), "path": raw_path } })).await,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        write_json(&mut stream, 404, &json!({ "ok": false, "error": { "code": "NOT_FOUND", "message": e.to_string(), "path": raw_path } })).await
+                    }
+                    Err(e) => {
+                        write_json(&mut stream, 500, &json!({ "ok": false, "error": { "code": "READ_ERROR", "message": e.to_string(), "path": raw_path } })).await
+                    }
                 },
                 PathAccess::MissingInRoot(missing) => {
                     let clean_missing = missing.to_string_lossy().trim_start_matches(r"\\?\").to_string();

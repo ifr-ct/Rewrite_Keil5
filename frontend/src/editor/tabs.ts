@@ -186,6 +186,9 @@ export async function openEditorFile(
       return;
     }
     const cleanPath = displayPath(json.data.path);
+    if (json.data.lossy_utf8) {
+      logEvent(`文件含非 UTF-8 字符，已按兼容模式只读解码显示: ${cleanPath}`, "info");
+    }
     const canonKey = normalizePathKey(cleanPath);
     tab = state.openTabs.find((t) => normalizePathKey(t.path) === canonKey);
     if (!tab) {

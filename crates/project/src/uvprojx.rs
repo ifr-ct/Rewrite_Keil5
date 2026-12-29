@@ -353,13 +353,34 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
 }
 
 fn resolve_rel(base: &Path, raw: &str) -> String {
-    let norm = raw.replace('\\', "/");
+    let trimmed = raw.trim();
+    let norm = trimmed.replace('\\', "/");
     let p = Path::new(&norm);
-    if p.is_absolute() {
-        p.to_string_lossy().into_owned()
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
     } else {
-        base.join(p).to_string_lossy().into_owned()
+        base.join(p)
+    };
+    normalize_lexical_path(&joined).to_string_lossy().into_owned()
+}
+
+fn normalize_lexical_path(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Prefix(_)) | Some(Component::RootDir) | None) {
+                    out.pop();
+                } else {
+                    out.push(comp);
+                }
+            }
+            _ => out.push(comp),
+        }
     }
+    out
 }
 
 fn split_semicolon(s: &str) -> Vec<String> {
