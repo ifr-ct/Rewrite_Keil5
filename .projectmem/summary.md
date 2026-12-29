@@ -1,6 +1,6 @@
 # projectmem - Rewrite_Keil
 
-_Last updated: 2026-12-28_
+_Last updated: 2026-12-29_
 
 ## Project purpose
 Windows-first embedded live debug, parameter tuning, and Keil/CMake interoperability platform written in Rust (`1.87.0`).
@@ -49,10 +49,11 @@ Windows-first embedded live debug, parameter tuning, and Keil/CMake interoperabi
 ## Key files
 - `crates/live/src/manager.rs`
 - `crates/project/src/build.rs`
+- `crates/cli/ui/app.js`
 - `crates/cli/src/mcp.rs`
 - `main.c`
-- `crates/cli/ui/app.js`
 - `crates/cli/src/ui.rs`
+- `frontend/src/editor/tabs.ts`
 - `frontend/src/main.ts`
 - `frontend/src/debug/live.ts`
 - `frontend/src/project/project.ts`
@@ -62,7 +63,6 @@ Windows-first embedded live debug, parameter tuning, and Keil/CMake interoperabi
 - `crates/daemon/src/pipe.rs`
 - `model.rs`
 - `cmake.rs`
-- `frontend/src/editor/tabs.ts`
 - `crates/cli/ui/index.html`
 - `acceptance_matrix.rs`
 - `frontend/test-find-startup.cjs`

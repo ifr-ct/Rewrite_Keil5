@@ -229,6 +229,37 @@ export function registerAllCommands(): void {
       },
     },
     {
+      id: "help.checkUpdate", category: "Help", title: "Check for Updates",
+      run: async () => {
+        const { json } = await api("/api/app/update/check");
+        if (!json.ok) {
+          window.alert(`检查更新失败：${json.error?.message || "未知错误"}`);
+          return;
+        }
+        const info = json.data;
+        if (!info?.supported) {
+          window.alert("当前运行模式不支持应用内自动更新（请使用桌面版安装包）。");
+          return;
+        }
+        if (!info.available) {
+          window.alert(`当前已是最新版本 (${info.currentVersion})。`);
+          return;
+        }
+        const dirtyHint = state.openTabs.some((t) => t.dirty) ? "\n\n注意：当前有未保存文件，更新后将重启应用。" : "";
+        const notes = info.notes ? `\n\n更新说明：\n${info.notes}` : "";
+        if (!window.confirm(`发现新版本 ${info.version}（当前 ${info.currentVersion}）。${notes}${dirtyHint}\n\n是否立即下载并安装更新？`)) {
+          return;
+        }
+        openOutputPanel();
+        setOutputText(`[${tsNow()}] *** Downloading update ${info.version} ***\n请稍候，下载校验完成后将自动安装并重启...`);
+        const { json: inst } = await api("/api/app/update/install", { method: "POST" });
+        if (!inst.ok) {
+          setOutputText(`[${tsNow()}] *** Update failed ***\n${inst.error?.message || "未知错误"}`);
+          window.alert(`更新失败：${inst.error?.message || "未知错误"}`);
+        }
+      },
+    },
+    {
       id: "help.about", category: "Help", title: "About Rust MCU Studio",
       run: () => window.alert("Rust MCU Studio\nWindows-first 嵌入式 IDE · Monaco Editor · clangd LSP · ConPTY 终端 · 无停核 Live Watch"),
     },

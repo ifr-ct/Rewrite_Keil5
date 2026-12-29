@@ -13,7 +13,9 @@ use mcu_symbols::SymbolIndex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -157,6 +159,21 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub supported: bool,
+    pub available: bool,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+}
+
+pub trait AppUpdater: Send + Sync {
+    fn check(&self) -> Pin<Box<dyn Future<Output = Result<UpdateCheckResult, String>> + Send + '_>>;
+    fn install(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+}
+
 pub struct UiState {
     pub pipe_name: String,
     pub workspace_root: PathBuf,
@@ -171,6 +188,7 @@ pub struct UiState {
     build_jobs: Mutex<HashMap<String, Arc<Mutex<UiBuildJob>>>>,
     terminals: Mutex<HashMap<String, Arc<UiTerminalSession>>>,
     icon_themes: Mutex<HashMap<String, crate::icon_themes::RegisteredIconTheme>>,
+    updater: Mutex<Option<Arc<dyn AppUpdater>>>,
 }
 
 impl UiState {
@@ -195,6 +213,7 @@ impl UiState {
             build_jobs: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
             icon_themes: Mutex::new(initial_themes),
+            updater: Mutex::new(None),
         }
     }
 
@@ -452,6 +471,10 @@ pub struct EmbeddedUiHandle {
 }
 
 impl EmbeddedUiHandle {
+    pub async fn set_updater(&self, updater: Arc<dyn AppUpdater>) {
+        *self.state.updater.lock().await = Some(updater);
+    }
+
     pub async fn shutdown(&self) {
         let _ = send_request(
             &self.pipe_name,
@@ -843,6 +866,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             | "/api/term/kill"
             | "/api/dialog/open"
             | "/api/workspace/state"
+            | "/api/app/update/install"
     );
     if requires_token {
         let supplied = headers.get("x-studio-token").map(String::as_str).unwrap_or("");
@@ -869,6 +893,45 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 "probes": probes,
             });
             write_json(&mut stream, 200, &val).await
+        }
+        ("GET", "/api/app/update/check") => {
+            let updater = state.updater.lock().await.clone();
+            let Some(updater) = updater else {
+                return write_json(
+                    &mut stream,
+                    200,
+                    &json!({
+                        "ok": true,
+                        "data": UpdateCheckResult {
+                            supported: false,
+                            available: false,
+                            current_version: env!("CARGO_PKG_VERSION").into(),
+                            version: None,
+                            notes: None,
+                        }
+                    }),
+                )
+                .await;
+            };
+            match updater.check().await {
+                Ok(res) => write_json(&mut stream, 200, &json!({ "ok": true, "data": res })).await,
+                Err(msg) => write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/app/update/install") => {
+            let updater = state.updater.lock().await.clone();
+            let Some(updater) = updater else {
+                return write_json(
+                    &mut stream,
+                    400,
+                    &json!({ "ok": false, "error": { "message": "当前运行模式不支持应用内自动更新。" } }),
+                )
+                .await;
+            };
+            match updater.install().await {
+                Ok(()) => write_json(&mut stream, 200, &json!({ "ok": true })).await,
+                Err(msg) => write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
         }
         ("GET", "/api/workspace/state") => {
             let ws = load_workspace_state();

@@ -11,5 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 mcu-cli = { path = "../cli" }
 mcu-daemon.workspace = true
+serde_json.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
 tokio.workspace = true

@@ -9383,6 +9383,46 @@ ${JSON.stringify(json, null, 2)}`);
         }
       },
       {
+        id: "help.checkUpdate",
+        category: "Help",
+        title: "Check for Updates",
+        run: async () => {
+          const { json } = await api("/api/app/update/check");
+          if (!json.ok) {
+            window.alert(`\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${json.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
+            return;
+          }
+          const info = json.data;
+          if (!info?.supported) {
+            window.alert("\u5F53\u524D\u8FD0\u884C\u6A21\u5F0F\u4E0D\u652F\u6301\u5E94\u7528\u5185\u81EA\u52A8\u66F4\u65B0\uFF08\u8BF7\u4F7F\u7528\u684C\u9762\u7248\u5B89\u88C5\u5305\uFF09\u3002");
+            return;
+          }
+          if (!info.available) {
+            window.alert(`\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C (${info.currentVersion})\u3002`);
+            return;
+          }
+          const dirtyHint = state.openTabs.some((t) => t.dirty) ? "\n\n\u6CE8\u610F\uFF1A\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u66F4\u65B0\u540E\u5C06\u91CD\u542F\u5E94\u7528\u3002" : "";
+          const notes = info.notes ? `
+
+\u66F4\u65B0\u8BF4\u660E\uFF1A
+${info.notes}` : "";
+          if (!window.confirm(`\u53D1\u73B0\u65B0\u7248\u672C ${info.version}\uFF08\u5F53\u524D ${info.currentVersion}\uFF09\u3002${notes}${dirtyHint}
+
+\u662F\u5426\u7ACB\u5373\u4E0B\u8F7D\u5E76\u5B89\u88C5\u66F4\u65B0\uFF1F`)) {
+            return;
+          }
+          openOutputPanel();
+          setOutputText(`[${tsNow()}] *** Downloading update ${info.version} ***
+\u8BF7\u7A0D\u5019\uFF0C\u4E0B\u8F7D\u6821\u9A8C\u5B8C\u6210\u540E\u5C06\u81EA\u52A8\u5B89\u88C5\u5E76\u91CD\u542F...`);
+          const { json: inst } = await api("/api/app/update/install", { method: "POST" });
+          if (!inst.ok) {
+            setOutputText(`[${tsNow()}] *** Update failed ***
+${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
+            window.alert(`\u66F4\u65B0\u5931\u8D25\uFF1A${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
+          }
+        }
+      },
+      {
         id: "help.about",
         category: "Help",
         title: "About Rust MCU Studio",

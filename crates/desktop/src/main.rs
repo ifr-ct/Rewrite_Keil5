@@ -1,8 +1,59 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use mcu_cli::ui::{AppUpdater, EmbeddedUiHandle, UpdateCheckResult};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use tauri::{Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
+
+struct TauriAppUpdater {
+    app: AppHandle,
+    ui_handle: EmbeddedUiHandle,
+}
+
+impl AppUpdater for TauriAppUpdater {
+    fn check(&self) -> Pin<Box<dyn Future<Output = Result<UpdateCheckResult, String>> + Send + '_>> {
+        let app = self.app.clone();
+        Box::pin(async move {
+            let current_version = app.package_info().version.to_string();
+            let updater = app.updater().map_err(|e| e.to_string())?;
+            match updater.check().await.map_err(|e| e.to_string())? {
+                Some(update) => Ok(UpdateCheckResult {
+                    supported: true,
+                    available: true,
+                    current_version,
+                    version: Some(update.version),
+                    notes: update.body,
+                }),
+                None => Ok(UpdateCheckResult {
+                    supported: true,
+                    available: false,
+                    current_version,
+                    version: None,
+                    notes: None,
+                }),
+            }
+        })
+    }
+
+    fn install(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        let app = self.app.clone();
+        let ui_handle = self.ui_handle.clone();
+        Box::pin(async move {
+            let updater = app.updater().map_err(|e| e.to_string())?;
+            let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+                return Err("当前已是最新版本。".into());
+            };
+            update
+                .download_and_install(|_, _| {}, || {})
+                .await
+                .map_err(|e| e.to_string())?;
+            ui_handle.shutdown().await;
+            app.restart();
+        })
+    }
+}
 
 fn main() {
     let (url, ui_handle) = tauri::async_runtime::block_on(mcu_cli::ui::start_embedded_ui_server(
@@ -12,21 +63,17 @@ fn main() {
     .expect("failed to start embedded MCU Studio UI server");
 
     let parsed_url = Url::parse(&url).expect("invalid embedded UI server URL");
-    let shutdown_done = Arc::new(AtomicBool::new(false));
-    let shutdown_once = {
-        let handle = ui_handle.clone();
-        let done = Arc::clone(&shutdown_done);
-        move || {
-            if !done.swap(true, Ordering::SeqCst) {
-                tauri::async_runtime::block_on(handle.shutdown());
-            }
-        }
-    };
-    let on_window_destroyed = shutdown_once.clone();
 
-    let app = tauri::Builder::default()
+    tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
-            let on_destroyed = on_window_destroyed.clone();
+            let updater = Arc::new(TauriAppUpdater {
+                app: app.handle().clone(),
+                ui_handle: ui_handle.clone(),
+            });
+            tauri::async_runtime::block_on(ui_handle.set_updater(updater));
+
+            let handle = ui_handle.clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url.clone()))
                 .title("Rust MCU Studio")
                 .inner_size(1440.0, 900.0)
@@ -34,19 +81,13 @@ fn main() {
                 .center()
                 .build()?
                 .on_window_event(move |event| {
-                    // Only tear down debug/build resources after close is confirmed and window is destroyed.
-                    if let tauri::WindowEvent::Destroyed = event {
-                        on_destroyed();
+                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                        let h = handle.clone();
+                        tauri::async_runtime::block_on(h.shutdown());
                     }
                 });
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building Rust MCU Studio desktop shell");
-
-    app.run(move |_app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            shutdown_once();
-        }
-    });
+        .run(tauri::generate_context!())
+        .expect("error while running Rust MCU Studio desktop shell");
 }
