@@ -1,0 +1,87 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MCU Studio · 桌面布局原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10151c;color:#c3cfdb;font:13px "Segoe UI","Microsoft YaHei",sans-serif;--line:1px solid #313c49;--blue:#76baff;--green:#66dbbd;--gold:#ffc479;min-width:890px}
+header,nav,footer,.row,.tabs,.switch{display:flex;align-items:center;gap:6px;white-space:nowrap}
+header,nav{padding:0 14px;border-bottom:var(--line);background:#192029;height:38px}header{background:#121820;color:#abb9c9;gap:16px;font-size:12px}
+b,strong,.blue{color:var(--blue)}em{color:var(--green);font-style:normal}i{color:var(--gold);font-style:normal}small{font-size:11px;color:#92a4b7}button,select{font:inherit;color:inherit;background:transparent;border:1px solid transparent;padding:5px 10px;border-radius:4px;cursor:pointer}
+select,option,.box{background:#232f3c;border-color:#394859}button:hover,.on{color:white;background:#2c435c}button:focus-visible,select:focus-visible{outline:2px solid var(--blue)}.primary{background:#2866a2;color:white}.push{margin-left:auto}nav{height:44px}nav span{border-left:var(--line);height:20px}
+main{height:calc(100vh - 108px);min-height:440px;display:grid;grid-template-columns:48px clamp(196px,17vw,280px) minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) clamp(152px,26vh,300px);grid-template-areas:"rail tree edit right" "rail tree output right"}
+aside,section,article,summary,.output{overflow:auto;border-right:var(--line);background:#161d26}
+aside{grid-area:rail;padding-top:6px;background:#121820}aside button{display:block;width:100%;padding:13px 0;font-size:12px;border-radius:0}aside .on{box-shadow:inset 2px 0 var(--blue)}
+section{grid-area:tree}article{grid-area:edit;background:#10151c}summary{grid-area:right;width:clamp(255px,22vw,370px);border-left:var(--line)}.output{grid-area:output;border-top:var(--line);background:#121820}.tabs{height:36px;padding:0 9px;border-bottom:var(--line);background:#19212c;overflow:auto}.tabs button{height:100%;border-radius:0;padding:0 9px}.tabs .on{background:#10151c;box-shadow:inset 0 2px var(--blue)}
+h4{font-size:12px;letter-spacing:.5px;margin:0;padding:10px 14px;border-bottom:var(--line);font-weight:500;color:#ebf1fa}
+.list{padding:10px 0}.list button{display:block;text-align:left;width:100%;border-radius:0;padding-left:16px;white-space:pre}
+.pad{padding:12px 16px;line-height:1.9}.muted{color:#95a5b9}.crumb{padding:7px 16px;font-size:12px;color:#95a5b9;border-bottom:var(--line)}
+pre,code{font:13px/1.64 Consolas,monospace;margin:0}pre{padding:10px 0}pre div{min-width:max-content;padding-right:15px}pre span{display:inline-block;width:56px;color:#75899f;text-align:right;margin-right:22px}.pc{background:#453925;border-left:3px solid var(--gold)}
+.row{padding:7px 13px;border-bottom:1px solid #263240;justify-content:space-between}.row code{font-size:12px}
+footer{height:26px;background:#1e3d57;color:#d8ecff;padding:0 14px;gap:18px;font-size:12px}.switch{position:fixed;right:14px;bottom:34px;background:#202c3b;padding:4px 6px;box-shadow:0 3px 14px #0006;border:1px solid #45566a;border-radius:7px;font-size:12px}.switch .on{background:#39628a}
+body[data-v=classic] main{grid-template-columns:238px minmax(0,1fr) auto;grid-template-areas:"tree edit right" "output output output"}body[data-v=classic] aside{display:none}
+body[data-v=focus] main{grid-template-columns:48px minmax(0,1fr) auto;grid-template-areas:"rail edit right" "rail output right"}body[data-v=focus] section{display:none}body[data-v=focus] .output{display:none}body[data-v=focus] article{grid-row:1/3}
+dialog{color:inherit;background:#192431;border:1px solid #53667d;border-radius:8px;min-width:390px;max-width:75vw;padding:20px;box-shadow:0 15px 60px #0008}dialog::backdrop{background:#02060c99}dialog .pad{white-space:pre-line}svg{width:100%;height:90px;background:repeating-linear-gradient(#172333 0 1px,transparent 1px 22px),repeating-linear-gradient(90deg,#172333 0 1px,transparent 1px 60px)}
+@media(max-width:1120px){.extra{display:none}header{gap:9px}nav button{padding:5px 6px}main{grid-template-columns:46px 180px minmax(0,1fr) auto}summary{width:232px}}
+@media(max-width:900px){
+body{min-width:680px}header small,.extra,footer .push{display:none}
+header,nav,footer{padding:0 6px;gap:3px;font-size:12px}
+header button{max-width:145px;overflow:hidden}
+main,body[data-v=classic] main{grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"rail edit right" "rail output right"}
+body[data-v=classic] aside{display:block}section{display:none}
+body.show-tree section{display:block;position:fixed;left:44px;top:82px;bottom:26px;width:204px;z-index:2;box-shadow:8px 0 18px #0006}
+summary{width:216px}pre,code{font-size:12px}.switch{bottom:30px}
+}
+</style>
+<header><b>◈　MCU Studio</b> 文件　 编辑　 视图　 工程　 Flash　 调试　 <span class="extra">外设　 工具　 窗口　 帮助</span><button class="push box" onclick="palette()">⌕　快速打开　　　　　　　　 Ctrl P</button><small>桌面原型 · 模拟数据</small></header>
+<nav><button onclick="panel('工程')">▾　Keil Demo</button><select aria-label="Target" onchange="target=this.value;built=false;mode('编辑')"><option>Debug</option><option>Release</option></select>
+<button onclick="pop('目标选项 · '+target,'设备　 STM32H723VGTx\n编译器　ArmClang\n输出　　Objects / '+target+'\n\n设备　|　C/C++　|　链接器　|　调试　|　下载')">⚙ 目标选项</button><span></span><button class="primary" onclick="build()">构建　F7</button><button onclick="more()">···</button><button onclick="download()">↓ 下载　F8</button><small class="extra" id="artifact"></small><div class="push" id="modes"></div></nav>
+<main><aside id="rail"></aside><section id="tree"></section><article><div class="tabs" id="files"></div><div class="crumb" id="path"></div><pre id="source"></pre></article><summary id="right"></summary><div class="output"><div class="tabs" id="tabs"></div><div id="out"></div></div></main>
+<footer><span id="status"></span><span>STM32H723VGTx</span><span id="probe"></span><span class="push">C/C++ · Index　　 UTF-8　　 Ln 24, Col 5</span><button onclick="approval()">MCP 授权　1</button></footer>
+<div class="switch"><small>布局</small><button onclick="variant('work')">综合</button><button onclick="variant('classic')">经典</button><button onclick="variant('focus')">专注</button></div>
+<dialog id="modal"><h4 id="title"></h4><div class="pad" id="detail"></div><button class="box" onclick="$('modal').close()">关闭　Esc</button></dialog>
+<script>
+const $=id=>document.getElementById(id),buttons=(items,fn,on)=>items.map(x=>'<button class="'+(x===on?'on':'')+'" onclick="'+fn+'(this.innerText)">'+x+'</button>').join('')
+let target='Debug',built=true,m='编辑',file='main.c',v='work',tab='构建输出'
+const pages={'工程':['⌄  Keil Demo','  ⌄  Application','      main.c','      deprecated.c','      startup_stm32h723xx.s','  ⌄  Core / Inc','      demo_ctrl.h'],'搜索':['搜索 DemoCtrl','main.c','demo_ctrl.h'],'Git':['分支  master','变更  1','main.c'],'调试':['断点  1','main.c','Watch 1','Watch 2'],'外设':['CMSIS-SVD','GPIOA','USART1'],'符号':['DWARF','DemoCtrl_Step','g_kp_used'],'Packs':['CMSIS','STM32H7xx_DFP','RTE 组件']}
+function pop(t,x){$('title').textContent=t;$('detail').textContent=x;$('modal').showModal()}
+function panel(p){if(v==='focus')variant('work');$('rail').innerHTML=buttons(Object.keys(pages),'panel',p);$('tree').innerHTML='<h4>'+p+'　 <small>'+target+'</small></h4><div class="list">'+buttons(pages[p],'pick',null)+'</div><h4>⌄　目标信息</h4><div class="pad muted">STM32H723VGTx<br>ArmClang · UV4<br>Target　'+target+'</div>'}
+function pick(x){x=x.trim();if(x in sources)openFile(x);else pop(x,'桌面版面板位置示意。此原型不读写文件和设备。')}
+const sources={'main.c':`<b>void</b> <em>DemoCtrl_Step</em>(DemoControllerState *state,
+                   <b>float</b> feedback, <b>float</b> setpoint)
+{
+    <b>float</b> err = setpoint - feedback;
+    state->kp_used = state->kp_shadow;
+    state->output = state->kp_used * err;
+    state->tick++;
+    g_demo_tick = state->tick;
+}
+
+<b>int</b> <em>main</em>(<b>void</b>)
+{
+    DemoCtrl_Init(&g_ctrl);
+    <i>for</i> (;;) {
+        DemoCtrl_Step(&g_ctrl, <i>0.0f</i>, <i>1.0f</i>);
+        __NOP();
+    }
+}`,'demo_ctrl.h':`<i>#pragma once</i>
+
+<b>typedef struct</b> {
+    <b>float</b> kp_shadow;
+    <b>float</b> kp_used;
+    <b>float</b> output;
+    uint32_t tick;
+} DemoControllerState;`}
+function openFile(x){file=x;$('files').innerHTML=buttons(Object.keys(sources),'openFile',x);$('path').textContent='Keil Demo   /   Core   /   '+(x==='main.c'?'Src':'Inc')+'   /   '+x;$('source').innerHTML=sources[x].split('\n').map((l,j)=>'<div class="'+(m==='停核'&&j===5&&file==='main.c'?'pc':'')+'"><span>'+(j===5&&file==='main.c'?'<i>● </i>':'')+(j+(file==='main.c'?19:1))+'</span>'+l+'</div>').join('')}
+const texts={'问题':'0 个错误　 0 个警告','终端':'PS D:&#92;Keil_Demo&gt; _','搜索结果':'Core / Src / main.c　　DemoCtrl_Step　　2 处匹配','内存':'0x24000000　 CD CC 4C 3E　 CD CC 4C 3E','反汇编':'<i>▶  0x08000430</i>　　VMUL.F32　 S0, S1, S2','Trace':'等待 SWO / ITM 数据 · 需设备支持','事件':'模拟会话　 未连接实际硬件','波形':'<em>━  g_kp_used</em>　　 <b>━  output</b>　　 近 5 秒<svg viewBox="0 0 700 100" preserveAspectRatio="none"><path d="M0 65H200V28H700" stroke="#66dbbd" stroke-width="2" fill="none"/><path d="M0 80H195C230 80 225 10 269 20S320 60 372 38S464 28 500 31H700" stroke="#76baff" stroke-width="2" fill="none"/></svg>'}
+function output(x){tab=x;$('tabs').innerHTML=buttons(['构建输出','问题','终端','搜索结果','波形','内存','反汇编','Trace','事件'],'output',x);$('out').innerHTML='<div class="pad"><code>'+(texts[x]||(built?'Build target　<b>'+target+'</b>　　 ArmClang<br>compiling main.c...　 linking demo.axf...<br><em>✓　0 Error(s), 0 Warning(s)</em>　　 00:01.42':'<i>当前目标无有效产物。请按 F7 重新构建。</i>'))+'</code></div>'}
+function mode(x){m=x;let live=x==='Live',edit=x==='编辑';$('modes').innerHTML=buttons(['编辑','Live','停核'],'mode',m);$('status').textContent=edit?'编辑 · 离线':live?'Live · 运行中 · 只读':'停核 · 已暂停';$('probe').textContent=edit?'探针未连接':'SIM-01 · 模拟探针';$('artifact').textContent=built?'demo.axf · '+target:'未构建';$('right').hidden=edit
+$('right').innerHTML='<h4>'+(live?'<em>●　Live Watch</em>':'<i>Ⅱ　已暂停 · 断点 1</i>')+'</h4><div class="pad">'+(live?'采样　100 Hz　 ·　 未停核':'F5 继续　 F10 跳过　 F11 步入')+'</div><h4>⌄　Watch 1</h4>'+['g_kp_shadow','g_kp_used','g_demo_tick'].map((a,j)=>'<div class="row"><code>'+a+'</code><em>'+(j===2?'1284':'0.200')+'</em></div>').join('')+(live?'<h4>⌄　在线调参</h4><div class="pad">g_kp_shadow<br><button class="box" onclick="approval()">查看待审批变更</button></div>':'<h4>⌄　调用栈</h4><div class="pad"><i>▶ DemoCtrl_Step　:24</i><br>　main　:33</div><h4>⌄　局部变量</h4><div class="row">err <em>1.000</em></div><h4>›　CPU 寄存器</h4>')
+panel(x==='停核'?'调试':'工程');openFile(file);output(edit?'构建输出':live?'波形':'反汇编')}
+function variant(x){v=x;document.body.dataset.v=x;document.querySelectorAll('.switch button').forEach((b,i)=>b.classList.toggle('on',['work','classic','focus'][i]===x));try{history.replaceState(null,'','?variant='+x)}catch{}}
+function build(){if(v==='focus')variant('work');built=true;mode('编辑')}
+function download(){pop('下载确认 · 仅预览',built?'目标　'+target+'　 STM32H723VGTx\n产物　demo.axf\n探针　未连接真实设备\n\n正式版需核对摘要、擦写范围与复位方式。':'当前目标没有有效产物，请先构建。')}
+function approval(){pop('MCP 授权 · 仅预览','模拟请求　SIM-01　 /　 demo.axf\n变量　g_kp_shadow\n当前值　0.200　　 申请值　0.250\n\n本地确认仅限本次操作，复位或断开后请求失效。')}
+function more(){pop('工程操作','重新构建全部\n清理目标产物\n取消构建\n生成 compile_commands.json\n导出到 CMake')}
+function palette(){pop('快速打开 · Ctrl+P','输入文件名，或选择命令预览。');$('detail').innerHTML='<div class="list">'+buttons(['main.c','demo_ctrl.h','构建','下载','Live','停核'],'launch',null)+'</div>'}
+function launch(x){$('modal').close();if(x in sources)openFile(x);else if(x==='构建')build();else if(x==='下载')download();else mode(x)}
+document.onkeydown=e=>{if($('modal').open)return;let fn=e.key==='F7'?build:e.key==='F8'?download:e.ctrlKey&&e.key==='p'?palette:null;if(fn){e.preventDefault();fn()}}
+document.addEventListener('click',e=>document.body.classList.toggle('show-tree',!!e.target.closest('aside button, nav > button:first-child')))
+let param=new URLSearchParams(location.search).get('variant');mode('编辑');variant(['classic','focus'].includes(param)?param:'work')
+</script></html>

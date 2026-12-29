@@ -1,0 +1,23 @@
+allow_cacheable_ram_write = false
+
+[[rules]]
+symbol = "kp_shadow"
+scalar_type = "f32"
+unit = "gain"
+min = 0.0
+max = 2.0
+max_step = 0.1
+allowed_modes = ["bench", "sim"]
+allow_direct_ram = true
+require_coop = false
+
+[[rules]]
+symbol = "ki_shadow"
+scalar_type = "f32"
+unit = "gain"
+min = 0.0
+max = 1.0
+max_step = 0.05
+allowed_modes = ["bench", "sim"]
+allow_direct_ram = false
+require_coop = true

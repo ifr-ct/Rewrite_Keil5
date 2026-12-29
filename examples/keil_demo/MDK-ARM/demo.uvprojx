@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <SchemaVersion>2.1</SchemaVersion>
+  <Targets>
+    <Target>
+      <TargetName>Debug</TargetName>
+      <TargetOption>
+        <TargetCommonOption>
+          <Device>STM32H723VGTx</Device>
+          <Vendor>STMicroelectronics</Vendor>
+          <Cpu>IRAM(0x20000000,0x20000) IROM(0x08000000,0x100000) CPUTYPE("Cortex-M7") FPU3(DFPU) CLOCK(12000000)</Cpu>
+          <OutputDirectory>.\build\Debug\</OutputDirectory>
+          <OutputName>demo</OutputName>
+        </TargetCommonOption>
+        <BeforeMake>
+          <RunUserProg1>1</RunUserProg1>
+          <UserProg1Name>scripts\pre_check.bat</UserProg1Name>
+        </BeforeMake>
+        <TargetArmAds>
+          <Cads>
+            <VariousControls>
+              <Define>USE_HAL_DRIVER, STM32H723xx, FW_NAME=\"h7_demo\"</Define>
+              <IncludePath>..\Core\Inc;..\Drivers\CMSIS\Include</IncludePath>
+              <MiscControls>-O0 -g</MiscControls>
+            </VariousControls>
+          </Cads>
+          <LDads>
+            <ScatterFile>.\demo.sct</ScatterFile>
+          </LDads>
+        </TargetArmAds>
+      </TargetOption>
+      <Groups>
+        <Group>
+          <GroupName>Application</GroupName>
+          <Files>
+            <File>
+              <FileName>main.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\main.c</FilePath>
+            </File>
+            <File>
+              <FileName>deprecated.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\deprecated.c</FilePath>
+              <FileOption>
+                <CommonProperty>
+                  <IncludeInBuild>0</IncludeInBuild>
+                </CommonProperty>
+              </FileOption>
+            </File>
+            <File>
+              <FileName>startup_stm32h723xx.s</FileName>
+              <FileType>2</FileType>
+              <FilePath>.\startup_stm32h723xx.s</FilePath>
+            </File>
+          </Files>
+        </Group>
+      </Groups>
+    </Target>
+    <Target>
+      <TargetName>Release</TargetName>
+      <TargetOption>
+        <TargetCommonOption>
+          <Device>STM32H723VGTx</Device>
+          <Vendor>STMicroelectronics</Vendor>
+          <OutputDirectory>.\build\Release\</OutputDirectory>
+          <OutputName>demo_rel</OutputName>
+        </TargetCommonOption>
+        <TargetArmAds>
+          <Cads>
+            <VariousControls>
+              <Define>USE_HAL_DRIVER, STM32H723xx, NDEBUG</Define>
+              <IncludePath>..\Core\Inc</IncludePath>
+              <MiscControls>-O2 -g</MiscControls>
+            </VariousControls>
+          </Cads>
+        </TargetArmAds>
+      </TargetOption>
+    </Target>
+  </Targets>
+  <RTE>
+    <packages>
+      <package vendor="Keil" name="STM32H7xx_DFP" version="3.1.0"/>
+    </packages>
+  </RTE>
+</Project>

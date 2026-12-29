@@ -1,0 +1,15 @@
+{
+  "name": "demo_fw",
+  "type": "EXECUTABLE",
+  "artifacts": [{ "path": "demo_fw.elf" }],
+  "compileGroups": [
+    {
+      "defines": [{ "define": "STM32H723xx" }, { "define": "USE_HAL_DRIVER" }],
+      "includes": [{ "path": "src" }, { "path": "include" }]
+    }
+  ],
+  "sources": [
+    { "path": "src/main.c" },
+    { "path": "src/control.c" }
+  ]
+}

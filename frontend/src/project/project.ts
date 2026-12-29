@@ -1,0 +1,1229 @@
+import { createFileIcon, createFolderIcon } from "../core/fileIcons";
+import { $, api, appendOutputLine, el, fmtBytes, logEvent, normalizePathKey, openOutputPanel, resolveEffectiveRunConfig, state, tsNow } from "../core/state";
+import { applyDiagnosticsToAllModels, disposeTabModel, pathToMonacoUri } from "../editor/monaco";
+import { openEditorFile, renderEditorTabs, syncEditorView } from "../editor/tabs";
+import { lspClient } from "../editor/lsp";
+import { invalidatePendingSymbolLoads, loadSymbols, refreshLiveStatus, addWatch, renderWatchTables, stopDebugSessionForSwitch } from "../debug/live";
+import { cancelActiveBuild, resetBuildOutputForSwitch } from "./build";
+import {
+  getSavedWorkspace,
+  normalizeProjectKey,
+  restoreWorkspaceEntry,
+  saveWorkspaceMemoryNow,
+  scheduleSaveWorkspaceMemory,
+} from "../core/workspaceMemory";
+import { refreshProbeDropdowns } from "./driverSetup";
+import { loadGitStatus } from "./git";
+import { loadPacks, renderPacks } from "./packs";
+import { openTargetOptions } from "./options";
+
+export { loadGitStatus, loadPacks, renderPacks };
+
+function isKeilProject(): boolean {
+  return Boolean(state.project?.project_path?.toLowerCase?.().endsWith(".uvprojx"));
+}
+
+function applyUpdatedProject(updated: any): void {
+  if (!updated) return;
+  const curName = state.activeTarget?.name;
+  state.project = updated;
+  state.activeTarget = (updated.targets || []).find((t: any) => t.name === curName) || updated.targets?.[0] || null;
+  renderProjectTree();
+  indexCppProject(true);
+}
+
+let pendingTreeAction: (() => Promise<void>) | null = null;
+const expandedGroups = new Set<string>();
+
+function openTreeModal(
+  title: string,
+  bodyNodes: Node[],
+  okLabel: string,
+  danger: boolean,
+  onConfirm: () => Promise<void>,
+): void {
+  const dlg = $("treeActionDialog") as HTMLDialogElement | null;
+  if (!dlg) return;
+  $("tree-action-title").textContent = title;
+  const body = $("treeActionBody");
+  body.replaceChildren(...bodyNodes);
+  const okBtn = $("treeActionOkBtn") as HTMLButtonElement;
+  okBtn.textContent = okLabel;
+  okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+  const cancelBtn = $("treeActionCancelBtn") as HTMLButtonElement;
+  if (danger) cancelBtn.setAttribute("autofocus", "");
+  else cancelBtn.removeAttribute("autofocus");
+  pendingTreeAction = onConfirm;
+  dlg.showModal();
+}
+
+function showTreeContextMenu(
+  anchorEl: HTMLElement | null,
+  x: number,
+  y: number,
+  items: Array<{ label: string; run: () => void; danger?: boolean; sep?: boolean }>,
+): void {
+  const menu = $("treeContextMenu") as HTMLElement | null;
+  const inner = $("treeContextMenuInner") as HTMLElement | null;
+  const ctxAnchor = $("treeCtxAnchor") as HTMLElement | null;
+  if (!menu || !inner) return;
+  inner.replaceChildren();
+  for (const it of items) {
+    if (it.sep) {
+      inner.appendChild(el("hr", { "aria-hidden": "true" }));
+      continue;
+    }
+    inner.appendChild(el("button", {
+      type: "button",
+      text: it.label,
+      style: it.danger ? "color: var(--err);" : undefined,
+      onclick: () => {
+        try { (menu as any).hidePopover?.(); } catch { /* ignore */ }
+        it.run();
+      },
+    }));
+  }
+  const useAnchorPos = typeof CSS !== "undefined" && CSS.supports?.("anchor-name: --a");
+  if (anchorEl && useAnchorPos) {
+    menu.style.removeProperty("left");
+    menu.style.removeProperty("top");
+    try { (menu as any).showPopover?.({ source: anchorEl }); return; } catch { /* fallback */ }
+  }
+  if (ctxAnchor && useAnchorPos) {
+    ctxAnchor.style.left = `${x}px`;
+    ctxAnchor.style.top = `${y}px`;
+    menu.style.removeProperty("left");
+    menu.style.removeProperty("top");
+    try { (menu as any).showPopover?.({ source: ctxAnchor }); return; } catch { /* fallback */ }
+  }
+  menu.style.left = `${Math.min(x, window.innerWidth - 200)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - 220)}px`;
+  try { (menu as any).showPopover?.(); } catch { /* ignore */ }
+}
+
+export function openAddGroupDialog(): void {
+  if (!isKeilProject() || !state.activeTarget) {
+    logEvent("仅支持向 Keil .uvprojx 工程添加 Group。", "error");
+    return;
+  }
+  const input = el("input", { type: "text", class: "mono", placeholder: "例如 Drivers 或 BSP", autofocus: "" }) as HTMLInputElement;
+  openTreeModal("新建 Group", [el("label", {}, ["Group 名称", input])], "创建", false, async () => {
+    const group_name = input.value.trim();
+    if (!group_name) return;
+    const { json } = await api("/api/project/tree/group/add", {
+      method: "POST",
+      body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name }),
+    });
+    if (!json.ok) { logEvent(`Add group failed: ${json.error?.message || "error"}`, "error"); return; }
+    expandedGroups.add(group_name);
+    applyUpdatedProject(json.data?.project);
+    logEvent(`Added group '${group_name}'`, "ok");
+  });
+}
+
+export function openRenameGroupDialog(oldName: string): void {
+  const input = el("input", { type: "text", class: "mono", value: oldName, autofocus: "" }) as HTMLInputElement;
+  openTreeModal(`重命名 Group: ${oldName}`, [el("label", {}, ["新 Group 名称", input])], "重命名", false, async () => {
+    const new_name = input.value.trim();
+    if (!new_name || new_name === oldName) return;
+    const { json } = await api("/api/project/tree/group/rename", {
+      method: "POST",
+      body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, old_name: oldName, new_name }),
+    });
+    if (!json.ok) { logEvent(`Rename group failed: ${json.error?.message || "error"}`, "error"); return; }
+    expandedGroups.delete(oldName);
+    expandedGroups.add(new_name);
+    applyUpdatedProject(json.data?.project);
+    logEvent(`Renamed group '${oldName}' -> '${new_name}'`, "ok");
+  });
+}
+
+export function openDeleteGroupDialog(groupName: string, fileCount: number): void {
+  const note = el("div", {
+    class: "meta-box small",
+    text: fileCount > 0
+      ? `确定从 .uvprojx 删除 Group "${groupName}"？其中 ${fileCount} 个文件引用将一并移除（不会删除磁盘文件）。`
+      : `确定从 .uvprojx 删除空 Group "${groupName}"？`,
+  });
+  openTreeModal("删除 Group", [note], "确认删除", true, async () => {
+    const { json } = await api("/api/project/tree/group/delete", {
+      method: "POST",
+      body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name: groupName }),
+    });
+    if (!json.ok) { logEvent(`Delete group failed: ${json.error?.message || "error"}`, "error"); return; }
+    expandedGroups.delete(groupName);
+    applyUpdatedProject(json.data?.project);
+    logEvent(`Deleted group '${groupName}'`, "ok");
+  });
+}
+
+function getAllGroupNames(): string[] {
+  const t = state.activeTarget;
+  if (!t) return [];
+  const names = new Set<string>(t.groups || []);
+  for (const f of t.files || []) if (f.group) names.add(f.group);
+  return Array.from(names);
+}
+
+export function openAddFileDialog(defaultGroup?: string, createOnDisk = true): void {
+  if (!isKeilProject() || !state.activeTarget) {
+    logEvent("仅支持向 Keil .uvprojx 工程添加文件。", "error");
+    return;
+  }
+  const groups = getAllGroupNames();
+  if (!groups.length) {
+    logEvent("工程暂无 Group，请先新建一个 Group。", "error");
+    openAddGroupDialog();
+    return;
+  }
+  const gSel = el("select", {}) as HTMLSelectElement;
+  for (const g of groups) {
+    const opt = el("option", { value: g, text: g }) as HTMLOptionElement;
+    if (defaultGroup === g) opt.selected = true;
+    gSel.appendChild(opt);
+  }
+  const pathInput = el("input", {
+    type: "text",
+    class: "mono",
+    placeholder: "相对于 .uvprojx 目录，如 ..\\Core\\Src\\foo.c 或 .\\bar.h",
+    autofocus: "",
+  }) as HTMLInputElement;
+  const createChk = el("input", { type: "checkbox" }) as HTMLInputElement;
+  createChk.checked = createOnDisk;
+  const browseBtn = el("button", {
+    type: "button",
+    class: "btn btn-xs",
+    text: "浏览已有文件…",
+    onclick: async () => {
+      const { json } = await api("/api/dialog/open", {
+        method: "POST",
+        body: JSON.stringify({ kind: "file", initial_dir: state.project?.base_dir || undefined }),
+      });
+      if (json.ok && !json.data?.cancelled && json.data?.path) {
+        pathInput.value = json.data.path;
+        createChk.checked = false;
+      }
+    },
+  });
+  openTreeModal(
+    createOnDisk ? "新建/添加文件到工程" : "添加已有文件到工程",
+    [
+      el("label", {}, ["所属 Group", gSel]),
+      el("label", {}, ["文件路径", pathInput]),
+      el("div", { class: "opt-row-inline" }, [
+        el("label", { class: "inline-check small" }, [createChk, "若磁盘不存在则自动创建"]),
+        browseBtn,
+      ]),
+    ],
+    "添加",
+    false,
+    async () => {
+      const file_path = pathInput.value.trim();
+      const group_name = gSel.value;
+      if (!file_path || !group_name) return;
+      const { json } = await api("/api/project/tree/file/add", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project.project_path,
+          target: state.activeTarget.name,
+          group_name,
+          file_path,
+          create_on_disk: createChk.checked,
+        }),
+      });
+      if (!json.ok) { logEvent(`Add file failed: ${json.error?.message || "error"}`, "error"); return; }
+      expandedGroups.add(group_name);
+      applyUpdatedProject(json.data?.project);
+      logEvent(`Added file '${file_path}' to '${group_name}'`, "ok");
+      if (json.data?.added_path) await openEditorFile(json.data.added_path, 1, null, true);
+    },
+  );
+}
+
+export function openRenameFileDialog(f: any): void {
+  const baseName = (f.path.split(/[\\/]/).pop() || f.path);
+  const nameInput = el("input", { type: "text", class: "mono", value: baseName, autofocus: "" }) as HTMLInputElement;
+  const diskChk = el("input", { type: "checkbox" }) as HTMLInputElement;
+  diskChk.checked = true;
+  openTreeModal(
+    `重命名文件: ${baseName}`,
+    [
+      el("label", {}, ["新文件名", nameInput]),
+      el("label", { class: "inline-check small" }, [diskChk, "同时重命名磁盘文件"]),
+    ],
+    "重命名",
+    false,
+    async () => {
+      const new_name = nameInput.value.trim();
+      if (!new_name || new_name === baseName) return;
+      const { json } = await api("/api/project/tree/file/rename", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project.project_path,
+          target: state.activeTarget.name,
+          group_name: f.group,
+          old_file_path: f.resolved_path || f.path,
+          new_name,
+          rename_on_disk: diskChk.checked,
+        }),
+      });
+      if (!json.ok) { logEvent(`Rename file failed: ${json.error?.message || "error"}`, "error"); return; }
+      // Update any open tab pointing to the renamed file
+      const oldKey = normalizePathKey(json.data?.old_path || f.resolved_path);
+      const tab = state.openTabs.find((t) => normalizePathKey(t.path) === oldKey);
+      if (tab && json.data?.new_path) {
+        const wasActive = state.activeTabPath === tab.path;
+        disposeTabModel(tab);
+        tab.path = json.data.new_path;
+        tab.name = new_name;
+        if (window.monaco?.editor) {
+          tab.model = window.monaco.editor.createModel(tab.content, undefined, pathToMonacoUri(tab.path));
+        }
+        if (wasActive) state.activeTabPath = tab.path;
+        renderEditorTabs();
+        syncEditorView(null);
+      }
+      applyUpdatedProject(json.data?.project);
+      logEvent(`Renamed '${baseName}' -> '${new_name}'`, "ok");
+    },
+  );
+}
+
+export function openMoveFileDialog(f: any): void {
+  const groups = getAllGroupNames().filter((g) => g !== f.group);
+  if (!groups.length) {
+    logEvent("没有其他可移动的目标 Group。", "error");
+    return;
+  }
+  const sel = el("select", { autofocus: "" }) as HTMLSelectElement;
+  for (const g of groups) sel.appendChild(el("option", { value: g, text: g }));
+  openTreeModal(
+    `移动文件到其他 Group`,
+    [
+      el("div", { class: "small muted mono", text: `${f.group} / ${f.path}` }),
+      el("label", {}, ["目标 Group", sel]),
+    ],
+    "移动",
+    false,
+    async () => {
+      const to_group = sel.value;
+      const { json } = await api("/api/project/tree/file/move", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project.project_path,
+          target: state.activeTarget.name,
+          from_group: f.group,
+          to_group,
+          file_path: f.resolved_path || f.path,
+        }),
+      });
+      if (!json.ok) { logEvent(`Move file failed: ${json.error?.message || "error"}`, "error"); return; }
+      expandedGroups.add(to_group);
+      applyUpdatedProject(json.data?.project);
+      logEvent(`Moved '${f.path}' to '${to_group}'`, "ok");
+    },
+  );
+}
+
+export function openRemoveFileDialog(f: any): void {
+  const diskChk = el("input", { type: "checkbox" }) as HTMLInputElement;
+  diskChk.checked = false;
+  openTreeModal(
+    "从工程移除文件",
+    [
+      el("div", { class: "meta-box small", text: `确定从 Group "${f.group}" 移除 "${f.path}"？` }),
+      el("label", { class: "inline-check small" }, [diskChk, "同时永久删除磁盘上的文件"]),
+    ],
+    "确认移除",
+    true,
+    async () => {
+      const { json } = await api("/api/project/tree/file/remove", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project.project_path,
+          target: state.activeTarget.name,
+          group_name: f.group,
+          file_path: f.resolved_path || f.path,
+          delete_from_disk: diskChk.checked,
+        }),
+      });
+      if (!json.ok) { logEvent(`Remove file failed: ${json.error?.message || "error"}`, "error"); return; }
+      if (diskChk.checked && json.data?.removed_path) {
+        const key = normalizePathKey(json.data.removed_path);
+        const tab = state.openTabs.find((t) => normalizePathKey(t.path) === key);
+        if (tab) {
+          disposeTabModel(tab);
+          state.openTabs = state.openTabs.filter((x) => x !== tab);
+          if (state.activeTabPath === tab.path) state.activeTabPath = state.openTabs.at(-1)?.path || null;
+          renderEditorTabs();
+          syncEditorView(null);
+        }
+      }
+      applyUpdatedProject(json.data?.project);
+      logEvent(`Removed '${f.path}' from '${f.group}'`, "ok");
+    },
+  );
+}
+
+async function toggleFileExcluded(f: any): Promise<void> {
+  const { json } = await api("/api/project/tree/file/toggle_exclude", {
+    method: "POST",
+    body: JSON.stringify({
+      project_path: state.project.project_path,
+      target: state.activeTarget.name,
+      group_name: f.group,
+      file_path: f.resolved_path || f.path,
+      excluded: !f.excluded,
+    }),
+  });
+  if (!json.ok) { logEvent(`Toggle exclude failed: ${json.error?.message || "error"}`, "error"); return; }
+  applyUpdatedProject(json.data?.project);
+  logEvent(`${!f.excluded ? "Excluded" : "Included"} '${f.path}' in build`, "ok");
+}
+
+export function initTreeEvents(): void {
+  $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
+  $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(undefined, true));
+  const dlg = $("treeActionDialog") as HTMLDialogElement | null;
+  dlg?.addEventListener("close", async () => {
+    const val = dlg.returnValue;
+    dlg.returnValue = "";
+    const fn = pendingTreeAction;
+    pendingTreeAction = null;
+    if (val === "ok" && fn) await fn();
+  });
+}
+
+let inspectProjectInFlight = false;
+let targetSwitchInFlight = false;
+
+function confirmNewlyDirtyTabs(confirmedDirtyContent: Map<string, string>, phaseHint: string): boolean {
+  const newlyDirty = state.openTabs.filter((t) => t.dirty && confirmedDirtyContent.get(t.path) !== t.content);
+  if (newlyDirty.length === 0) return true;
+  const names = newlyDirty.slice(0, 3).map((t) => t.name).join("、");
+  const suffix = newlyDirty.length > 3 ? ` 等 ${newlyDirty.length} 个文件` : "";
+  if (!window.confirm(`${phaseHint}以下文件产生了新的未保存修改：${names}${suffix}。\n继续切换将丢弃这些修改，确定继续？`)) {
+    return false;
+  }
+  for (const t of newlyDirty) {
+    confirmedDirtyContent.set(t.path, t.content);
+  }
+  return true;
+}
+
+export function syncTargetArtifactState(): void {
+  invalidatePendingSymbolLoads();
+  state.lastBuildLog = "";
+  state.symbolsCache = [];
+  state.lastDiagnostics = [];
+  applyDiagnosticsToAllModels();
+  const firstArtifact = state.activeTarget?.artifact_candidates?.[0] || "";
+  state.elfPath = firstArtifact;
+  if (firstArtifact) {
+    loadSymbols();
+  } else {
+    $("symTableBody").replaceChildren();
+    $("elfMeta").replaceChildren();
+    $("symbolDatalist").replaceChildren();
+    $("symCount").textContent = "尚未加载 ELF/AXF";
+  }
+}
+
+export async function switchActiveTarget(nextTargetName: string): Promise<boolean> {
+  const tSel = $("targetSelect") as HTMLSelectElement | null;
+  const prevTarget = state.activeTarget;
+  const prevName = prevTarget?.name || "";
+  if (!state.project || nextTargetName === prevName) return true;
+  if (targetSwitchInFlight || inspectProjectInFlight) {
+    if (tSel) tSel.value = prevName;
+    logEvent("工程或 Target 切换正在进行中，请稍候。", "info");
+    return false;
+  }
+  targetSwitchInFlight = true;
+  try {
+    const nextTarget = (state.project.targets || []).find((t: any) => t.name === nextTargetName) || null;
+    if (state.activeSession) {
+      if (!window.confirm("当前有活动调试会话，切换 Target 将断开当前调试连接，确定继续？")) {
+        if (tSel) tSel.value = prevName;
+        return false;
+      }
+      const closed = await stopDebugSessionForSwitch();
+      if (!closed) {
+        if (tSel) tSel.value = prevName;
+        logEvent("已中止切换 Target：未能确认关闭当前调试会话。", "error");
+        return false;
+      }
+    }
+    state.activeTarget = nextTarget;
+    if (tSel && nextTarget) tSel.value = nextTarget.name;
+    syncTargetArtifactState();
+    renderProjectTree();
+    renderPacks();
+    indexCppProject(true);
+    lspClient.connect(state.project.project_path, state.activeTarget?.name);
+    scheduleSaveWorkspaceMemory();
+    await refreshMemoryUsage();
+    return true;
+  } finally {
+    targetSwitchInFlight = false;
+  }
+}
+
+export async function inspectProject(path: string, target?: string): Promise<void> {
+  if (!path.trim()) return;
+  if (inspectProjectInFlight) {
+    logEvent("工程切换正在进行中，请稍候。", "info");
+    return;
+  }
+  inspectProjectInFlight = true;
+  try {
+    const prevPath = state.project?.project_path || "";
+    const isSwitching = Boolean(prevPath) && normalizeProjectKey(prevPath) !== normalizeProjectKey(path);
+    const isSameProjectTargetSwitch = !isSwitching
+      && Boolean(prevPath && target && state.activeTarget?.name && target !== state.activeTarget.name);
+    const confirmedDirtyContent = new Map<string, string>();
+    let confirmedDebugClose = false;
+    let confirmedBuildCancel = false;
+
+    if (isSwitching) {
+      const dirtyTabs = state.openTabs.filter((t) => t.dirty);
+      if (dirtyTabs.length > 0) {
+        const names = dirtyTabs.slice(0, 3).map((t) => t.name).join("、");
+        const suffix = dirtyTabs.length > 3 ? ` 等 ${dirtyTabs.length} 个文件` : "";
+        if (!window.confirm(`以下文件有未保存修改：${names}${suffix}。\n切换工程将丢弃未保存修改，确定继续？`)) {
+          return;
+        }
+        for (const t of dirtyTabs) {
+          confirmedDirtyContent.set(t.path, t.content);
+        }
+      }
+      if (state.activeSession) {
+        if (!window.confirm("当前有活动调试会话，切换工程将断开当前调试连接，确定继续？")) {
+          return;
+        }
+        confirmedDebugClose = true;
+      }
+      if (state.isBuilding) {
+        if (!window.confirm("当前有活动构建任务，切换工程将取消构建，确定继续？")) {
+          return;
+        }
+        confirmedBuildCancel = true;
+      }
+    } else if (isSameProjectTargetSwitch && state.activeSession) {
+      if (!window.confirm("当前有活动调试会话，切换 Target 将断开当前调试连接，确定继续？")) {
+        return;
+      }
+      confirmedDebugClose = true;
+    }
+
+    const saved = getSavedWorkspace(path);
+    logEvent(`Inspecting project: ${path}`);
+    const { json } = await api("/api/project/inspect", {
+      method: "POST",
+      body: JSON.stringify({ path: path.trim(), target: target || undefined }),
+    });
+    if (!json.ok) {
+      logEvent(`Inspect failed: ${json.error?.message || "unknown"}`, "error");
+      return;
+    }
+    if (isSwitching) {
+      // Checkpoint 1: re-verify edits/build/debug before async teardown.
+      if (!confirmNewlyDirtyTabs(confirmedDirtyContent, "在切换工程等待期间，")) return;
+      if (state.isBuilding && !confirmedBuildCancel) {
+        if (!window.confirm("当前有活动构建任务，切换工程将取消构建，确定继续？")) return;
+        confirmedBuildCancel = true;
+      }
+      if (state.activeSession && !confirmedDebugClose) {
+        if (!window.confirm("当前有活动调试会话，切换工程将断开当前调试连接，确定继续？")) return;
+        confirmedDebugClose = true;
+      }
+
+      await saveWorkspaceMemoryNow();
+      if (state.isBuilding) {
+        await cancelActiveBuild();
+      }
+      if (state.activeSession) {
+        const closed = await stopDebugSessionForSwitch();
+        if (!closed) {
+          logEvent("已中止切换工程：未能确认关闭当前调试会话。", "error");
+          return;
+        }
+      }
+
+      // Checkpoint 2: synchronous check right before disposing open models (no await between check & dispose).
+      if (!confirmNewlyDirtyTabs(confirmedDirtyContent, "在断开会话/停止构建期间，")) return;
+
+      resetBuildOutputForSwitch();
+      state.elfPath = "";
+      state.symbolsCache = [];
+      state.openTabs.forEach(disposeTabModel);
+      state.openTabs = [];
+      state.activeTabPath = null;
+      state.watch1 = [];
+      state.watch2 = [];
+      renderEditorTabs();
+      syncEditorView(null);
+      renderWatchTables();
+    } else if (isSameProjectTargetSwitch && state.activeSession) {
+      if (!confirmedDebugClose && !window.confirm("当前有活动调试会话，切换 Target 将断开当前调试连接，确定继续？")) {
+        return;
+      }
+      const closed = await stopDebugSessionForSwitch();
+      if (!closed) {
+        logEvent("已中止切换 Target：未能确认关闭当前调试会话。", "error");
+        return;
+      }
+    }
+    state.project = json.data;
+    state.runConfig.whitelist_path = saved?.whitelistPath || "";
+    state.svdPath = "";
+    state.svdRegisters = [];
+    const tSel = $("targetSelect") as HTMLSelectElement;
+    tSel.replaceChildren();
+    const targets = state.project.targets || [];
+    targets.forEach((t: any) => tSel.appendChild(el("option", { value: t.name, text: t.name })));
+    const preferredTarget = !target && saved?.activeTarget
+      ? targets.find((t: any) => t.name === saved.activeTarget)
+      : targets.find((t: any) => target && t.name === target);
+    state.activeTarget = preferredTarget || targets[0] || null;
+    if (state.activeTarget) tSel.value = state.activeTarget.name;
+    if (state.activeTarget?.device && !state.runConfig.chip) {
+      state.runConfig.chip = state.activeTarget.device;
+    }
+    renderProjectTree();
+    loadPacks();
+    loadGitStatus();
+    syncTargetArtifactState();
+    await refreshMemoryUsage();
+    const shouldRestore = isSwitching || (!prevPath && state.openTabs.length === 0 && state.watch1.length === 0 && state.watch2.length === 0);
+    if (shouldRestore) {
+      const entry = getSavedWorkspace(state.project.project_path);
+      await restoreWorkspaceEntry(entry, {
+        openFile: (p) => openEditorFile(p, null, null, false),
+        addWatch,
+        renderWatchTables,
+        setActiveTab: (p) => {
+          state.activeTabPath = p;
+          renderEditorTabs();
+          syncEditorView(null);
+        },
+      });
+    }
+    scheduleSaveWorkspaceMemory();
+    logEvent(`Loaded ${state.project.targets?.length || 0} target(s).`, "ok");
+    indexCppProject(false);
+    lspClient.connect(state.project.project_path, state.activeTarget?.name);
+  } finally {
+    inspectProjectInFlight = false;
+  }
+}
+
+export async function indexCppProject(force: boolean): Promise<void> {
+  const projPath = state.project?.project_path;
+  if (!projPath) return;
+  const { json } = await api("/api/lang/index", {
+    method: "POST",
+    body: JSON.stringify({
+      project_path: projPath,
+      target: state.activeTarget?.name || undefined,
+      force: Boolean(force),
+    }),
+  });
+  if (json.ok && json.data) {
+    state.langIndexed = true;
+    logEvent(`C/C++ index ready: ${json.data.file_count} files, ${json.data.symbol_count} symbols.`, "ok");
+  }
+}
+
+export function renderProjectTree(): void {
+  const meta = $("targetMeta");
+  const tree = $("projectTree");
+  tree.replaceChildren();
+  const t = state.activeTarget;
+  const keil = isKeilProject();
+  if ($("treeAddGroupBtn")) $("treeAddGroupBtn").disabled = !keil;
+  if ($("treeAddFileBtn")) $("treeAddFileBtn").disabled = !keil;
+  if ($("openMigrateBtn")) $("openMigrateBtn").disabled = !keil;
+  if (!t) { meta.textContent = "未找到目标。"; return; }
+  meta.replaceChildren(
+    el("div", { text: `Device: ${t.device || "unknown"}` }),
+    el("div", { text: `Files: ${t.files?.length || 0} · Defines: ${t.defines?.length || 0}` }),
+  );
+  const groups = new Map<string, any[]>();
+  for (const g of t.groups || []) {
+    if (g && !groups.has(g)) groups.set(g, []);
+  }
+  for (const f of t.files || []) {
+    if (!groups.has(f.group)) groups.set(f.group, []);
+    groups.get(f.group)!.push(f);
+  }
+  for (const [gName, files] of groups.entries()) {
+    const det = el("details", { class: "tree-group" }) as HTMLDetailsElement;
+    if (expandedGroups.has(gName) || groups.size <= 3) det.open = true;
+
+    const groupTitle = `${gName} (${files.length})`;
+    const labelSpan = el("span", { class: "tree-group-label", text: groupTitle, title: groupTitle });
+    let folderIconEl = createFolderIcon(gName, det.open);
+    const summary = el("summary", { title: groupTitle }, [
+      folderIconEl,
+      labelSpan,
+    ]);
+    det.addEventListener("toggle", () => {
+      if (det.open) expandedGroups.add(gName);
+      else expandedGroups.delete(gName);
+      const nextIcon = createFolderIcon(gName, det.open);
+      if (folderIconEl && nextIcon) {
+        folderIconEl.replaceWith(nextIcon);
+        folderIconEl = nextIcon;
+      } else if (nextIcon) {
+        summary.insertBefore(nextIcon, labelSpan);
+        folderIconEl = nextIcon;
+      } else if (folderIconEl) {
+        folderIconEl.remove();
+        folderIconEl = null;
+      }
+    });
+    const groupMenuItems = () => [
+      { label: "新建/添加文件…", run: () => openAddFileDialog(gName, true) },
+      { label: "添加已有文件…", run: () => openAddFileDialog(gName, false) },
+      { label: "", sep: true, run: () => {} },
+      { label: "重命名 Group…", run: () => openRenameGroupDialog(gName) },
+      { label: "删除 Group…", danger: true, run: () => openDeleteGroupDialog(gName, files.length) },
+    ];
+    if (keil) {
+      const moreBtn = el("button", {
+        type: "button",
+        class: "tree-more-btn",
+        text: "⋯",
+        "aria-label": `${gName} Group 操作`,
+        onclick: (e: MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showTreeContextMenu(moreBtn, e.clientX, e.clientY, groupMenuItems());
+        },
+      });
+      summary.addEventListener("contextmenu", (e: MouseEvent) => {
+        e.preventDefault();
+        showTreeContextMenu(null, e.clientX, e.clientY, groupMenuItems());
+      });
+      summary.className = "tree-group-head";
+      summary.appendChild(moreBtn);
+      det.appendChild(summary);
+    } else {
+      det.appendChild(summary);
+    }
+
+    for (const f of files) {
+      const base = f.path.split(/[\\/]/).pop() || f.path;
+      const fBtn = el("button", {
+        type: "button",
+        class: f.excluded ? "tree-file excluded" : "tree-file",
+        title: f.resolved_path,
+        onclick: () => openEditorFile(f.resolved_path, null, null),
+      }, [
+        createFileIcon(base),
+        el("span", { class: "tree-file-name", text: base }),
+      ]);
+      if (keil) {
+        const fileMenuItems = () => [
+          { label: "打开文件", run: () => openEditorFile(f.resolved_path, null, null) },
+          { label: "", sep: true, run: () => {} },
+          { label: "重命名…", run: () => openRenameFileDialog(f) },
+          { label: "移动到其他 Group…", run: () => openMoveFileDialog(f) },
+          { label: f.excluded ? "恢复参与编译" : "排除编译 (Exclude)", run: () => toggleFileExcluded(f) },
+          { label: "", sep: true, run: () => {} },
+          { label: "从工程移除…", danger: true, run: () => openRemoveFileDialog(f) },
+        ];
+        const fMore = el("button", {
+          type: "button",
+          class: "tree-more-btn",
+          text: "⋯",
+          "aria-label": `${base} 文件操作`,
+          onclick: (e: MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            showTreeContextMenu(fMore, e.clientX, e.clientY, fileMenuItems());
+          },
+        });
+        fBtn.addEventListener("contextmenu", (e: MouseEvent) => {
+          e.preventDefault();
+          showTreeContextMenu(null, e.clientX, e.clientY, fileMenuItems());
+        });
+        det.appendChild(el("div", { class: "tree-file-row" }, [fBtn, fMore]));
+      } else {
+        det.appendChild(fBtn);
+      }
+    }
+    tree.appendChild(det);
+  }
+}
+
+export async function refreshMemoryUsage(): Promise<void> {
+  const box = $("memoryUsageBox");
+  const projPath = state.project?.project_path || "";
+  const target = state.activeTarget?.name || undefined;
+  if (!projPath && !state.elfPath && !state.lastBuildLog) {
+    box.hidden = true;
+    return;
+  }
+  const { json } = await api("/api/project/memory", {
+    method: "POST",
+    body: JSON.stringify({
+      project_path: projPath || undefined,
+      target,
+      elf_path: state.elfPath || undefined,
+      raw_log: state.lastBuildLog || undefined,
+    }),
+  });
+  if (!json.ok || !json.data || json.data.source === "none") {
+    box.hidden = true;
+    return;
+  }
+  const m = json.data;
+  box.hidden = false;
+  $("memSourceTag").textContent = m.source === "keil_program_size" ? "Keil Map" : "ELF";
+
+  const barClass = (pct: number) => (pct >= 90 ? "err" : pct >= 75 ? "warn" : "ok");
+  const fPct = m.flash_total_bytes > 0 ? Math.min(100, m.flash_percent) : 0;
+  const rPct = m.ram_total_bytes > 0 ? Math.min(100, m.ram_percent) : 0;
+
+  const flashText = m.flash_total_bytes > 0
+    ? `${fmtBytes(m.flash_used_bytes)} / ${fmtBytes(m.flash_total_bytes)} (${m.flash_percent.toFixed(1)}%)`
+    : fmtBytes(m.flash_used_bytes);
+  $("memFlashText").textContent = flashText;
+  $("memFlashText").title = flashText;
+  $("memFlashBar").className = `mem-bar-fill ${barClass(m.flash_percent)}`;
+  $("memFlashBar").style.width = `${fPct.toFixed(1)}%`;
+
+  const ramText = m.ram_total_bytes > 0
+    ? `${fmtBytes(m.ram_used_bytes)} / ${fmtBytes(m.ram_total_bytes)} (${m.ram_percent.toFixed(1)}%)`
+    : fmtBytes(m.ram_used_bytes);
+  $("memRamText").textContent = ramText;
+  $("memRamText").title = ramText;
+  $("memRamBar").className = `mem-bar-fill ${barClass(m.ram_percent)}`;
+  $("memRamBar").style.width = `${rPct.toFixed(1)}%`;
+
+  const breakdownText = m.code_bytes != null
+    ? `Code:${fmtBytes(m.code_bytes)} RO:${fmtBytes(m.ro_data_bytes)} RW:${fmtBytes(m.rw_data_bytes)} ZI:${fmtBytes(m.zi_data_bytes)}`
+    : "";
+  $("memBreakdown").textContent = breakdownText;
+  $("memBreakdown").title = breakdownText;
+}
+
+
+
+export async function openNativeDialog(kind = "project"): Promise<void> {
+  const initial_dir = state.project?.base_dir || undefined;
+  const { json } = await api("/api/dialog/open", {
+    method: "POST",
+    body: JSON.stringify({ kind, initial_dir }),
+  });
+  if (!json.ok || json.data?.cancelled || !json.data?.path) return;
+  const chosen = json.data.path as string;
+  const lower = chosen.toLowerCase();
+  const isProjFile = kind === "project"
+    || lower.endsWith(".uvprojx")
+    || lower.endsWith("\\cmakepresets.json")
+    || lower.endsWith("/cmakepresets.json")
+    || lower.endsWith("\\cmakelists.txt")
+    || lower.endsWith("/cmakelists.txt");
+  if (isProjFile) {
+    await inspectProject(json.data.project_path || chosen);
+  } else if (lower.endsWith(".axf") || lower.endsWith(".elf")) {
+    state.elfPath = chosen;
+    loadSymbols();
+    refreshMemoryUsage();
+    logEvent(`Selected firmware: ${chosen}`, "ok");
+  } else {
+    await openEditorFile(chosen, 1, null, true);
+  }
+}
+
+export async function generateCompileCommands(): Promise<void> {
+  const path = state.project?.project_path;
+  if (!path) return;
+  const { json } = await api("/api/lang/compile_commands", {
+    method: "POST",
+    body: JSON.stringify({ project_path: path, target: state.activeTarget?.name || undefined }),
+  });
+  if (json.ok) {
+    logEvent(`Generated compile_commands.json (${json.data.entries} entries) at ${json.data.path}`, "ok");
+  } else {
+    logEvent(`compile_commands failed: ${json.error?.message || "error"}`, "error");
+  }
+}
+
+function parseHexNum(s: string | undefined): number | undefined {
+  if (!s) return undefined;
+  const t = s.trim();
+  if (!t) return undefined;
+  const n = Number.parseInt(t, t.toLowerCase().startsWith("0x") ? 16 : 10);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+export async function loadActiveTargetOptionsSilent(): Promise<void> {
+  const projPath = state.project?.project_path;
+  if (!projPath || !projPath.toLowerCase().endsWith(".uvprojx")) return;
+  const { json } = await api("/api/project/options/get", {
+    method: "POST",
+    body: JSON.stringify({ path: projPath, target: state.activeTarget?.name || undefined }),
+  });
+  if (json.ok && json.data) {
+    state.targetOptions = json.data;
+  }
+}
+
+export function getActiveFlashOptionsFromSetup(): any {
+  const ds = state.targetOptions?.debug?.driver_setup;
+  const f = ds?.flash;
+  const p = ds?.pack;
+  const d = ds?.debug;
+  return {
+    verify: f ? Boolean(f.verify) : true,
+    preverify: false,
+    reset_and_run: f ? Boolean(f.reset_and_run) : true,
+    erase_mode: f?.erase_mode || "erase_sectors",
+    flm_path: f?.algorithms?.[0]?.path || undefined,
+    ram_start: parseHexNum(f?.ram_start),
+    ram_size: parseHexNum(f?.ram_size),
+    dbgconf_path: p?.enable_dbgconf && p?.dbgconf_path ? p.dbgconf_path : undefined,
+    dbgconf_stop_on_error: Boolean(p?.stop_on_error),
+    protocol: d?.port || undefined,
+    speed_khz: d?.max_clock_khz || 5000,
+  };
+}
+
+export async function showFlashPlan(): Promise<void> {
+  const eff = resolveEffectiveRunConfig();
+  const elf = eff.elf_path;
+  const probe = eff.probe_serial || "sim-plan";
+  const chip = eff.chip || "STM32H723VGTx";
+  if (!elf) {
+    $("flashPlanBody").textContent = "未找到 ELF/AXF 产物。请先构建或打开含产物的工程。";
+    ($("flashPlanDialog") as HTMLDialogElement).showModal();
+    return;
+  }
+  const { json } = await api("/api/flash/plan", {
+    method: "POST",
+    body: JSON.stringify({
+      elf_path: elf,
+      probe_serial: probe,
+      chip,
+      verify: eff.flash_verify,
+      reset_and_run: eff.flash_reset_and_run,
+      erase_mode: eff.flash_erase_mode,
+      flm_path: eff.flash_flm || undefined,
+      ram_start: eff.ram_start,
+      ram_size: eff.ram_size,
+      dbgconf_path: eff.flash_dbgconf || undefined,
+      dbgconf_stop_on_error: eff.flash_dbgconf_stop,
+      protocol: eff.protocol,
+      speed_khz: eff.flash_clock_khz,
+    }),
+  });
+  if (!json.ok) {
+    $("flashPlanBody").textContent = `计划生成失败: ${json.error?.message || "unknown"}`;
+  } else {
+    $("flashPlanBody").textContent = JSON.stringify(json.data, null, 2);
+  }
+  ($("flashPlanDialog") as HTMLDialogElement).showModal();
+}
+
+let flashingInFlight = false;
+
+export async function executeFlashDownload(): Promise<void> {
+  if (flashingInFlight) return;
+  if (!state.targetOptions && state.project?.project_path?.toLowerCase().endsWith(".uvprojx")) {
+    await loadActiveTargetOptionsSilent();
+  }
+  if (!state.availableProbes.length) {
+    await refreshProbeDropdowns();
+  }
+  const eff = resolveEffectiveRunConfig();
+  const isUvprojx = Boolean(state.project?.project_path?.toLowerCase().endsWith(".uvprojx"));
+  const dlBtn = $("flashDownloadBtn") as HTMLButtonElement | null;
+
+  if (eff.flash_backend === "uv4" && isUvprojx) {
+    const project_path = state.project.project_path;
+    const target = state.activeTarget?.name || undefined;
+    const probe_serial = eff.probe_serial || undefined;
+    flashingInFlight = true;
+    if (dlBtn) dlBtn.disabled = true;
+    try {
+      openOutputPanel();
+      appendOutputLine(`[${tsNow()}] *** Keil UV4 -f Download started: ${project_path} (target=${target || "default"}) ***`);
+      $("buildOutputStatus").textContent = "UV4 Flashing…";
+      const prog = createOutputAsciiProgress("UV4", true);
+      let ok = false;
+      let summary = "";
+      try {
+        const { json } = await api("/api/flash/uv4", {
+          method: "POST",
+          body: JSON.stringify({ project_path, target, probe_serial, confirm: true }),
+        });
+        if (!json.ok) {
+          summary = json.error?.message || "unknown";
+          prog.finish(false, summary);
+          appendOutputLine(`*** Keil UV4 Flash FAILED: ${json.error?.code || ""} ${summary} ***`);
+          if (json.error?.details?.log) appendOutputLine(String(json.error.details.log));
+          $("buildOutputStatus").textContent = "UV4 Flash failed";
+          logEvent(`UV4 flash failed: ${summary}`, "error");
+          return;
+        }
+        const r = json.data;
+        ok = true;
+        summary = `UV4 ${r.duration_ms}ms`;
+        prog.finish(true, summary);
+        appendOutputLine(`*** Keil UV4 Flash SUCCEEDED: ${r.duration_ms}ms ***`);
+        if (r.log) appendOutputLine(String(r.log).trim());
+        $("buildOutputStatus").textContent = `UV4 Flashed (${r.duration_ms}ms)`;
+        logEvent(`Keil UV4 flash succeeded (${r.duration_ms}ms)`, "ok");
+        await refreshLiveStatus();
+      } finally {
+        if (!ok) prog.finish(false, summary || "cancelled");
+      }
+    } finally {
+      flashingInFlight = false;
+      if (dlBtn) dlBtn.disabled = false;
+    }
+    return;
+  }
+
+  if (!eff.elf_path || !eff.probe_serial || !eff.chip) {
+    logEvent("缺少探针、芯片或 ELF 路径，请在目标选项 -> Utilities 中配置。", "error");
+    await openTargetOptions("opt-tab-utilities");
+    return;
+  }
+
+  const payload = {
+    elf_path: eff.elf_path,
+    probe_serial: eff.probe_serial,
+    chip: eff.chip,
+    verify: eff.flash_verify,
+    preverify: eff.flash_preverify,
+    reset_and_run: eff.flash_reset_and_run,
+    erase_mode: eff.flash_erase_mode || "erase_sectors",
+    flm_path: eff.flash_flm || undefined,
+    ram_start: eff.ram_start,
+    ram_size: eff.ram_size,
+    dbgconf_path: eff.flash_dbgconf || undefined,
+    dbgconf_stop_on_error: eff.flash_dbgconf_stop,
+    protocol: eff.protocol,
+    speed_khz: eff.flash_clock_khz || 5000,
+    confirm: true,
+  };
+
+  flashingInFlight = true;
+  if (dlBtn) dlBtn.disabled = true;
+  try {
+    openOutputPanel();
+    appendOutputLine(`[${tsNow()}] *** Flash Download started: ${payload.elf_path} -> ${payload.chip} (${payload.probe_serial}, SWD=${payload.speed_khz}kHz, preverify=${payload.preverify}) ***`);
+    $("buildOutputStatus").textContent = "Flashing…";
+    const prog = createOutputAsciiProgress("CONNECT", false);
+    let ok = false;
+    let summary = "";
+    try {
+      const { json } = await api("/api/flash/apply", { method: "POST", body: JSON.stringify(payload) });
+      if (!json.ok) {
+        summary = json.error?.message || "unknown";
+        prog.finish(false, summary);
+        appendOutputLine(`*** Flash Download FAILED: ${json.error?.code || ""} ${summary} ***`);
+        $("buildOutputStatus").textContent = "Flash failed";
+        logEvent(`Flash download failed: ${summary}`, "error");
+        return;
+      }
+      const r = json.data;
+      const t = r.timings;
+      const speedInfo = t ? ` · ${(t.kb_per_sec || 0).toFixed(1)} KB/s${t.actual_speed_khz ? ` · SWD=${t.actual_speed_khz}kHz` : ""}` : "";
+      ok = true;
+      summary = `${(r.bytes_written / 1024).toFixed(1)} KB`;
+      prog.finish(true, summary);
+      appendOutputLine(`*** Flash Download SUCCEEDED: ${r.bytes_written}B, verified=${r.verified}, reset=${r.reset_issued}, ${r.duration_ms}ms${speedInfo} ***`);
+      if (t) {
+        appendOutputLine(`  Timings: connect=${t.connect_ms}ms dbgconf=${t.dbgconf_ms}ms erase=${t.erase_ms}ms program=${t.program_ms}ms verify=${t.verify_ms}ms reset=${t.reset_ms}ms`);
+      }
+      if (r.flm_algorithm) appendOutputLine(`  FLM Algorithm: ${r.flm_algorithm}`);
+      if (r.log) appendOutputLine(`  ${r.log}`);
+      if (r.dbgconf_report) {
+        appendOutputLine(`  .dbgconf: ${r.dbgconf_report.applied_writes} register write(s), ${r.dbgconf_report.errors?.length || 0} error(s)`);
+      }
+      $("buildOutputStatus").textContent = `Flashed (${r.duration_ms}ms)`;
+      logEvent(`Flash download succeeded (${r.bytes_written}B, verified=${r.verified}${speedInfo})`, "ok");
+      await refreshLiveStatus();
+    } finally {
+      if (!ok) prog.finish(false, summary || "cancelled");
+    }
+  } finally {
+    flashingInFlight = false;
+    if (dlBtn) dlBtn.disabled = false;
+  }
+}
+
+function createOutputAsciiProgress(initialLabel: string, indeterminate = false) {
+  const box = $("rawBuildLog");
+  let baseText = "";
+  if (box) {
+    baseText = box.textContent || "";
+    if (baseText && !baseText.endsWith("\n")) baseText += "\n";
+  }
+  const BAR_WIDTH = 28;
+  const SPIN = ["-", "\\", "|", "/"];
+  const startedAt = Date.now();
+  let stopped = false;
+  let tick = 0;
+  let polling = false;
+  let phase = initialLabel;
+  let detail = "";
+  let percent = 0;
+  let useIndeterminate = indeterminate;
+
+  const formatLine = (bar: string, pctStr: string, label: string, info: string, tail: string) => {
+    const padded = label.padEnd(8, " ").slice(0, 8);
+    return `  [${bar}] ${pctStr}  ${padded} ${info}${tail}`;
+  };
+
+  const render = () => {
+    if (stopped || !box) return;
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1) + "s";
+    const spin = SPIN[tick % SPIN.length];
+    let bar: string;
+    let pctStr: string;
+    if (useIndeterminate && percent <= 0) {
+      const seg = 5;
+      const span = BAR_WIDTH - seg;
+      const cycle = span * 2;
+      const raw = tick % cycle;
+      const pos = raw <= span ? raw : cycle - raw;
+      bar = ".".repeat(pos) + "<===>" + ".".repeat(span - pos);
+      pctStr = " --%";
+    } else {
+      const p = Math.max(0, Math.min(100, Math.round(percent)));
+      const filled = Math.round((p / 100) * BAR_WIDTH);
+      if (filled <= 0) bar = ".".repeat(BAR_WIDTH);
+      else if (filled >= BAR_WIDTH) bar = "=".repeat(BAR_WIDTH);
+      else bar = "=".repeat(filled - 1) + ">" + ".".repeat(BAR_WIDTH - filled);
+      pctStr = String(p).padStart(3, " ") + "%";
+    }
+    const line = formatLine(bar, pctStr, phase, detail, `${detail ? "  " : ""}${spin}  ${elapsedSec}`);
+    box.textContent = baseText + line + "\n";
+    box.scrollTop = box.scrollHeight;
+    const st = $("buildOutputStatus");
+    if (st) st.textContent = `${phase} ${pctStr.trim()} (${elapsedSec})`;
+  };
+
+  render();
+  const tickTimer = window.setInterval(() => {
+    tick++;
+    render();
+  }, 100);
+
+  const pollTimer = window.setInterval(async () => {
+    if (stopped || polling) return;
+    polling = true;
+    try {
+      const { json } = await api("/api/flash/progress");
+      if (!stopped && json?.ok && json.data) {
+        const d = json.data;
+        if (d.active || d.percent > 0) {
+          if (d.phase) phase = String(d.phase).toUpperCase();
+          if (typeof d.detail === "string") detail = d.detail;
+          if (typeof d.percent === "number") {
+            percent = Math.max(0, Math.min(100, d.percent));
+            if (percent > 0) useIndeterminate = false;
+          }
+          render();
+        }
+      }
+    } catch {
+      // Ignore transient poll errors while flash request is in flight.
+    } finally {
+      polling = false;
+    }
+  }, 120);
+
+  return {
+    finish(ok: boolean, summaryDetail = "") {
+      if (stopped) return;
+      stopped = true;
+      window.clearInterval(tickTimer);
+      window.clearInterval(pollTimer);
+      if (!box) return;
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1) + "s";
+      const bar = ok
+        ? "=".repeat(BAR_WIDTH)
+        : "!".repeat(Math.max(4, Math.round((Math.max(10, percent) / 100) * BAR_WIDTH))).padEnd(BAR_WIDTH, ".");
+      const pctStr = ok ? "100%" : "FAIL";
+      const label = ok ? "DONE" : "ERROR";
+      const info = summaryDetail || detail || "";
+      const line = formatLine(bar, pctStr, label, info, `${info ? "  " : ""}${elapsedSec}`);
+      box.textContent = baseText + line + "\n";
+      box.scrollTop = box.scrollHeight;
+    },
+  };
+}
+
+export function initFlashDownloadEvents(): void {
+  const planDlg = $("flashPlanDialog") as HTMLDialogElement | null;
+  planDlg?.addEventListener("close", () => {
+    const val = planDlg.returnValue;
+    planDlg.returnValue = "";
+    if (val === "open_download") executeFlashDownload();
+  });
+}
+
+export async function openFlashEraseDialog(): Promise<void> {
+  await refreshProbeDropdowns();
+  const eff = resolveEffectiveRunConfig();
+  const eraseProbe = $("eraseProbe");
+  if (eraseProbe && eff.probe_serial && Array.from(eraseProbe.options as HTMLOptionsCollection).some((o) => o.value === eff.probe_serial)) {
+    eraseProbe.value = eff.probe_serial;
+  }
+  $("eraseChip").value = eff.chip || "STM32H723VGTx";
+  ($("flashEraseDialog") as HTMLDialogElement).showModal();
+}
+
+export function initFlashEraseEvents(): void {
+  const dlg = $("flashEraseDialog") as HTMLDialogElement | null;
+  if (!dlg) return;
+  dlg.addEventListener("close", async () => {
+    const val = dlg.returnValue;
+    dlg.returnValue = "";
+    if (val !== "erase") return;
+    const probe_serial = $("eraseProbe").value;
+    const chip = $("eraseChip").value.trim();
+    if (!probe_serial || !chip) {
+      logEvent("Flash erase cancelled: missing probe or chip.", "error");
+      return;
+    }
+    openOutputPanel();
+    appendOutputLine(`[${tsNow()}] *** Flash Erase started: Probe=${probe_serial}, Chip=${chip} ***`);
+    $("buildOutputStatus").textContent = "Erasing…";
+    const prog = createOutputAsciiProgress("ERASE", true);
+    let ok = false;
+    let summary = "";
+    try {
+      const { json } = await api("/api/flash/erase", {
+        method: "POST",
+        body: JSON.stringify({ probe_serial, chip, confirm: true }),
+      });
+      if (!json.ok) {
+        summary = json.error?.message || "unknown";
+        prog.finish(false, summary);
+        appendOutputLine(`*** Flash Erase FAILED: ${json.error?.code || ""} ${summary} ***`);
+        $("buildOutputStatus").textContent = "Erase failed";
+        logEvent(`Flash erase failed: ${summary}`, "error");
+        return;
+      }
+      const ms = json.data?.duration_ms ?? 0;
+      ok = true;
+      summary = `Erased (${ms}ms)`;
+      prog.finish(true, summary);
+      appendOutputLine(`*** Flash Erase SUCCEEDED (erased_all=${json.data?.erased_all}, ${ms}ms) ***`);
+      $("buildOutputStatus").textContent = `Erased (${ms}ms)`;
+      logEvent(`Flash erase succeeded on ${probe_serial} (${ms}ms)`, "ok");
+      await refreshLiveStatus();
+    } finally {
+      if (!ok) prog.finish(false, summary || "cancelled");
+    }
+  });
+}

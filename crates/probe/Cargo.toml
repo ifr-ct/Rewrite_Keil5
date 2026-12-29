@@ -1,0 +1,21 @@
+[package]
+name = "mcu-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["probe-rs-backend"]
+probe-rs-backend = ["dep:probe-rs", "dep:hidapi", "dep:nusb"]
+
+[dependencies]
+mcu-engine.workspace = true
+mcu-symbols.workspace = true
+crc32fast.workspace = true
+object.workspace = true
+serde.workspace = true
+tokio.workspace = true
+probe-rs = { workspace = true, optional = true }
+hidapi = { workspace = true, optional = true }
+nusb = { workspace = true, optional = true }

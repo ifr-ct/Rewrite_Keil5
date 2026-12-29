@@ -1,0 +1,147 @@
+import { api, state } from "./state";
+
+export interface WorkspaceEntry {
+  openFiles: string[];
+  activeFile: string | null;
+  activeTarget: string | null;
+  watch1: string[];
+  watch2: string[];
+  whitelistPath?: string | null;
+}
+
+export interface GlobalWorkspaceState {
+  lastProject: string | null;
+  recentProjects: string[];
+  workspaces: Record<string, WorkspaceEntry>;
+}
+
+const MAX_RECENT_PROJECTS = 10;
+const SAVE_DEBOUNCE_MS = 300;
+
+let cachedState: GlobalWorkspaceState = {
+  lastProject: null,
+  recentProjects: [],
+  workspaces: {},
+};
+let isRestoring = false;
+let saveTimer: number | null = null;
+
+export function normalizeProjectKey(p: string): string {
+  return p.trim().replace(/\\/g, "/");
+}
+
+export async function loadWorkspaceMemory(): Promise<GlobalWorkspaceState> {
+  try {
+    const { json } = await api<GlobalWorkspaceState>("/api/workspace/state");
+    if (json.ok && json.data) {
+      cachedState = {
+        lastProject: json.data.lastProject || null,
+        recentProjects: Array.isArray(json.data.recentProjects) ? json.data.recentProjects : [],
+        workspaces: json.data.workspaces && typeof json.data.workspaces === "object" ? json.data.workspaces : {},
+      };
+    }
+  } catch {
+    // Keep default empty state when backend is unavailable
+  }
+  return cachedState;
+}
+
+export function getSavedWorkspace(projectPath: string): WorkspaceEntry | null {
+  const key = normalizeProjectKey(projectPath);
+  return cachedState.workspaces[key] || null;
+}
+
+function buildSnapshot(): GlobalWorkspaceState | null {
+  const projPath = state.project?.project_path;
+  if (!projPath) return null;
+  const key = normalizeProjectKey(projPath);
+  const recent = [key, ...cachedState.recentProjects.filter((p) => normalizeProjectKey(p) !== key)].slice(
+    0,
+    MAX_RECENT_PROJECTS,
+  );
+  const entry: WorkspaceEntry = {
+    openFiles: state.openTabs.map((t) => t.path),
+    activeFile: state.activeTabPath || null,
+    activeTarget: state.activeTarget?.name || null,
+    watch1: state.watch1.map((w) => w.path || w.name),
+    watch2: state.watch2.map((w) => w.path || w.name),
+    whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+  };
+  cachedState = {
+    lastProject: key,
+    recentProjects: recent,
+    workspaces: {
+      ...cachedState.workspaces,
+      [key]: entry,
+    },
+  };
+  return cachedState;
+}
+
+async function flushSave(): Promise<void> {
+  const snapshot = buildSnapshot();
+  if (!snapshot) return;
+  try {
+    await api("/api/workspace/state", {
+      method: "POST",
+      body: JSON.stringify(snapshot),
+    });
+  } catch {
+    // Best-effort persistence
+  }
+}
+
+export function scheduleSaveWorkspaceMemory(): void {
+  if (isRestoring || !state.project?.project_path) return;
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+  }
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    void flushSave();
+  }, SAVE_DEBOUNCE_MS);
+}
+
+export async function saveWorkspaceMemoryNow(): Promise<void> {
+  if (saveTimer !== null) {
+    window.clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  await flushSave();
+}
+
+export async function restoreWorkspaceEntry(
+  entry: WorkspaceEntry | null,
+  deps: {
+    openFile: (p: string) => Promise<void>;
+    addWatch: (idx: number, sym: any) => void;
+    renderWatchTables: () => void;
+    setActiveTab: (p: string) => void;
+  },
+): Promise<void> {
+  if (!entry) return;
+  isRestoring = true;
+  try {
+    for (const expr of entry.watch1 || []) {
+      if (expr) deps.addWatch(1, { name: expr });
+    }
+    for (const expr of entry.watch2 || []) {
+      if (expr) deps.addWatch(2, { name: expr });
+    }
+    deps.renderWatchTables();
+
+    for (const f of entry.openFiles || []) {
+      if (!f) continue;
+      try {
+        await deps.openFile(f);
+      } catch {
+        // Ignore missing/deleted files during restore
+      }
+    }
+    if (entry.activeFile && state.openTabs.some((t) => t.path === entry.activeFile)) {
+      deps.setActiveTab(entry.activeFile);
+    }
+  } finally {
+    isRestoring = false;
+  }
+}

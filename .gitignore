@@ -1,0 +1,10 @@
+/target
+.mcu-studio/
+frontend/node_modules/
+*.csv
+!examples/**/*.csv
+
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json

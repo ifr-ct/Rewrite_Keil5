@@ -1,0 +1,25 @@
+# Safe bench whitelist for WheelLeg_V2_0.axf (STM32H723VETx).
+# Read-only code inspection confirmed SCB_EnableDCache is NOT called in Core/Src/*.c,
+# so direct RAM writes to AXI SRAM (0x24000000) are coherent for bench testing.
+# ONLY zero-actuator diagnostic scalars are allowed below.
+allow_cacheable_ram_write = true
+
+[[rules]]
+symbol = "g_axon_uart_tx_fail_count"
+scalar_type = "u32"
+unit = "count"
+min = 0.0
+max = 1000.0
+max_step = 10.0
+allow_direct_ram = true
+require_coop = false
+
+[[rules]]
+symbol = "twoKp"
+scalar_type = "f32"
+unit = "gain"
+min = 0.0
+max = 5.0
+max_step = 0.5
+allow_direct_ram = true
+require_coop = false

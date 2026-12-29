@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project>
+  <Targets>
+    <Target>
+      <TargetName>EdgeCases</TargetName>
+      <TargetOption>
+        <TargetCommonOption>
+          <Device>STM32H723VGTx</Device>
+          <Vendor>STMicroelectronics</Vendor>
+          <OutputDirectory>.\输出 目录\</OutputDirectory>
+          <OutputName>edge_demo</OutputName>
+        </TargetCommonOption>
+        <AfterMake>
+          <RunUserProg1>1</RunUserProg1>
+          <UserProg1Name>post_sign.ps1</UserProg1Name>
+        </AfterMake>
+        <TargetArmAds>
+          <Cads>
+            <VariousControls>
+              <Define>CHINESE_TEST, LABEL=\"电机 控制\"</Define>
+              <IncludePath>..\中文 头文件</IncludePath>
+            </VariousControls>
+          </Cads>
+        </TargetArmAds>
+      </TargetOption>
+      <Groups>
+        <Group>
+          <GroupName>MotorA</GroupName>
+          <Files>
+            <File>
+              <FileName>controller.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\电机 A\controller.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>MotorB</GroupName>
+          <Files>
+            <File>
+              <FileName>controller.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\电机 B\controller.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+      </Groups>
+    </Target>
+  </Targets>
+  <RTE>
+    <packages>
+      <package vendor="VendorX" name="Missing_DFP" version="1.0.0"/>
+    </packages>
+  </RTE>
+</Project>

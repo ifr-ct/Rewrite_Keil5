@@ -1,0 +1,1853 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Rust MCU Studio</title>
+  <script>
+    // Keep the first search request while the editor scripts load.
+    function captureStartupFind(event) {
+      if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey) return;
+      if (event.code !== "KeyF" && event.key.toLowerCase() !== "f") return;
+      event.preventDefault();
+      document.addEventListener("DOMContentLoaded", runStartupFind, { once: true });
+    }
+    function runStartupFind() {
+      window.mcuStudio?.commands.execute("edit.findInFiles");
+    }
+    window.addEventListener("keydown", captureStartupFind, true);
+    document.addEventListener("DOMContentLoaded", () => {
+      window.removeEventListener("keydown", captureStartupFind, true);
+    }, { once: true });
+  </script>
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/vendor/monaco/monaco.bundle.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body data-debug="false" data-panel-open="true">
+  <!-- Application menu -->
+  <nav id="ideMenubar" class="menubar" aria-label="主菜单">
+    <button id="mbtn-file" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-file" command="toggle-popover">File</button>
+    <div id="menu-file" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-file">
+        <button type="button" data-cmd="file.new">New File…</button>
+        <button type="button" data-cmd="file.openProject">Open Project…</button>
+        <button type="button" data-cmd="file.openFile">Open File…<span class="hint" aria-hidden="true">Ctrl+O</span></button>
+        <button type="button" data-cmd="file.save">Save<span class="hint" aria-hidden="true">Ctrl+S</span></button>
+        <button type="button" data-cmd="file.saveAll">Save All</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="file.closeTab">Close Current Tab</button>
+        <button type="button" data-cmd="file.closeAllTabs">Close All Tabs</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="file.exportCsv">Export Live CSV…</button>
+      </div>
+    </div>
+
+    <button id="mbtn-edit" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-edit" command="toggle-popover">Edit</button>
+    <div id="menu-edit" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-edit">
+        <button type="button" data-cmd="edit.find">Find…<span class="hint" aria-hidden="true">Ctrl+F</span></button>
+        <button type="button" data-cmd="edit.replace">Replace…<span class="hint" aria-hidden="true">Ctrl+H</span></button>
+        <button type="button" data-cmd="edit.findInFiles">Find in Files…<span class="hint" aria-hidden="true">Ctrl+Alt+F</span></button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="edit.gotoLine">Go to Line…<span class="hint" aria-hidden="true">Ctrl+G</span></button>
+        <button type="button" data-cmd="edit.gotoDef">Go to Definition<span class="hint" aria-hidden="true">F12</span></button>
+        <button type="button" data-cmd="edit.navBack">Navigate Back<span class="hint" aria-hidden="true">Alt+←</span></button>
+        <button type="button" data-cmd="edit.navFwd">Navigate Forward<span class="hint" aria-hidden="true">Alt+→</span></button>
+      </div>
+    </div>
+
+    <button id="mbtn-view" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-view" command="toggle-popover">View</button>
+    <div id="menu-view" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-view">
+        <button type="button" data-cmd="view.explorer">Project Explorer<span class="hint">Ctrl+Shift+E</span></button>
+        <button type="button" data-cmd="view.toggleSidebar">Toggle Side Bar<span class="hint">Ctrl+B</span></button>
+        <button type="button" data-cmd="view.symbols">Symbols (ELF/AXF)</button>
+        <button type="button" data-cmd="view.svd">Peripheral Registers (SVD)</button>
+        <button type="button" data-cmd="view.git">Git Source Control</button>
+        <button type="button" data-cmd="view.packs">CMSIS Packs / RTE</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="view.output">Build Output</button>
+        <button type="button" data-cmd="view.terminal">Terminal (PowerShell / CMD)<span class="hint">Ctrl+`</span></button>
+        <button type="button" data-cmd="view.callStack">Call Stack Window</button>
+        <button type="button" data-cmd="view.trace">SWO/ITM Trace</button>
+        <button type="button" data-cmd="view.problems">Problems (问题)<span class="hint">Ctrl+Shift+M</span></button>
+        <hr aria-hidden="true">
+        <button type="button" id="menuPeriodicUpdateBtn" data-cmd="view.periodicUpdate">Periodic Window Update</button>
+        <button type="button" data-cmd="view.togglePanel">Toggle Bottom Panel<span class="hint" aria-hidden="true">Ctrl+J</span></button>
+        <button type="button" data-cmd="view.iconTheme">File Icon Theme (文件图标主题)…</button>
+        <button type="button" data-cmd="view.toggleTheme">Toggle Dark / Light Theme</button>
+      </div>
+    </div>
+
+    <button id="mbtn-project" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-project" command="toggle-popover">Project</button>
+    <div id="menu-project" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-project">
+        <button type="button" data-cmd="project.options">Options for Target…<span class="hint" aria-hidden="true">Alt+F7</span></button>
+        <button type="button" data-cmd="project.driverSetup">Target Driver Setup…</button>
+        <button type="button" data-cmd="project.newGroup">New Project Group…</button>
+        <button type="button" data-cmd="project.migrateCmake">Migrate Keil → CMake…</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="project.build">Build Target<span class="hint" aria-hidden="true">F7</span></button>
+        <button type="button" data-cmd="project.rebuild">Rebuild All Target Files</button>
+        <button type="button" data-cmd="project.clean">Clean Targets</button>
+        <button type="button" data-cmd="project.stopBuild">Stop Build</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="project.reindex">Rebuild C/C++ Index</button>
+        <button type="button" data-cmd="project.compileCommands">Generate compile_commands.json</button>
+      </div>
+    </div>
+
+    <button id="mbtn-flash" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-flash" command="toggle-popover">Flash</button>
+    <div id="menu-flash" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-flash">
+        <button type="button" data-cmd="flash.download">Download (烧录下载)<span class="hint" aria-hidden="true">F8</span></button>
+        <button type="button" data-cmd="flash.plan">Download Plan (Read-Only)…</button>
+        <button type="button" data-cmd="flash.erase">Erase Flash (擦除芯片)…</button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="flash.configure">Configure Flash Tools…</button>
+      </div>
+    </div>
+
+    <button id="mbtn-debug" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-debug" command="toggle-popover">Debug</button>
+    <div id="menu-debug" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-debug">
+        <button type="button" data-cmd="debug.toggle">Start / Stop Live Debug<span class="hint" aria-hidden="true">Ctrl+F5</span></button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="debug.halt">Halt Core (暂停)<span class="hint" aria-hidden="true">F6</span></button>
+        <button type="button" data-cmd="debug.reset">Reset CPU (重置并停核)<span class="hint" aria-hidden="true">Ctrl+Shift+F5</span></button>
+        <button type="button" data-cmd="debug.resetAndRun">Reset &amp; Run (重置并运行)</button>
+        <button type="button" data-cmd="debug.continue">Run / Continue (继续)<span class="hint" aria-hidden="true">F5</span></button>
+        <button type="button" data-cmd="debug.stepOver">Step Over (单步跳过)<span class="hint" aria-hidden="true">F10</span></button>
+        <button type="button" data-cmd="debug.stepIn">Step Into (单步跳入)<span class="hint" aria-hidden="true">F11</span></button>
+        <button type="button" data-cmd="debug.stepOut">Step Out (单步跳出)<span class="hint" aria-hidden="true">Shift+F11</span></button>
+        <button type="button" data-cmd="debug.runToCursor">Run to Cursor Line (运行到光标行)<span class="hint" aria-hidden="true">Ctrl+F10</span></button>
+        <button type="button" data-cmd="debug.step">Step Instruction (汇编单步)</button>
+        <button type="button" data-cmd="debug.toggleBreakpoint">Toggle Breakpoint<span class="hint" aria-hidden="true">F9</span></button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="debug.w1">Watch 1</button>
+        <button type="button" data-cmd="debug.w2">Watch 2</button>
+        <button type="button" data-cmd="debug.tune">Hot Tuning (调参)</button>
+        <button type="button" data-cmd="debug.callstack">Call Stack &amp; Locals</button>
+        <button type="button" data-cmd="debug.disasm">Disassembly Window (反汇编)</button>
+        <button type="button" data-cmd="debug.memory">Memory Window (内存)</button>
+      </div>
+    </div>
+
+    <button id="mbtn-peripherals" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-peripherals" command="toggle-popover">Peripherals</button>
+    <div id="menu-peripherals" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-peripherals">
+        <button type="button" data-cmd="periph.svd">System Viewer (CMSIS-SVD)</button>
+        <button type="button" data-cmd="periph.refresh">Refresh SVD Registers</button>
+      </div>
+    </div>
+
+    <button id="mbtn-tools" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-tools" command="toggle-popover">Tools</button>
+    <div id="menu-tools" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-tools">
+        <button type="button" data-cmd="tools.termPs">New PowerShell Terminal</button>
+        <button type="button" data-cmd="tools.termCmd">New CMD Terminal</button>
+        <button type="button" data-cmd="tools.termSplit">Split Active Terminal<span class="hint" aria-hidden="true">Ctrl+Shift+5</span></button>
+        <hr aria-hidden="true">
+        <button type="button" data-cmd="tools.palette">Command Palette…<span class="hint" aria-hidden="true">Ctrl+P</span></button>
+        <button type="button" data-cmd="tools.auth">MCP Authorization Queue</button>
+        <button type="button" data-cmd="tools.refreshProbes">Refresh USB Probes</button>
+      </div>
+    </div>
+
+    <button id="mbtn-git" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-git" command="toggle-popover">Git</button>
+    <div id="menu-git" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-git">
+        <button type="button" data-cmd="view.git">Source Control<span class="hint">Ctrl+Shift+G</span></button>
+        <button type="button" data-cmd="git.newBranch">New Branch…</button>
+      </div>
+    </div>
+    <button id="mbtn-window" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-window" command="toggle-popover">Window</button>
+    <div id="menu-window" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-window">
+        <button type="button" data-cmd="win.reset">Reset Panel Layout</button>
+        <button type="button" data-cmd="win.closeAll">Close All Editor Tabs</button>
+        <button type="button" data-cmd="win.focusEditor">Focus Editor</button>
+        <button type="button" data-cmd="win.focusTerminal">Focus Terminal</button>
+      </div>
+    </div>
+
+    <button id="mbtn-help" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-help" command="toggle-popover">Help</button>
+    <div id="menu-help" class="menu-popover" popover="auto">
+      <div focusgroup="menu nomemory" aria-labelledby="mbtn-help">
+        <button type="button" data-cmd="help.doctor">Doctor / Environment Info</button>
+        <button type="button" data-cmd="help.shortcuts">Keyboard Shortcuts</button>
+        <button type="button" data-cmd="help.about">About Rust MCU Studio</button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Simplified Keil Top Action Bar -->
+  <header class="topbar">
+    <div class="tool-row" role="group" aria-label="文件与会话">
+      <button type="button" data-cmd="file.new" class="btn" title="新建文件" aria-label="新建文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h10l5 5v15H5zM14 2v6h6M9 14h7m-3.5-3.5v7"/></svg></button>
+      <button type="button" data-cmd="file.openProject" class="btn" title="打开工程" aria-label="打开工程"><svg viewBox="0 0 24 24" aria-hidden="true" class="gold"><path d="M2 19V5h8l2 3h9v3M2 19l3-8h18l-3 8z"/></svg></button>
+      <button type="button" data-cmd="file.save" class="btn" title="保存 (Ctrl+S)" aria-label="保存 (Ctrl+S)"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M3 3h14l4 4v14H3zM7 3v6h9V3M7 21v-8h10v8"/></svg></button>
+      <button type="button" data-cmd="file.saveAll" class="btn" title="全部保存" aria-label="全部保存"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M3 17V3h13M7 7h11l3 3v11H7zM11 7v5h6V7m-6 14v-5h6v5"/></svg></button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" data-cmd="edit.navBack" class="btn" title="后退 (Alt+←)" aria-label="后退 (Alt+←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+      <button type="button" data-cmd="edit.navFwd" class="btn" title="前进 (Alt+→)" aria-label="前进 (Alt+→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+      <button type="button" data-cmd="edit.find" class="btn" title="查找 (Ctrl+F)" aria-label="查找 (Ctrl+F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6"/></svg></button>
+      <button type="button" id="paletteBtn" class="btn" title="快速打开 (Ctrl+P)" aria-label="快速打开 (Ctrl+P)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"/></svg>命令</button>
+      <span class="sep" aria-hidden="true"></span>
+      <div class="split-btn-group" id="debugSplitGroup">
+        <button id="debugToggleBtn" type="button" class="btn btn-debug split-main" title="开始调试 - 不停机调试 (Ctrl+F5)"><span class="dbg-ico codicon-debug-alt red" aria-hidden="true"></span><span id="debugLabel">不停机调试</span></button>
+        <button id="debugModeMenuBtn" type="button" class="btn btn-debug split-caret" title="选择调试启动模式" aria-label="选择调试启动模式" aria-haspopup="menu" aria-expanded="false" commandfor="debugModeMenu" command="toggle-popover">▾</button>
+      </div>
+      <div id="debugModeMenu" class="menu-popover" popover="auto">
+        <div focusgroup="menu nomemory" aria-label="调试启动模式">
+          <button id="debugModeLiveBtn" type="button" data-debug-mode="live"><span class="dbg-mode-check" aria-hidden="true">✓</span>不停机调试<span class="hint" aria-hidden="true">Live / Halt=0</span></button>
+          <button id="debugModeHaltBtn" type="button" data-debug-mode="halt"><span class="dbg-mode-check" aria-hidden="true"></span>停机调试<span class="hint" aria-hidden="true">Halt</span></button>
+        </div>
+      </div>
+      <button type="button" id="panelToggleBtn" class="btn" title="切换底部面板 (Ctrl+J)" aria-label="切换底部面板 (Ctrl+J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 14h18"/></svg></button>
+      <button type="button" id="themeToggleBtn" class="btn" title="切换明暗主题" aria-label="切换明暗主题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18v18"/></svg></button>
+    </div>
+    <div class="tool-row build-tools" role="group" aria-label="工程与构建">
+      <button type="button" id="buildBtn" class="btn" title="构建 (F7)" aria-label="构建 (F7)"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M3 21l10-10m-4-5 4-4 9 9-4 4z"/></svg><span id="buildLabel">构建</span></button>
+      <button type="button" id="rebuildBtn" class="btn" title="重建全部" aria-label="重建全部"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M4 11a8 8 0 1 1 1 6M4 5v6h6"/></svg>重建</button>
+      <button type="button" id="cleanBtn" class="btn" title="清理产物" aria-label="清理产物"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15 15 3l7 7-11 11H9zM8 10l7 7m-4 4h11"/></svg>清理</button>
+      <button id="cancelBuildBtn" type="button" class="btn btn-danger" title="终止当前构建" hidden>⏹ 终止</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" id="flashDownloadBtn" class="btn" title="下载 (F8)" aria-label="下载 (F8)"><svg viewBox="0 0 24 24" aria-hidden="true" class="green"><path d="M12 2v13m-5-5 5 5 5-5M3 14v6h18v-6"/></svg>下载</button>
+      <button type="button" id="flashPlanBtn" class="btn" title="只读下载计划" aria-label="只读下载计划"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4"/></svg>计划</button>
+      <span class="sep" aria-hidden="true"></span>
+      <label for="targetSelect">Target</label>
+      <select id="targetSelect" aria-label="Target" title="Target"></select>
+      <button type="button" id="targetOptionsBtn" class="btn" title="目标选项 (Alt+F7)" aria-label="目标选项 (Alt+F7)"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M4 6h4m4 0h8M4 17h9m4 0h3M8 3h4v6H8zM13 14h4v6h-4z"/></svg>目标选项</button>
+      <button type="button" id="packsBtn" class="btn" title="CMSIS Packs / RTE" aria-label="CMSIS Packs / RTE"><svg viewBox="0 0 24 24" aria-hidden="true" class="gold"><path d="M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>Packs</button>
+    </div>
+    <div class="tool-row debug-tools" role="group" aria-label="调试控制">
+      <button type="button" id="dbgContinueBtn" class="btn" title="继续 / 运行 (F5)" aria-label="继续 / 运行 (F5)"><span class="dbg-ico codicon-debug-continue green" aria-hidden="true"></span>继续</button>
+      <button type="button" id="dbgHaltBtn" class="btn" title="暂停执行并停核，保持调试连接 (F6)" aria-label="暂停执行并停核，保持调试连接 (F6)"><span class="dbg-ico codicon-debug-pause blue" aria-hidden="true"></span>暂停</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" id="dbgStepOverBtn" class="btn" title="单步跳过 (F10)" aria-label="单步跳过 (F10)"><span class="dbg-ico codicon-debug-step-over blue" aria-hidden="true"></span>跳过</button>
+      <button type="button" id="dbgStepInBtn" class="btn" title="单步跳入 (F11)" aria-label="单步跳入 (F11)"><span class="dbg-ico codicon-debug-step-into blue" aria-hidden="true"></span>跳入</button>
+      <button type="button" id="dbgStepOutBtn" class="btn" title="单步跳出 / Step Out (Shift+F11)" aria-label="单步跳出 (Shift+F11)"><span class="dbg-ico codicon-debug-step-out blue" aria-hidden="true"></span>跳出</button>
+      <button type="button" id="dbgRunToCursorBtn" class="btn" title="运行到光标行 / Run to Cursor Line (Ctrl+F10)" aria-label="运行到光标行 (Ctrl+F10)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="blue" d="M2 12h6m-2.5-3 3 3-3 3"/><path d="M13 5c-1.8 0-2 .9-2 2.4v2.7c0 1.1-.6 1.9-1.6 1.9 1 0 1.6.8 1.6 1.9v2.7c0 1.5.2 2.4 2 2.4M18 5c1.8 0 2 .9 2 2.4v2.7c0 1.1.6 1.9 1.6 1.9-1 0-1.6.8-1.6 1.9v2.7c0 1.5-.2 2.4-2 2.4"/></svg>到光标</button>
+      <button type="button" id="dbgStepBtn" class="btn" title="汇编单步 (单条指令)" aria-label="汇编单步 (单条指令)"><span class="dbg-ico codicon-debug-line-by-line" aria-hidden="true"></span>指令</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" id="dbgToolbarResetBtn" class="btn" title="复位并停核 (Ctrl+Shift+F5)" aria-label="复位并停核 (Ctrl+Shift+F5)"><span class="dbg-ico codicon-debug-restart green" aria-hidden="true"></span>复位</button>
+      <button type="button" id="dbgStopBtn" class="btn" title="停止调试并断开会话 (Ctrl+F5)" aria-label="停止调试并断开会话 (Ctrl+F5)"><span class="dbg-ico codicon-debug-stop red" aria-hidden="true"></span>停止</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" data-cmd="debug.w1" class="btn" title="Live Watch 1" aria-label="Live Watch 1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12Q12-3 23 12 12 27 1 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>Watch</button>
+      <button type="button" id="callStackToolbarBtn" class="btn" title="调用栈与局部变量" aria-label="调用栈与局部变量"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>调用栈</button>
+      <button type="button" data-cmd="debug.memory" class="btn" title="内存" aria-label="内存"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h20v12H2zM6 10v4m4-4v4m4-4v4m4-4v4"/></svg>内存</button>
+      <span id="dbgModeBadge" class="small mono" role="status">Live</span>
+    </div>
+  </header>
+
+  <!-- VS Code + Keil IDE Body -->
+  <div class="ide-body">
+    <!-- Far-left Activity Bar -->
+    <nav class="activity-bar" aria-label="侧栏切换">
+      <button type="button" class="act-btn active" data-side="side-explorer" title="工程资源管理器" aria-label="工程资源管理器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8l4 4v10H8zM16 8v5h4M5 17H3V2h10v3"/></svg></button>
+      <button type="button" id="findBtn" title="工程搜索 (Ctrl+Alt+F)" aria-label="工程搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6"/></svg></button>
+      <button type="button" class="act-btn" data-side="side-git" title="Git 变更" aria-label="Git 变更"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8v8m0 0c0-6 12-1 12-8M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg><span id="gitActivityCount" hidden></span></button>
+      <button type="button" class="act-btn" data-side="side-symbols" title="DWARF 符号浏览器" aria-label="DWARF 符号浏览器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l-6 7 6 7M15 5l6 7-6 7"/></svg></button>
+      <button type="button" class="act-btn" data-side="side-svd" title="外设寄存器" aria-label="外设寄存器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></button>
+      <button type="button" class="act-btn" data-side="side-packs" title="CMSIS Packs" aria-label="CMSIS Packs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg></button>
+    </nav>
+
+    <!-- Left Sidebar -->
+    <aside class="left-sidebar">
+      <div id="sidebarResize" role="separator" aria-label="调整左侧边栏宽度" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击还原"></div>
+      <div id="side-explorer" class="side-view active">
+        <div class="side-header">
+          <span>工程资源管理器</span>
+          <span class="header-actions">
+            <button id="treeAddGroupBtn" type="button" class="btn btn-xs" title="新建 Group">+组</button>
+            <button id="treeAddFileBtn" type="button" class="btn btn-xs" title="新建/添加文件">+文件</button>
+            <button id="openMigrateBtn" type="button" class="btn btn-xs" title="Keil → CMake 导出向导">⇄CMake</button>
+          </span>
+        </div>
+        <div class="side-content">
+          <div id="targetMeta" class="meta-box muted">点击左上角文件夹打开 Keil 或 CMake 工程。</div>
+          <div id="memoryUsageBox" class="meta-box memory-box" hidden>
+            <div class="section-row small">
+              <strong>Memory Usage</strong>
+              <span id="memSourceTag" class="muted"></span>
+            </div>
+            <div class="mem-row">
+              <div class="section-row small"><span>Flash</span><span id="memFlashText" class="mono">—</span></div>
+              <div class="mem-bar-track"><div id="memFlashBar" class="mem-bar-fill ok" style="width:0%"></div></div>
+            </div>
+            <div class="mem-row">
+              <div class="section-row small"><span>RAM</span><span id="memRamText" class="mono">—</span></div>
+              <div class="mem-bar-track"><div id="memRamBar" class="mem-bar-fill ok" style="width:0%"></div></div>
+            </div>
+            <div id="memBreakdown" class="muted small mono"></div>
+          </div>
+          <div id="projectTree" class="tree-root"></div>
+        </div>
+      </div>
+
+      <div id="side-symbols" class="side-view" hidden>
+        <div class="side-header">符号浏览器 (ELF/AXF)</div>
+        <div class="side-content">
+          <input id="symSearch" type="search" placeholder="搜索变量…" aria-label="搜索符号">
+          <div class="check-row">
+            <label><input id="symRamOnly" type="checkbox" checked> 仅 RAM</label>
+            <label><input id="sym32Only" type="checkbox"> 仅 32 位</label>
+          </div>
+          <div id="symCount" class="muted small">尚未加载 ELF/AXF</div>
+          <div tabindex="0" role="region" aria-label="符号列表" class="table-wrapper">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th scope="col">变量</th>
+                  <th scope="col">地址</th>
+                  <th scope="col">添加</th>
+                </tr>
+              </thead>
+              <tbody id="symTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="side-svd" class="side-view" hidden>
+        <div class="side-header">
+          <span>外设寄存器 (SVD)</span>
+          <button id="refreshSvdBtn" type="button" class="btn btn-xs">刷新</button>
+        </div>
+        <div class="side-content">
+          <div id="svdMeta" class="meta-box small muted">打开工程后自动解析 CMSIS-SVD。</div>
+          <select id="svdPeriphSelect" aria-label="选择外设"></select>
+          <input id="svdFilterInput" type="search" placeholder="过滤寄存器…" aria-label="过滤寄存器">
+          <div id="svdRegList" class="tree-root"></div>
+        </div>
+      </div>
+
+      <div id="side-git" class="side-view" hidden>
+        <div class="side-header">
+          <span>源代码管理</span>
+          <span class="header-actions">
+            <button id="refreshGitBtn" type="button" class="btn btn-xs" title="刷新 Git 状态与时间线">↻</button>
+          </span>
+        </div>
+        <div id="gitSidebarPanes" class="git-sidebar-panes">
+          <!-- Level 1 Pane A: 更改 (independent scrollbar) -->
+          <section id="gitChangesPane" class="git-pane" data-open="true" aria-label="更改">
+            <div class="git-pane-header">
+              <button id="gitChangesToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>更改</span>
+              </button>
+              <span id="gitTotalCount" class="git-count-pill">0</span>
+            </div>
+            <div id="gitChangesScroll" class="git-pane-body">
+              <div id="gitOpStatus" class="small muted git-op-status"></div>
+              <div id="gitReposContainer" class="git-repos-container">
+                <div class="muted small">打开工程后自动读取 Git 仓库与子模块。</div>
+              </div>
+            </div>
+          </section>
+
+          <div id="gitPaneSplitter" class="git-pane-splitter" role="separator" aria-orientation="horizontal" aria-label="调整更改与时间线高度"></div>
+
+          <!-- Level 1 Pane B: 时间线 (independent scrollbar, docks to very bottom when collapsed) -->
+          <section id="gitTimelinePane" class="git-pane git-pane-timeline" data-open="true" aria-label="时间线">
+            <div class="git-pane-header">
+              <button id="gitTimelineToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>时间线</span>
+              </button>
+              <select id="gitTimelineRepoSelect" class="git-timeline-select" aria-label="时间线仓库"></select>
+              <select id="gitTimelineScopeSelect" class="git-timeline-scope" aria-label="时间线分支范围">
+                <option value="all" selected>自动</option>
+                <option value="current">当前分支</option>
+              </select>
+              <button id="gitTimelineHeadBtn" type="button" class="btn btn-xs" title="定位到当前 HEAD">◎</button>
+              <button id="gitTimelineRefreshBtn" type="button" class="btn btn-xs" title="刷新时间线">↻</button>
+            </div>
+            <div id="gitTimelineScroll" class="git-pane-body git-timeline-body">
+              <div id="gitTimelineList" class="git-timeline-list muted small">暂无提交记录。</div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div id="side-packs" class="side-view" hidden>
+        <div class="side-header">
+          <span>CMSIS Packs</span>
+          <span class="header-actions">
+            <button id="openPackInstallBtn" type="button" class="btn btn-xs">安装…</button>
+            <button id="refreshPacksBtn" type="button" class="btn btn-xs">刷新</button>
+          </span>
+        </div>
+        <div class="side-content">
+          <div id="packRootInfo" class="meta-box small muted">尚未扫描 Pack 目录。</div>
+          <div class="small muted"><strong>工程引用</strong></div>
+          <div id="packList" class="segment-list"></div>
+          <div class="small muted"><strong>本机已安装</strong></div>
+          <input id="packFilterInput" type="search" placeholder="过滤已安装 Packs…" aria-label="过滤已安装 Packs">
+          <div id="installedPackList" class="segment-list"></div>
+          <div id="elfMeta" class="meta-box small muted">未加载 ELF/AXF。</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Main Editor Area -->
+    <main class="center-area">
+      <div class="editor-tabs-bar">
+        <div id="editorTabs" class="editor-tabs" role="tablist" aria-label="已打开文件"></div>
+      </div>
+      <div class="breadcrumb-bar">
+        <div class="toolbar-group" style="min-inline-size:0;flex:1">
+          <button id="navBackBtn" type="button" class="btn btn-icon btn-xs" title="后退 (Alt+←)" aria-label="后退" disabled>←</button>
+          <button id="navFwdBtn" type="button" class="btn btn-icon btn-xs" title="前进 (Alt+→)" aria-label="前进" disabled>→</button>
+          <span id="breadcrumbIcon" class="file-icon" aria-hidden="true" hidden></span>
+          <span id="breadcrumbPath" class="mono muted small breadcrumb-path">打开左侧工程文件开始编辑与浏览</span>
+        </div>
+        <div class="toolbar-group">
+          <span id="editorDirtyHint" class="small muted"></span>
+        </div>
+      </div>
+      <div id="editorDiagBanner" class="diag-banner small" hidden>
+        <span id="editorDiagText"></span>
+        <div class="toolbar-group">
+          <button id="editorDiagAction" type="button" class="btn btn-xs" hidden></button>
+          <button id="editorDiagClose" type="button" class="tab-close" aria-label="关闭诊断提示">×</button>
+        </div>
+      </div>
+      <div class="editor-shell">
+        <div id="editorEmptyState" class="editor-empty-state muted">从左侧工程树点击源文件打开，或按 Ctrl+O 打开文件…</div>
+        <div id="monacoContainer" class="monaco-host" aria-label="代码编辑器" hidden></div>
+      </div>
+    </main>
+
+    <!-- Right Live Watch Sidebar (ONLY visible in Debug mode!) -->
+    <aside id="debugSidebar" class="right-sidebar" hidden>
+      <div id="watchResize" role="separator" aria-label="调整 Live Watch 侧边栏宽度" aria-orientation="vertical" tabindex="0" title="拖动调整宽度，双击还原"></div>
+      <div class="debug-header">
+        <strong id="debugSidebarTitle">Live Watch 1</strong>
+        <div class="debug-controls">
+          <button id="pollToggleBtn" type="button" class="btn btn-xs btn-primary">▶</button>
+          <select id="hzSelect" aria-label="采样频率">
+            <option value="5">5Hz</option>
+            <option value="10" selected>10Hz</option>
+            <option value="20">20Hz</option>
+          </select>
+          <button id="hexToggleBtn" type="button" class="btn btn-xs" title="切换 Hex / Dec">Dec</button>
+          <button id="exportCsvBtn" type="button" class="btn btn-xs" title="导出 CSV">CSV</button>
+        </div>
+      </div>
+
+      <div class="tabs right-tabs">
+        <div class="right-tab-content">
+          <div role="tabpanel" aria-labelledby="rtab-w1" class="tabpanel" tabindex="0">
+            <div class="keil-watch-wrap">
+              <div tabindex="0" role="region" aria-label="Watch 1" class="table-wrapper watch-table-wrap">
+                <table class="data-table keil-table keil-watch-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col">Value</th>
+                      <th scope="col">Type</th>
+                      <th scope="col"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="watch1Body"></tbody>
+                </table>
+              </div>
+              <div class="watch-add-row">
+                <input id="watch1Input" type="text" list="symbolDatalist" placeholder="<输入变量名回车加入 Watch 1>" aria-label="添加变量到 Watch 1">
+                <button id="watch1AddBtn" type="button" class="btn btn-xs">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="rtab-w2" class="tabpanel" hidden>
+            <div class="keil-watch-wrap">
+              <div tabindex="0" role="region" aria-label="Watch 2" class="table-wrapper watch-table-wrap">
+                <table class="data-table keil-table keil-watch-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col">Value</th>
+                      <th scope="col">Type</th>
+                      <th scope="col"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="watch2Body"></tbody>
+                </table>
+              </div>
+              <div class="watch-add-row">
+                <input id="watch2Input" type="text" list="symbolDatalist" placeholder="<输入变量名回车加入 Watch 2>" aria-label="添加变量到 Watch 2">
+                <button id="watch2AddBtn" type="button" class="btn btn-xs">+</button>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="rtab-tune" class="tabpanel" hidden>
+            <div class="panel-inner">
+              <label class="small muted" style="display:flex;align-items:center;gap:6px">
+                运行模式
+                <input id="tuneOpModeInput" type="text" class="mono" value="bench" style="width:90px" placeholder="bench / sim">
+              </label>
+              <div id="tuneCards" class="tune-cards"></div>
+              <div tabindex="0" role="region" aria-label="调参回执" class="table-wrapper">
+                <table class="data-table compact keil-receipt-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">变量</th>
+                      <th scope="col">旧→新</th>
+                      <th scope="col">状态</th>
+                    </tr>
+                  </thead>
+                  <tbody id="receiptTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="rtab-callstack" class="tabpanel" hidden>
+            <div class="keil-csl-wrap">
+              <div class="dbg-controls-row" style="padding:4px 6px;border-block-end:1px solid var(--border);background:var(--surface-alt)">
+                <button id="dbgResetBtn" type="button" class="btn btn-xs" title="重置芯片并停核 (Reset &amp; Halt, Ctrl+Shift+F5)"><span class="dbg-ico codicon-debug-restart" aria-hidden="true"></span> RST</button>
+                <span class="small muted">CPU 寄存器与局部变量</span>
+              </div>
+              <div tabindex="0" role="region" aria-label="Call Stack + Locals" class="table-wrapper watch-table-wrap">
+                <table class="data-table keil-table keil-csl-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" style="width:36%">Name</th>
+                      <th scope="col" style="width:40%">Location/Value</th>
+                      <th scope="col" style="width:24%">Type</th>
+                    </tr>
+                  </thead>
+                  <tbody id="callStackBody"></tbody>
+                </table>
+              </div>
+              <details class="keil-sub-section">
+                <summary class="small muted">断点 (<span id="bpCountBadge">0</span>)</summary>
+                <div class="keil-sub-body">
+                  <div class="section-row" style="margin-block-end:4px">
+                    <span class="small muted">地址或 file:line</span>
+                    <button id="bpSyncBtn" type="button" class="btn btn-xs" title="同步编辑器源码断点到目标">同步</button>
+                  </div>
+                  <div class="watch-add-row" style="padding:0;border:none;background:transparent">
+                    <input id="bpAddrInput" type="text" class="mono" placeholder="0x08000208 或 main.c:20" aria-label="断点地址或源码位置">
+                    <button id="bpAddBtn" type="button" class="btn btn-xs">+ BP</button>
+                  </div>
+                  <div id="bpList" class="mono small" style="display:flex;flex-direction:column;gap:2px;margin-block-start:4px"></div>
+                </div>
+              </details>
+              <details class="keil-sub-section">
+                <summary class="small muted">核心寄存器 (Registers)</summary>
+                <div class="keil-sub-body">
+                  <div id="coreRegsGrid" class="mono small" style="display:grid;grid-template-columns:repeat(2,1fr);gap:2px 8px"></div>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+
+        <div id="cslContextMenu" class="menu-popover" popover="auto">
+          <div focusgroup="menu nomemory" aria-label="Call Stack + Locals 操作菜单">
+            <div id="cslCtxFrameGroup" hidden>
+              <button type="button" data-csl-cmd="showCaller" id="cslCtxCallerBtn">Show Caller Code</button>
+              <button type="button" data-csl-cmd="showCallee" id="cslCtxCalleeBtn">Show Callee Code</button>
+            </div>
+            <div id="cslCtxLocalGroup" hidden>
+              <button type="button" data-csl-cmd="watch1">Add to Watch 1</button>
+              <button type="button" data-csl-cmd="watch2">Add to Watch 2</button>
+              <button type="button" data-csl-cmd="memory" id="cslCtxMemoryBtn">View in Memory</button>
+              <button type="button" data-csl-cmd="copy">Copy Value</button>
+            </div>
+            <hr aria-hidden="true">
+            <button type="button" data-csl-cmd="hex"><span id="cslCtxHexCheck" class="menu-check" aria-hidden="true"></span>Hexadecimal Display</button>
+          </div>
+        </div>
+
+        <!-- Keil-style bottom tab strip for Call Stack + Locals / Watch 1 / Watch 2 / 调参 -->
+        <div role="tablist" aria-label="Live Watch 页签" class="tablist keil-bottom-tabs">
+          <button type="button" role="tab" id="rtab-callstack" aria-selected="false" class="tab-btn">Call Stack + Locals</button>
+          <button type="button" role="tab" id="rtab-w1" aria-selected="true" class="tab-btn">Watch 1</button>
+          <button type="button" role="tab" id="rtab-w2" aria-selected="false" class="tab-btn">Watch 2</button>
+          <button type="button" role="tab" id="rtab-tune" aria-selected="false" class="tab-btn">调参</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Bottom Closable Drawer (VS Code style) -->
+    <section id="bottomDrawer" class="bottom-drawer">
+      <div id="panelResize" role="separator" aria-label="调整底部面板高度" aria-orientation="horizontal" tabindex="0" title="拖动调整高度，双击还原"></div>
+      <div class="tabs">
+        <div class="bottom-tab-header">
+          <div role="tablist" aria-label="底部输出面板" class="tablist">
+            <button type="button" role="tab" id="btab-problems" aria-selected="false" class="tab-btn">问题</button>
+            <button type="button" role="tab" id="btab-output" aria-selected="true" class="tab-btn">输出</button>
+            <button type="button" role="tab" id="btab-terminal" aria-selected="false" class="tab-btn">终端</button>
+            <button type="button" role="tab" id="btab-events" aria-selected="false" class="tab-btn">调试控制台</button>
+            <button type="button" role="tab" id="btab-find" aria-selected="false" class="tab-btn">搜索结果</button>
+            <button type="button" role="tab" id="btab-disasm" aria-selected="false" class="tab-btn">反汇编</button>
+            <button type="button" role="tab" id="btab-memory" aria-selected="false" class="tab-btn">内存</button>
+            <button type="button" role="tab" id="btab-trace" aria-selected="false" class="tab-btn">Trace</button>
+            <button type="button" role="tab" id="btab-auth" aria-selected="false" class="tab-btn">MCP 授权</button>
+          </div>
+          <div class="toolbar-group" style="padding-inline-end:4px">
+            <span id="buildOutputStatus" class="muted small mono"></span>
+            <button id="clearOutputBtn" type="button" class="btn btn-icon btn-xs" title="清空输出">⌫</button>
+            <button id="maximizePanelBtn" type="button" class="btn btn-icon btn-xs" aria-label="最大化或还原面板" title="最大化或还原面板" aria-pressed="false">⌃</button>
+            <button id="closeBottomBtn" type="button" class="btn btn-icon close-drawer-btn" title="关闭面板 (Ctrl+J)" aria-label="关闭底部面板">×</button>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-output" class="tabpanel" tabindex="0">
+          <pre id="rawBuildLog" class="raw-log mono"></pre>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-terminal" class="tabpanel" hidden>
+          <div class="term-shell-root">
+            <div class="term-toolbar">
+              <span id="termStatusLabel" class="muted small mono">未启动终端</span>
+              <div class="toolbar-group">
+                <select id="termShellPicker" aria-label="选择终端类型" title="选择新建终端类型">
+                  <option value="powershell">PowerShell</option>
+                  <option value="cmd">CMD</option>
+                </select>
+                <button id="termNewBtn" type="button" class="btn btn-xs" title="新建终端">+ 新建</button>
+                <button id="termSplitBtn" type="button" class="btn btn-xs" title="拆分当前终端 (Ctrl+Shift+5)">◫ 拆分</button>
+                <button id="termClearBtn" type="button" class="btn btn-xs" title="清空当前终端输出">⌫ 清屏</button>
+                <button id="termKillBtn" type="button" class="btn btn-xs btn-danger" title="终止当前终端 (Del)">🗑 终止</button>
+              </div>
+            </div>
+            <div class="term-body">
+              <div id="termPanesContainer" class="term-panes"></div>
+              <aside id="termListSidebar" class="term-list" aria-label="终端实例列表"></aside>
+            </div>
+          </div>
+        </div>
+
+        <div id="termCtxAnchor" class="term-ctx-anchor" aria-hidden="true"></div>
+        <div id="termContextMenu" class="menu-popover" popover="auto">
+          <div focusgroup="menu nomemory" aria-label="终端操作菜单">
+            <button type="button" data-term-cmd="split-ps">拆分终端 (PowerShell)<span class="hint" aria-hidden="true">Ctrl+Shift+5</span></button>
+            <button type="button" data-term-cmd="split-cmd">拆分终端 (CMD)</button>
+            <hr aria-hidden="true">
+            <button type="button" data-term-cmd="rename">重命名…<span class="hint" aria-hidden="true">F2</span></button>
+            <button type="button" data-term-cmd="clear">清空输出</button>
+            <hr aria-hidden="true">
+            <button type="button" data-term-cmd="kill">终止终端<span class="hint" aria-hidden="true">Del</span></button>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-find" class="tabpanel" hidden>
+          <div id="findResultsBox" class="find-results mono">
+            <div class="muted small" style="padding:8px">按 Ctrl+Alt+F 打开查找窗口，点击 Find All 在此显示 Keil 风格搜索结果（点击任意行跳转）。</div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-disasm" class="tabpanel" hidden>
+          <div class="panel-inner">
+            <div class="section-row" style="gap:6px">
+              <div class="toolbar-group">
+                <input id="disasmAddrInput" type="text" class="mono" placeholder="0x08000200 (留空跟随 PC)" style="width:190px" aria-label="反汇编起始地址">
+                <button id="disasmRefreshBtn" type="button" class="btn btn-xs btn-primary">反汇编</button>
+                <button id="disasmPcBtn" type="button" class="btn btn-xs">跟随 PC</button>
+                <button id="disasmStepInstBtn" type="button" class="btn btn-xs" title="单条汇编指令步进"><span class="dbg-ico codicon-debug-line-by-line" aria-hidden="true"></span> Step Inst</button>
+              </div>
+              <span id="disasmStatusLabel" class="muted small mono"></span>
+            </div>
+            <div tabindex="0" role="region" aria-label="反汇编窗口" class="table-wrapper" style="flex:1">
+              <table class="data-table compact mono">
+                <thead>
+                  <tr>
+                    <th scope="col" style="width:28px">BP</th>
+                    <th scope="col">地址</th>
+                    <th scope="col">机器码</th>
+                    <th scope="col">指令</th>
+                    <th scope="col">源码/符号</th>
+                  </tr>
+                </thead>
+                <tbody id="disasmBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-memory" class="tabpanel" hidden>
+          <div class="panel-inner">
+            <div class="section-row" style="gap:6px">
+              <div class="toolbar-group">
+                <input id="memAddrInput" type="text" class="mono" value="0x30000000" placeholder="0x30000000 / SP / 符号名" style="width:190px" aria-label="内存起始地址">
+                <select id="memLenSelect" aria-label="读取长度">
+                  <option value="128">128 B</option>
+                  <option value="256" selected>256 B</option>
+                  <option value="512">512 B</option>
+                  <option value="1024">1024 B</option>
+                </select>
+                <select id="memWidthSelect" aria-label="显示位宽">
+                  <option value="8" selected>8-bit</option>
+                  <option value="16">16-bit</option>
+                  <option value="32">32-bit</option>
+                </select>
+                <button id="memReadBtn" type="button" class="btn btn-xs btn-primary">读取</button>
+                <button id="memSpBtn" type="button" class="btn btn-xs">SP</button>
+              </div>
+              <span id="memRegionBadge" class="muted small mono"></span>
+            </div>
+            <div tabindex="0" role="region" aria-label="内存窗口" class="table-wrapper" style="flex:1">
+              <table class="data-table compact mono">
+                <thead>
+                  <tr>
+                    <th scope="col">地址</th>
+                    <th scope="col">Hex</th>
+                    <th scope="col">ASCII</th>
+                  </tr>
+                </thead>
+                <tbody id="memDumpBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-problems" class="tabpanel" hidden>
+          <div tabindex="0" role="region" aria-label="构建诊断列表" class="table-wrapper">
+            <table class="data-table compact">
+              <thead>
+                <tr>
+                  <th scope="col">级别</th>
+                  <th scope="col">位置</th>
+                  <th scope="col">信息</th>
+                </tr>
+              </thead>
+              <tbody id="diagTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-auth" class="tabpanel" hidden>
+          <div class="panel-inner">
+            <div class="section-row">
+              <span class="small muted">Agent 调参申请需本机一次性批准。</span>
+              <button id="refreshGrantsBtn" type="button" class="btn btn-xs">刷新</button>
+            </div>
+            <div tabindex="0" role="region" aria-label="授权队列" class="table-wrapper">
+              <table class="data-table compact">
+                <thead>
+                  <tr>
+                    <th scope="col">Grant</th>
+                    <th scope="col">来源</th>
+                    <th scope="col">详情</th>
+                    <th scope="col">状态</th>
+                    <th scope="col">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="authTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-trace" class="tabpanel" hidden>
+          <div class="term-shell-root">
+            <div class="term-toolbar" style="flex-wrap:wrap;gap:6px">
+              <button id="traceToggleBtn" type="button" class="btn btn-xs btn-primary">▶ 启动 Trace</button>
+              <button id="traceClearBtn" type="button" class="btn btn-xs">清空</button>
+              <label class="small muted" style="display:flex;align-items:center;gap:4px">Core(MHz)
+                <input id="traceCoreClk" type="text" class="mono" value="480" style="width:54px">
+              </label>
+              <label class="small muted" style="display:flex;align-items:center;gap:4px">SWO(kHz)
+                <input id="traceSwoBaud" type="text" class="mono" value="2000" style="width:62px">
+              </label>
+              <select id="traceMode" aria-label="SWO 协议">
+                <option value="uart" selected>UART/NRZ</option>
+                <option value="manchester">Manchester</option>
+              </select>
+              <label class="small muted" style="display:flex;align-items:center;gap:4px">Port
+                <input id="tracePortFilter" type="text" class="mono" placeholder="all" style="width:42px">
+              </label>
+              <span id="traceStats" class="muted small mono">idle · 0B · 0 pkt</span>
+            </div>
+            <div class="opt-grid-2" style="flex:1;min-height:0;gap:6px;padding:4px">
+              <pre id="traceItmConsole" class="raw-log mono" style="margin:0;height:100%;overflow:auto" placeholder="ITM Port 0 输出…"></pre>
+              <div class="table-wrapper" style="height:100%;overflow:auto">
+                <table class="data-table compact mono">
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">类型</th>
+                      <th scope="col">Port</th>
+                      <th scope="col">内容</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tracePacketBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" aria-labelledby="btab-events" class="tabpanel" hidden>
+          <div id="eventLog" class="event-log mono"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- VS Code-style Bottom Status Bar -->
+  <footer class="status-bar-bottom">
+    <span id="modeBadge" class="status-item status-mode">EDIT</span>
+    <button id="statusProblemsBtn" type="button" class="status-item status-btn" title="切换问题面板">⊗ 0  ⚠ 0</button>
+    <span id="buildStatusBar" class="status-item" hidden></span>
+    <span id="haltStatus" class="status-item">Halt: 0</span>
+    <span id="identityStatus" class="status-item" hidden>ID: —</span>
+    <div class="spacer"></div>
+    <button id="cursorStatus" type="button" class="status-item status-btn mono" title="跳转到行 (Ctrl+G)">Ln 1, Col 1</button>
+    <button id="lspStatus" type="button" class="status-item status-btn mono" title="C/C++ 语言引擎状态（点击查看/重连）">C/C++: Index</button>
+    <span id="probeStatus" class="status-item">Probe: —</span>
+    <button id="statusPanelBtn" type="button" class="status-item status-btn">面板</button>
+  </footer>
+
+  <datalist id="symbolDatalist"></datalist>
+
+  <!-- Native Modal 2: Hot-Tune Confirmation -->
+  <dialog id="tuneDialog" aria-labelledby="tune-dialog-title">
+    <h1 id="tune-dialog-title">确认运行态热修改</h1>
+    <div id="tuneDialogBody" class="dialog-summary mono"></div>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" formnovalidate autofocus>取消</button>
+        <button type="submit" value="confirm" class="btn btn-primary">确认写入并回读验证</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 3: Build Trust Confirmation -->
+  <dialog id="buildDialog" aria-labelledby="build-dialog-title">
+    <h1 id="build-dialog-title">确认执行 Keil 构建</h1>
+    <div id="buildDialogBody" class="dialog-summary mono"></div>
+    <label class="inline-check small">
+      <input id="rememberTrustChk" type="checkbox" checked>
+      本次会话记住此工程信任，后续按 F7 直接开始构建
+    </label>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" formnovalidate autofocus>取消</button>
+        <button type="submit" value="confirm" class="btn btn-primary">信任并运行 UV4</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal: Live Mode Halt/Reset Impact Confirmation -->
+  <dialog id="liveImpactDialog" aria-labelledby="live-impact-title">
+    <h1 id="live-impact-title">确认执行调试控制操作</h1>
+    <div id="liveImpactBody" class="dialog-summary"></div>
+    <label class="inline-check small">
+      <input id="liveImpactSkipChk" type="checkbox">
+      本次 Live 调试会话不再提示
+    </label>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" formnovalidate autofocus>取消</button>
+        <button id="liveImpactConfirmBtn" type="submit" value="confirm" class="btn btn-danger">确认继续</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 4: Full 10-Tab Keil "Options for Target" -->
+  <dialog id="targetOptionsDialog" class="dialog-xl" aria-labelledby="target-options-title">
+    <div class="section-row">
+      <h1 id="target-options-title">Options for Target</h1>
+      <span id="optProjectPath" class="mono muted small"></span>
+    </div>
+
+    <div class="tabs opt-tabs-root">
+      <div role="tablist" aria-label="目标配置标签页" class="tablist opt-tablist">
+        <button type="button" role="tab" id="opt-tab-device" aria-selected="false" class="tab-btn">Device</button>
+        <button type="button" role="tab" id="opt-tab-target" aria-selected="true" class="tab-btn">Target</button>
+        <button type="button" role="tab" id="opt-tab-output" aria-selected="false" class="tab-btn">Output</button>
+        <button type="button" role="tab" id="opt-tab-listing" aria-selected="false" class="tab-btn">Listing</button>
+        <button type="button" role="tab" id="opt-tab-user" aria-selected="false" class="tab-btn">User</button>
+        <button type="button" role="tab" id="opt-tab-ccpp" aria-selected="false" class="tab-btn">C/C++</button>
+        <button type="button" role="tab" id="opt-tab-asm" aria-selected="false" class="tab-btn">Asm</button>
+        <button type="button" role="tab" id="opt-tab-linker" aria-selected="false" class="tab-btn">Linker</button>
+        <button type="button" role="tab" id="opt-tab-debug" aria-selected="false" class="tab-btn">Debug</button>
+        <button type="button" role="tab" id="opt-tab-utilities" aria-selected="false" class="tab-btn">Utilities</button>
+      </div>
+
+      <div class="opt-panels-body">
+        <!-- Tab 1: Device -->
+        <div role="tabpanel" aria-labelledby="opt-tab-device" class="tabpanel" hidden>
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Device Selection</legend>
+              <label>Device <input id="opt_device" type="text" class="mono"></label>
+              <label>Vendor <input id="opt_vendor" type="text"></label>
+              <label>Pack ID <input id="opt_pack_id" type="text" class="mono"></label>
+              <label>Pack URL <input id="opt_pack_url" type="text" class="mono"></label>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Toolset &amp; CPU</legend>
+              <label>Toolset Name <input id="opt_toolset_name" type="text" class="mono"></label>
+              <label>Compiler String (pCCUsed) <input id="opt_compiler_used" type="text" class="mono"></label>
+              <label>CPU Spec <textarea id="opt_cpu" rows="4" class="mono"></textarea></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 2: Target (Keil default tab) -->
+        <div role="tabpanel" aria-labelledby="opt-tab-target" class="tabpanel" tabindex="0">
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Target &amp; System Viewer</legend>
+              <div class="opt-row-inline">
+                <label class="grow">Xtal (MHz) <input id="opt_xtal_mhz" type="text" inputmode="decimal" class="mono"></label>
+                <label class="grow">Operating System
+                  <select id="opt_os">
+                    <option value="0">None</option>
+                    <option value="1">RTX Kernel</option>
+                  </select>
+                </label>
+              </div>
+              <label>System Viewer File (SVD) <input id="opt_svd_file" type="text" class="mono"></label>
+              <label class="inline-check"><input id="opt_use_custom_svd" type="checkbox"> Use Custom File</label>
+            </fieldset>
+
+            <fieldset class="opt-fs">
+              <legend>Code Generation</legend>
+              <label>ARM Compiler
+                <select id="opt_use_ac6">
+                  <option value="0">Use default compiler version 5 (ARMCC)</option>
+                  <option value="1">Use default compiler version 6 (ArmClang)</option>
+                </select>
+              </label>
+              <div class="opt-check-grid">
+                <label class="inline-check"><input id="opt_uLtcg" type="checkbox"> Cross-Module Optimization</label>
+                <label class="inline-check"><input id="opt_useUlib" type="checkbox"> Use MicroLIB</label>
+                <label class="inline-check"><input id="opt_big_endian" type="checkbox"> Big Endian</label>
+              </div>
+              <label>Floating Point Hardware
+                <select id="opt_fpu">
+                  <option value="0">Not Used</option>
+                  <option value="1">Single Precision</option>
+                  <option value="3">Double Precision</option>
+                </select>
+              </label>
+            </fieldset>
+          </div>
+
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Read/Only Memory Areas</legend>
+              <table class="mem-area-table mono">
+                <thead>
+                  <tr><th>Default</th><th>Area</th><th>Start</th><th>Size</th><th>Startup</th></tr>
+                </thead>
+                <tbody id="optRomTableBody"></tbody>
+              </table>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Read/Write Memory Areas</legend>
+              <table class="mem-area-table mono">
+                <thead>
+                  <tr><th>Default</th><th>Area</th><th>Start</th><th>Size</th><th>NoInit</th></tr>
+                </thead>
+                <tbody id="optRamTableBody"></tbody>
+              </table>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 3: Output -->
+        <div role="tabpanel" aria-labelledby="opt-tab-output" class="tabpanel" hidden>
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Output Folder &amp; Name</legend>
+              <label>Select Folder for Objects <input id="opt_output_dir" type="text" class="mono"></label>
+              <label>Name of Executable <input id="opt_output_name" type="text" class="mono"></label>
+              <label>HEX Format
+                <select id="opt_hex_format">
+                  <option value="0">HEX-80</option>
+                  <option value="1">HEX-386</option>
+                </select>
+              </label>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Output Flags</legend>
+              <div class="opt-check-col">
+                <label class="inline-check"><input id="opt_create_exe" type="checkbox"> Create Executable</label>
+                <label class="inline-check"><input id="opt_create_lib" type="checkbox"> Create Library</label>
+                <label class="inline-check"><input id="opt_debug_info" type="checkbox"> Debug Information</label>
+                <label class="inline-check"><input id="opt_browse_info" type="checkbox"> Browse Information</label>
+                <label class="inline-check"><input id="opt_create_hex" type="checkbox"> Create HEX File</label>
+                <label class="inline-check"><input id="opt_merge_32k" type="checkbox"> Merge 32K Hex</label>
+                <label class="inline-check"><input id="opt_create_batch" type="checkbox"> Create Batch File</label>
+              </div>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 4: Listing -->
+        <div role="tabpanel" aria-labelledby="opt-tab-listing" class="tabpanel" hidden>
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Listing Folder &amp; Compiler/Asm</legend>
+              <label>Select Folder for Listings <input id="opt_listing_path" type="text" class="mono"></label>
+              <div class="opt-check-col">
+                <label class="inline-check"><input id="opt_gen_listings" type="checkbox"> Generate Listings</label>
+                <label class="inline-check"><input id="opt_asm_listing" type="checkbox"> Assembler Listing (*.lst)</label>
+                <label class="inline-check"><input id="opt_asm_xref" type="checkbox"> Assembler Cross Reference</label>
+                <label class="inline-check"><input id="opt_c_listing" type="checkbox"> C Compiler Listing (*.txt)</label>
+                <label class="inline-check"><input id="opt_preproc_listing" type="checkbox"> C Preprocessor Listing (*.i)</label>
+              </div>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Linker Listing (*.map)</legend>
+              <div class="opt-check-grid">
+                <label class="inline-check"><input id="opt_lnk_listing" type="checkbox"> Linker Listing</label>
+                <label class="inline-check"><input id="opt_lnk_map" type="checkbox"> Memory Map</label>
+                <label class="inline-check"><input id="opt_lnk_callgraph" type="checkbox"> Callgraph</label>
+                <label class="inline-check"><input id="opt_lnk_symbols" type="checkbox"> Symbols</label>
+                <label class="inline-check"><input id="opt_lnk_xref" type="checkbox"> Cross Reference</label>
+                <label class="inline-check"><input id="opt_lnk_size" type="checkbox"> Size Info</label>
+                <label class="inline-check"><input id="opt_lnk_totals" type="checkbox"> Totals Info</label>
+                <label class="inline-check"><input id="opt_lnk_unused" type="checkbox"> Unused Section Info</label>
+                <label class="inline-check"><input id="opt_lnk_veneers" type="checkbox"> Veneers Info</label>
+              </div>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 5: User -->
+        <div role="tabpanel" aria-labelledby="opt-tab-user" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <div class="meta-box small muted">安全提示：此页面仅编辑 `.uvprojx` / `.uvoptx` 元数据，不会自动执行用户命令。</div>
+            <fieldset class="opt-fs"><legend>Before Compile C/C++ File</legend>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_bc_run1" type="checkbox"> Run #1</label><input id="opt_bc_prog1" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_bc_dos1" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_bc_stop1" type="checkbox"> Stop on err</label></div>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_bc_run2" type="checkbox"> Run #2</label><input id="opt_bc_prog2" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_bc_dos2" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_bc_stop2" type="checkbox"> Stop on err</label></div>
+            </fieldset>
+            <fieldset class="opt-fs"><legend>Before Build/Rebuild</legend>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_bm_run1" type="checkbox"> Run #1</label><input id="opt_bm_prog1" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_bm_dos1" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_bm_stop1" type="checkbox"> Stop on err</label></div>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_bm_run2" type="checkbox"> Run #2</label><input id="opt_bm_prog2" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_bm_dos2" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_bm_stop2" type="checkbox"> Stop on err</label></div>
+            </fieldset>
+            <fieldset class="opt-fs"><legend>After Build/Rebuild</legend>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_am_run1" type="checkbox"> Run #1</label><input id="opt_am_prog1" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_am_dos1" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_am_stop1" type="checkbox"> Stop on err</label></div>
+              <div class="user-prog-row"><label class="inline-check"><input id="opt_am_run2" type="checkbox"> Run #2</label><input id="opt_am_prog2" type="text" class="mono grow" placeholder="Command"><label class="inline-check"><input id="opt_am_dos2" type="checkbox"> DOS16</label><label class="inline-check"><input id="opt_am_stop2" type="checkbox"> Stop on err</label></div>
+              <div class="opt-row-inline" style="margin-top:4px">
+                <label class="inline-check"><input id="opt_beep_end" type="checkbox"> Beep when Complete</label>
+                <label class="inline-check"><input id="opt_run_deb" type="checkbox"> Start Debugging</label>
+              </div>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 6: C/C++ -->
+        <div role="tabpanel" aria-labelledby="opt-tab-ccpp" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <div class="opt-grid-2">
+              <fieldset class="opt-fs">
+                <legend>Preprocessor Symbols</legend>
+                <label>Define <input id="opt_c_defines" type="text" class="mono" placeholder="USE_HAL_DRIVER,STM32H723xx"></label>
+                <label>Undefine <input id="opt_c_undefines" type="text" class="mono"></label>
+              </fieldset>
+              <fieldset class="opt-fs">
+                <legend>Code Generation</legend>
+                <div class="opt-row-inline">
+                  <label class="grow">Optimization
+                    <select id="opt_c_optim">
+                      <option value="0">Default</option>
+                      <option value="1">Level 0 (-O0)</option>
+                      <option value="2">Level 1 (-O1)</option>
+                      <option value="3">Level 2 (-O2)</option>
+                      <option value="4">Level 3 (-O3)</option>
+                      <option value="5">Balanced (-Obalanced)</option>
+                      <option value="6">Size (-Oz)</option>
+                      <option value="7">Fast (-Ofast)</option>
+                    </select>
+                  </label>
+                  <label class="grow">Warnings
+                    <select id="opt_c_warnings">
+                      <option value="0">Unspecified</option>
+                      <option value="1">No Warnings</option>
+                      <option value="2">Default Warnings</option>
+                      <option value="3">All Warnings</option>
+                      <option value="4">AC5-like / Pedantic</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="opt-check-grid">
+                  <label class="inline-check"><input id="opt_c_otime" type="checkbox"> Optimize for Time</label>
+                  <label class="inline-check"><input id="opt_c_one_elf" type="checkbox"> One ELF Section per Func</label>
+                  <label class="inline-check"><input id="opt_c_c99" type="checkbox"> C99 Mode</label>
+                  <label class="inline-check"><input id="opt_c_gnu" type="checkbox"> GNU Extensions</label>
+                  <label class="inline-check"><input id="opt_c_strict" type="checkbox"> Strict ANSI C</label>
+                  <label class="inline-check"><input id="opt_c_enum_int" type="checkbox"> Enum Container always int</label>
+                  <label class="inline-check"><input id="opt_c_plain_ch" type="checkbox"> Plain Char is Signed</label>
+                  <label class="inline-check"><input id="opt_c_split_ls" type="checkbox"> Split Load and Store</label>
+                  <label class="inline-check"><input id="opt_c_ropi" type="checkbox"> Read-Only Position Indep.</label>
+                  <label class="inline-check"><input id="opt_c_rwpi" type="checkbox"> Read-Write Position Indep.</label>
+                  <label class="inline-check"><input id="opt_c_thumb" type="checkbox"> Thumb Mode</label>
+                  <label class="inline-check"><input id="opt_c_xo" type="checkbox"> Execute-only Code</label>
+                </div>
+              </fieldset>
+            </div>
+            <fieldset class="opt-fs">
+              <legend>Include Paths &amp; Misc Controls</legend>
+              <label>Include Paths (以分号 `;` 分隔) <textarea id="opt_c_includes" rows="3" class="mono"></textarea></label>
+              <label>Misc Controls <input id="opt_c_misc" type="text" class="mono"></label>
+              <label>Compiler control string (预览) <pre id="opt_c_preview" class="control-preview mono"></pre></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 7: Asm -->
+        <div role="tabpanel" aria-labelledby="opt-tab-asm" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <fieldset class="opt-fs">
+              <legend>Assembler Options</legend>
+              <div class="opt-check-grid">
+                <label class="inline-check"><input id="opt_a_interw" type="checkbox"> ARM/Thumb Interworking</label>
+                <label class="inline-check"><input id="opt_a_thumb" type="checkbox"> Thumb Mode</label>
+                <label class="inline-check"><input id="opt_a_ropi" type="checkbox"> ROPI</label>
+                <label class="inline-check"><input id="opt_a_rwpi" type="checkbox"> RWPI</label>
+                <label class="inline-check"><input id="opt_a_split_ls" type="checkbox"> Split Load and Store</label>
+                <label class="inline-check"><input id="opt_a_swstk" type="checkbox"> Software Stack Checking</label>
+                <label class="inline-check"><input id="opt_a_nowarn" type="checkbox"> No Warnings</label>
+                <label class="inline-check"><input id="opt_a_xo" type="checkbox"> Execute-only Code</label>
+                <label class="inline-check"><input id="opt_a_clang" type="checkbox"> Use Clang Assembler (AC6)</label>
+              </div>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Symbols &amp; Include Paths</legend>
+              <label>Define <input id="opt_a_defines" type="text" class="mono"></label>
+              <label>Undefine <input id="opt_a_undefines" type="text" class="mono"></label>
+              <label>Include Paths <textarea id="opt_a_includes" rows="3" class="mono"></textarea></label>
+              <label>Misc Controls <input id="opt_a_misc" type="text" class="mono"></label>
+              <label>Assembler control string (预览) <pre id="opt_a_preview" class="control-preview mono"></pre></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 8: Linker -->
+        <div role="tabpanel" aria-labelledby="opt-tab-linker" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <fieldset class="opt-fs">
+              <legend>Memory Layout &amp; Flags</legend>
+              <div class="opt-check-grid">
+                <label class="inline-check"><input id="opt_l_umf" type="checkbox"> Use Memory Layout from Target Dialog</label>
+                <label class="inline-check"><input id="opt_l_nostlib" type="checkbox"> Don't Search Standard Libraries</label>
+                <label class="inline-check"><input id="opt_l_repfail" type="checkbox"> Report 'might fail' Conditions as Errors</label>
+                <label class="inline-check"><input id="opt_l_ropi" type="checkbox"> ROPI</label>
+                <label class="inline-check"><input id="opt_l_rwpi" type="checkbox"> RWPI</label>
+              </div>
+            </fieldset>
+            <div class="opt-grid-2">
+              <fieldset class="opt-fs">
+                <legend>Bases &amp; Scatter File</legend>
+                <label>R/O Base <input id="opt_l_ro_base" type="text" class="mono" placeholder="0x08000000"></label>
+                <label>R/W Base <input id="opt_l_rw_base" type="text" class="mono" placeholder="0x20000000"></label>
+                <label>XO Base <input id="opt_l_xo_base" type="text" class="mono"></label>
+                <label>Scatter File <input id="opt_l_scatter" type="text" class="mono"></label>
+              </fieldset>
+              <fieldset class="opt-fs">
+                <legend>Misc &amp; Warnings</legend>
+                <label>Misc Controls <input id="opt_l_misc" type="text" class="mono"></label>
+                <label>Disable Warnings <input id="opt_l_disabled_warn" type="text" class="mono" placeholder="e.g. 6314,6329"></label>
+                <label>Linker control string (预览) <pre id="opt_l_preview" class="control-preview mono"></pre></label>
+              </fieldset>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 9: Debug -->
+        <div role="tabpanel" aria-labelledby="opt-tab-debug" class="tabpanel" hidden>
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Keil Debug Target (.uvoptx / .uvprojx)</legend>
+              <div class="opt-row-inline">
+                <label class="inline-check"><input id="opt_d_sim" type="radio" name="opt_dbg_mode" value="sim"> Use Simulator</label>
+                <label class="inline-check"><input id="opt_d_hw" type="radio" name="opt_dbg_mode" value="hw"> Use Hardware Debugger</label>
+              </div>
+              <div class="opt-row-inline" style="align-items:flex-end;gap:6px">
+                <label style="flex:1">Debugger
+                  <select id="opt_d_preset">
+                    <option value="BIN\CMSIS_AGDI.dll">CMSIS-DAP Debugger</option>
+                    <option value="STLink\ST-LINKIII-KEIL_SWO.dll">ST-Link Debugger</option>
+                    <option value="Segger\JL2CM3.dll">J-LINK / J-TRACE Cortex</option>
+                    <option value="BIN\UL2CM3.DLL">ULINK2/ME Cortex Debugger</option>
+                    <option value="__custom__">Custom DLL…</option>
+                  </select>
+                </label>
+                <button id="openDriverSetupBtn" type="button" class="btn btn-primary" title="打开 Target Driver Setup (Debug / Trace / Flash Download / Pack)">⚙ Settings…</button>
+              </div>
+              <label>Driver DLL (pMon)
+                <input id="opt_d_pmon" type="text" class="mono" list="dbgDriverList">
+                <datalist id="dbgDriverList">
+                  <option value="BIN\CMSIS_AGDI.dll">CMSIS-DAP Debugger</option>
+                  <option value="STLink\ST-LINKIII-KEIL_SWO.dll">ST-Link Debugger</option>
+                  <option value="Segger\JL2CM3.dll">J-LINK / J-TRACE Cortex</option>
+                  <option value="BIN\UL2CM3.DLL">ULINK2/ME Cortex Debugger</option>
+                </datalist>
+              </label>
+              <div class="opt-row-inline">
+                <label class="inline-check"><input id="opt_d_ldapp" type="checkbox"> Load Application at Startup</label>
+                <label class="inline-check"><input id="opt_d_gomain" type="checkbox"> Run to main()</label>
+              </div>
+              <label>Target Init File <input id="opt_d_tifile" type="text" class="mono"></label>
+              <label>Target DLL / Args <input id="opt_d_tdll" type="text" class="mono"></label>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Rust MCU Studio 调试配置</legend>
+              <div class="meta-box small muted">点击工具栏“不停机调试 / 停机调试”或按 Ctrl+F5 将直接使用此配置连接，不再弹窗。</div>
+              <label>默认调试启动模式
+                <select id="opt_live_debug_mode">
+                  <option value="live">不停机调试 (Live Watch, Halt=0)</option>
+                  <option value="halt">停机调试 (Halted Debug)</option>
+                </select>
+              </label>
+              <label class="inline-check"><input id="opt_live_reset_on_connect" type="checkbox" checked> 停机调试连接时自动复位 (Reset &amp; Halt)</label>
+              <div class="opt-row-inline" style="align-items:flex-end;gap:6px">
+                <label style="flex:1">探针序列号 <select id="opt_live_probe"></select></label>
+                <button id="refreshProbesBtn" type="button" class="btn btn-xs" title="重新扫描 USB 调试探针">↻</button>
+              </div>
+              <label>芯片型号 <input id="opt_live_chip" type="text" class="mono"></label>
+              <label>ELF / AXF 固件路径 <input id="opt_live_elf" type="text" class="mono" placeholder="留空则使用当前 Target 构建产物"></label>
+              <label>安全白名单 TOML（可选） <input id="opt_live_wl" type="text" class="mono" placeholder="留空则为纯只读模式"></label>
+              <label>Target Dialog DLL <input id="opt_d_tdlg" type="text" class="mono"></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- Tab 10: Utilities -->
+        <div role="tabpanel" aria-labelledby="opt-tab-utilities" class="tabpanel" hidden>
+          <div class="opt-grid-2">
+            <fieldset class="opt-fs">
+              <legend>Configure Flash Menu Command</legend>
+              <label class="inline-check"><input id="opt_u_use_target" type="checkbox"> Use Target Driver for Flash Programming</label>
+              <label class="inline-check"><input id="opt_u_update_before" type="checkbox"> Update Target before Debugging</label>
+              <label class="inline-check"><input id="opt_u_use_tdr" type="checkbox"> Use Debug Driver (bUseTDR)</label>
+              <div class="opt-row-inline" style="align-items:flex-end;gap:6px">
+                <label style="flex:1">Flash Driver DLL (Flash2) <input id="opt_u_flash2" type="text" class="mono"></label>
+                <button id="openFlashSetupBtn" type="button" class="btn btn-primary" title="打开 Flash Download 设置">⚙ Settings…</button>
+              </div>
+              <label>Driver Selection ID <input id="opt_u_sel" type="text" class="mono"></label>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>External Tool for Flash Programming</legend>
+              <label class="inline-check"><input id="opt_u_use_ext" type="checkbox"> Use External Tool</label>
+              <label>Command (Flash3) <input id="opt_u_flash3" type="text" class="mono"></label>
+              <label>Arguments (Flash4) <input id="opt_u_flash4" type="text" class="mono"></label>
+            </fieldset>
+          </div>
+          <fieldset class="opt-fs" style="margin-top:8px">
+            <legend>Rust MCU Studio 烧录下载配置（点击工具栏“下载”直接生效）</legend>
+            <div class="opt-grid-2">
+              <label>烧录后端
+                <select id="opt_fl_backend">
+                  <option value="probe_rs" selected>probe-rs (原生)</option>
+                  <option value="uv4">Keil UV4 -f (原生高速驱动)</option>
+                </select>
+              </label>
+              <label>SWD 时钟
+                <select id="opt_fl_clock">
+                  <option value="10000">10 MHz</option>
+                  <option value="5000" selected>5 MHz (推荐)</option>
+                  <option value="4000">4 MHz</option>
+                  <option value="2000">2 MHz</option>
+                  <option value="1000">1 MHz</option>
+                  <option value="500">500 kHz</option>
+                  <option value="100">100 kHz</option>
+                </select>
+              </label>
+            </div>
+            <div class="opt-grid-2">
+              <label>擦除模式
+                <select id="opt_fl_erase_mode">
+                  <option value="erase_sectors" selected>Erase Sectors</option>
+                  <option value="erase_full_chip">Erase Full Chip</option>
+                  <option value="do_not_erase">Do not Erase</option>
+                </select>
+              </label>
+              <div class="opt-check-col" style="justify-content:center">
+                <label class="inline-check"><input id="opt_fl_preverify" type="checkbox"> 增量跳过未变更页 (Preverify)</label>
+                <label class="inline-check"><input id="opt_fl_verify" type="checkbox" checked> Verify (回读校验)</label>
+                <label class="inline-check"><input id="opt_fl_reset" type="checkbox" checked> Reset and Run (复位运行)</label>
+              </div>
+            </div>
+            <label>Flash 算法 (.FLM，可选) <input id="opt_fl_flm" type="text" class="mono" placeholder="留空使用 probe-rs 内置算法"></label>
+            <div class="opt-row-inline" style="align-items:flex-end;gap:8px">
+              <label style="flex:1">Debug 配置脚本 (.dbgconf，可选) <input id="opt_fl_dbgconf" type="text" class="mono" placeholder="留空不执行"></label>
+              <label class="inline-check" style="margin-bottom:4px"><input id="opt_fl_dbgconf_stop" type="checkbox"> 出错停止</label>
+            </div>
+          </fieldset>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt-footer">
+      <button id="optDefaultsBtn" type="button" class="btn">Defaults</button>
+      <span id="optStatusMsg" role="status" class="small muted grow"></span>
+      <button id="optCancelBtn" type="button" class="btn" autofocus>取消</button>
+      <button id="optOkBtn" type="button" class="btn btn-primary">OK (保存到 .uvprojx)</button>
+    </div>
+  </dialog>
+
+  <!-- Nested Native Modal: Keil Cortex-M Target Driver Setup (4 Tabs) -->
+  <dialog id="driverSetupDialog" class="dialog-driver-setup" aria-labelledby="driver-setup-title">
+    <div class="section-row">
+      <h1 id="driver-setup-title">CMSIS-DAP Cortex-M Target Driver Setup</h1>
+      <span id="tdsDriverKeyTag" class="muted small mono">CMSIS_AGDI</span>
+    </div>
+
+    <div class="tabs opt-tabs-root">
+      <div role="tablist" aria-label="Target Driver Setup 页签" class="tablist opt-tablist">
+        <button type="button" role="tab" id="tds-tab-debug" aria-selected="true" class="tab-btn">Debug</button>
+        <button type="button" role="tab" id="tds-tab-trace" aria-selected="false" class="tab-btn">Trace</button>
+        <button type="button" role="tab" id="tds-tab-flash" aria-selected="false" class="tab-btn">Flash Download</button>
+        <button type="button" role="tab" id="tds-tab-pack" aria-selected="false" class="tab-btn">Pack</button>
+      </div>
+
+      <div class="opt-panels-body">
+        <!-- TDS Tab 1: Debug -->
+        <div role="tabpanel" aria-labelledby="tds-tab-debug" class="tabpanel" tabindex="0">
+          <div class="opt-stack">
+            <div class="opt-grid-2">
+              <fieldset class="opt-fs">
+                <legend>JTAG/SW Adapter</legend>
+                <div class="opt-row-inline" style="align-items:flex-end;gap:4px">
+                  <label style="flex:1">Adapter
+                    <select id="tds_adapter">
+                      <option value="Any">Any</option>
+                      <option value="sim-ide">Simulated CMSIS-DAP (sim-ide)</option>
+                    </select>
+                  </label>
+                  <button id="tds_refresh_adapters_btn" type="button" class="btn btn-xs" title="重新扫描探针">↻</button>
+                </div>
+                <label>Serial No: <input id="tds_serial" type="text" class="mono" placeholder="Any"></label>
+                <label>Firmware Version: <input id="tds_fw_ver" type="text" class="mono" readonly placeholder="(未探测)"></label>
+                <div class="opt-row-inline" style="gap:8px;align-items:center">
+                  <label class="inline-check"><input id="tds_swj" type="checkbox" checked> SWJ</label>
+                  <label style="flex:1">Port:
+                    <select id="tds_port">
+                      <option value="SW">SW</option>
+                      <option value="JTAG">JTAG</option>
+                    </select>
+                  </label>
+                  <label style="flex:1">Max Clock:
+                    <select id="tds_clock">
+                      <option value="10000">10MHz</option>
+                      <option value="5000" selected>5MHz</option>
+                      <option value="2000">2MHz</option>
+                      <option value="1000">1MHz</option>
+                      <option value="500">500kHz</option>
+                      <option value="200">200kHz</option>
+                      <option value="100">100kHz</option>
+                      <option value="50">50kHz</option>
+                      <option value="20">20kHz</option>
+                      <option value="10">10kHz</option>
+                      <option value="5">5kHz</option>
+                    </select>
+                  </label>
+                </div>
+              </fieldset>
+
+              <fieldset class="opt-fs">
+                <legend>SW Device / JTAG Device</legend>
+                <div class="section-row">
+                  <span class="small muted">SWDIO / TDO</span>
+                  <div class="toolbar-group">
+                    <button id="tds_detect_btn" type="button" class="btn btn-xs btn-primary">探测设备</button>
+                    <button id="tds_dev_up_btn" type="button" class="btn btn-xs">Up</button>
+                    <button id="tds_dev_down_btn" type="button" class="btn btn-xs">Down</button>
+                  </div>
+                </div>
+                <div class="table-wrapper" style="max-height:110px">
+                  <table class="data-table compact mono">
+                    <thead>
+                      <tr><th>IDCODE</th><th>Device Name</th><th>IR/AP</th></tr>
+                    </thead>
+                    <tbody id="tdsDevTableBody"></tbody>
+                  </table>
+                </div>
+                <div class="opt-row-inline">
+                  <label class="inline-check"><input id="tds_auto_dev" type="radio" name="tds_dev_mode" value="auto" checked> Automatic Detection</label>
+                  <label class="inline-check"><input id="tds_manual_dev" type="radio" name="tds_dev_mode" value="manual"> Manual Configuration</label>
+                </div>
+                <div class="opt-row-inline" style="gap:6px">
+                  <label style="flex:1">ID CODE <input id="tds_dev_id" type="text" class="mono" placeholder="0x6BA02477"></label>
+                  <label style="flex:1">Device Name <input id="tds_dev_name" type="text" class="mono" placeholder="ARM CoreSight SW-DP"></label>
+                  <label style="width:58px">AP <input id="tds_ap_idx" type="text" class="mono" value="0"></label>
+                </div>
+                <div class="toolbar-group">
+                  <button id="tds_dev_add_btn" type="button" class="btn btn-xs">Add</button>
+                  <button id="tds_dev_del_btn" type="button" class="btn btn-xs">Delete</button>
+                  <button id="tds_dev_upd_btn" type="button" class="btn btn-xs">Update</button>
+                </div>
+              </fieldset>
+            </div>
+
+            <div class="tds-bottom-grid">
+              <fieldset class="opt-fs">
+                <legend>Connect &amp; Reset Options</legend>
+                <div class="opt-row-inline" style="gap:8px">
+                  <label style="flex:1">Connect:
+                    <select id="tds_connect">
+                      <option value="normal">Normal</option>
+                      <option value="under_reset">under Reset</option>
+                      <option value="pre_reset">with Pre-reset</option>
+                    </select>
+                  </label>
+                  <label style="flex:1">Reset:
+                    <select id="tds_reset">
+                      <option value="autodetect">Autodetect</option>
+                      <option value="hw_reset">HW RESET</option>
+                      <option value="sysresetreq">SYSRESETREQ</option>
+                      <option value="vectreset">VECTRESET</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="opt-check-grid">
+                  <label class="inline-check"><input id="tds_reset_after_conn" type="checkbox"> Reset after Connect</label>
+                  <label class="inline-check"><input id="tds_stop_after_reset" type="checkbox"> Stop after Reset</label>
+                  <label class="inline-check"><input id="tds_log_access" type="checkbox"> Log Debug Accesses</label>
+                </div>
+              </fieldset>
+
+              <fieldset class="opt-fs">
+                <legend>Cache Options</legend>
+                <div class="opt-check-col">
+                  <label class="inline-check"><input id="tds_cache_code" type="checkbox"> Cache Code</label>
+                  <label class="inline-check"><input id="tds_cache_mem" type="checkbox"> Cache Memory</label>
+                </div>
+              </fieldset>
+
+              <fieldset class="opt-fs">
+                <legend>Download Options</legend>
+                <div class="opt-check-col">
+                  <label class="inline-check"><input id="tds_verify_dl" type="checkbox"> Verify Code Download</label>
+                  <label class="inline-check"><input id="tds_dl_flash" type="checkbox"> Download to Flash</label>
+                </div>
+              </fieldset>
+            </div>
+          </div>
+        </div>
+
+        <!-- TDS Tab 2: Trace -->
+        <div role="tabpanel" aria-labelledby="tds-tab-trace" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <div class="opt-grid-2">
+              <fieldset class="opt-fs">
+                <legend>Clock &amp; Trace Port</legend>
+                <label>Core Clock (MHz) <input id="tds_tr_core_clk" type="text" class="mono" value="10.0"></label>
+                <label class="inline-check"><input id="tds_tr_enable" type="checkbox"> Trace Enable</label>
+                <label>Trace Port
+                  <select id="tds_tr_port">
+                    <option value="swo_manchester">Serial Wire Output - Manchester</option>
+                    <option value="swo_uart">Serial Wire Output - UART/NRZ</option>
+                    <option value="sync_4bit">Sync Trace Port with 4-bit Data</option>
+                    <option value="sync_2bit">Sync Trace Port with 2-bit Data</option>
+                    <option value="sync_1bit">Sync Trace Port with 1-bit Data</option>
+                  </select>
+                </label>
+                <div class="opt-row-inline" style="gap:6px">
+                  <label class="inline-check"><input id="tds_tr_swo_auto" type="checkbox"> SWO Autodetect</label>
+                  <label style="flex:1">Prescaler <input id="tds_tr_swo_pre" type="number" class="mono" min="1" max="8192"></label>
+                  <label style="flex:1">SWO (MHz) <input id="tds_tr_swo_clk" type="text" class="mono"></label>
+                </div>
+              </fieldset>
+              <fieldset class="opt-fs">
+                <legend>Timestamps, PC Sampling &amp; Trace Events</legend>
+                <div class="opt-row-inline" style="gap:8px">
+                  <label class="inline-check"><input id="tds_tr_ts_en" type="checkbox"> Timestamps Enable</label>
+                  <label style="width:90px">Prescaler
+                    <select id="tds_tr_ts_pre">
+                      <option value="0">1</option>
+                      <option value="1">4</option>
+                      <option value="2">16</option>
+                      <option value="3">64</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="opt-row-inline" style="gap:8px">
+                  <label class="inline-check"><input id="tds_tr_pc_en" type="checkbox"> PC Sampling Enable</label>
+                  <label style="width:90px">Prescaler <input id="tds_tr_pc_pre" type="number" min="0" max="15" class="mono"></label>
+                </div>
+                <div class="opt-check-grid">
+                  <label class="inline-check"><input id="tds_ev_cpi" type="checkbox"> CPI</label>
+                  <label class="inline-check"><input id="tds_ev_exc" type="checkbox"> EXC</label>
+                  <label class="inline-check"><input id="tds_ev_sleep" type="checkbox"> SLEEP</label>
+                  <label class="inline-check"><input id="tds_ev_lsu" type="checkbox"> LSU</label>
+                  <label class="inline-check"><input id="tds_ev_fold" type="checkbox"> FOLD</label>
+                  <label class="inline-check"><input id="tds_ev_exctrc" type="checkbox"> EXCTRC</label>
+                </div>
+              </fieldset>
+            </div>
+            <fieldset class="opt-fs">
+              <legend>ITM Stimulus Ports</legend>
+              <div class="opt-row-inline" style="gap:8px;align-items:center">
+                <label style="width:160px">Enable Mask (Hex) <input id="tds_itm_en" type="text" class="mono" value="0xFFFFFFFF"></label>
+                <label style="width:140px">Privilege Mask <input id="tds_itm_priv" type="text" class="mono" value="0x08"></label>
+                <button id="tds_itm_all_btn" type="button" class="btn btn-xs">全选</button>
+                <button id="tds_itm_none_btn" type="button" class="btn btn-xs">全清</button>
+              </div>
+              <div id="tdsItmGrid" class="tds-itm-grid mono small"></div>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- TDS Tab 3: Flash Download -->
+        <div role="tabpanel" aria-labelledby="tds-tab-flash" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <div class="opt-grid-2">
+              <fieldset class="opt-fs">
+                <legend>Download Function</legend>
+                <div class="opt-check-col">
+                  <label class="inline-check"><input id="tds_fl_full" type="radio" name="tds_fl_erase" value="erase_full_chip"> Erase Full Chip</label>
+                  <label class="inline-check"><input id="tds_fl_sect" type="radio" name="tds_fl_erase" value="erase_sectors" checked> Erase Sectors</label>
+                  <label class="inline-check"><input id="tds_fl_none" type="radio" name="tds_fl_erase" value="do_not_erase"> Do not Erase</label>
+                  <hr style="border:none;border-top:1px solid var(--border);margin:2px 0">
+                  <label class="inline-check"><input id="tds_fl_prog" type="checkbox" checked> Program</label>
+                  <label class="inline-check"><input id="tds_fl_verify" type="checkbox" checked> Verify</label>
+                  <label class="inline-check"><input id="tds_fl_reset" type="checkbox" checked> Reset and Run</label>
+                </div>
+              </fieldset>
+              <fieldset class="opt-fs">
+                <legend>RAM for Algorithm</legend>
+                <label>Start <input id="tds_ram_start" type="text" class="mono" value="0x20000000"></label>
+                <label>Size <input id="tds_ram_size" type="text" class="mono" value="0x00008000"></label>
+              </fieldset>
+            </div>
+            <fieldset class="opt-fs">
+              <legend>Programming Algorithm</legend>
+              <div class="section-row">
+                <span class="small muted">Flash Algorithms (.FLM)</span>
+                <div class="toolbar-group">
+                  <button id="tds_algo_add_btn" type="button" class="btn btn-xs btn-primary">Add</button>
+                  <button id="tds_algo_rem_btn" type="button" class="btn btn-xs btn-danger">Remove</button>
+                </div>
+              </div>
+              <div class="table-wrapper" style="max-height:130px">
+                <table class="data-table compact mono">
+                  <thead>
+                    <tr><th>Description / FLM</th><th>Start</th><th>Size</th><th>Path</th></tr>
+                  </thead>
+                  <tbody id="tdsAlgoTableBody"></tbody>
+                </table>
+              </div>
+              <div id="tdsFlmPicker" class="opt-row-inline" style="gap:6px;align-items:flex-end" hidden>
+                <label style="flex:1">选择本机已安装 .FLM 算法
+                  <select id="tds_flm_select" class="mono"></select>
+                </label>
+                <button id="tds_flm_confirm_btn" type="button" class="btn btn-xs btn-primary">添加</button>
+                <button id="tds_flm_cancel_btn" type="button" class="btn btn-xs">取消</button>
+              </div>
+            </fieldset>
+          </div>
+        </div>
+
+        <!-- TDS Tab 4: Pack -->
+        <div role="tabpanel" aria-labelledby="tds-tab-pack" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <fieldset class="opt-fs">
+              <legend>CMSIS-Pack Debug Description</legend>
+              <label class="inline-check"><input id="tds_pk_en" type="checkbox"> Enable Debug Description (.dbgconf)</label>
+              <label class="inline-check"><input id="tds_pk_stop" type="checkbox"> Stop on Error</label>
+              <label>Debug Description File <input id="tds_pk_dbgconf" type="text" class="mono" placeholder="RTE\Device\...\*.dbgconf"></label>
+              <div class="toolbar-group" style="margin-top:4px">
+                <button id="tds_pk_preview_btn" type="button" class="btn btn-xs">预览 .dbgconf</button>
+                <button id="tds_pk_run_btn" type="button" class="btn btn-xs btn-primary">立即执行 .dbgconf</button>
+              </div>
+              <pre id="tds_pk_output" class="control-preview mono" style="margin-top:4px;max-height:110px;overflow:auto"></pre>
+            </fieldset>
+            <fieldset class="opt-fs">
+              <legend>Pack Metadata (只读)</legend>
+              <label>Pack ID <input id="tds_pk_id" type="text" class="mono" readonly></label>
+              <label>Pack URL <input id="tds_pk_url" type="text" class="mono" readonly></label>
+            </fieldset>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt-footer" style="gap:8px">
+      <pre id="tdsRegPreview" class="control-preview mono grow" style="margin:0;max-height:36px;overflow:auto"></pre>
+      <button id="tdsCancelBtn" type="button" class="btn" autofocus>Cancel</button>
+      <button id="tdsOkBtn" type="button" class="btn btn-primary">OK</button>
+    </div>
+  </dialog>
+
+  <!-- Native Modal 5: Command Palette & Quick Open (Ctrl+P / Ctrl+Shift+P) -->
+  <dialog id="paletteDialog" class="dialog-palette" closedby="any" aria-labelledby="palette-dialog-title">
+    <h1 id="palette-dialog-title" class="visually-hidden">快速打开与命令面板</h1>
+    <search>
+      <input id="paletteInput" type="search" placeholder="输入文件名、符号名或命令（输入 > 只看命令）…" autocorrect="off" autocapitalize="none" spellcheck="false" autocomplete="off" aria-label="搜索文件、符号或命令">
+    </search>
+    <div id="paletteResults" class="palette-results" role="listbox" aria-label="搜索结果"></div>
+    <div class="muted small palette-hint">↑↓ 选择 · Enter 执行 · Esc 关闭</div>
+  </dialog>
+
+  <!-- Native Floating Modal 6: Keil-style Find in Files (Single-file Find/Replace uses Monaco inline widget) -->
+  <dialog id="findDialog" class="dialog-find" popover="manual" aria-labelledby="find-dialog-title">
+    <div id="findDragHandle" class="section-row find-titlebar">
+      <h1 id="find-dialog-title">Find in Files（可拖动）</h1>
+      <button id="findCloseBtn" type="button" class="btn btn-icon btn-xs" aria-label="关闭查找窗口">×</button>
+    </div>
+
+    <div class="find-panels-body">
+      <div class="find-grid">
+        <label for="fifFindWhat">Find what:</label>
+        <input id="fifFindWhat" type="text" list="findHistoryList" class="mono" spellcheck="false" autocomplete="off">
+        <label for="fifFileTypes">File types:</label>
+        <input id="fifFileTypes" type="text" list="fileTypesList" value="*.*" class="mono" spellcheck="false">
+        <label for="fifLookIn">Look in:</label>
+        <select id="fifLookIn">
+          <option value="current_project" selected>Current Project (全部工程文件)</option>
+          <option value="project_folder">Project Folder (整个目录)</option>
+          <option value="open_documents">All Open Documents (已打开标签)</option>
+          <option value="current_document">Current Document (当前文件)</option>
+        </select>
+      </div>
+      <label class="inline-check small">
+        <input id="fifSubfolders" type="checkbox" checked disabled>
+        Include sub-folders
+      </label>
+      <fieldset class="opt-fs">
+        <legend>Find options</legend>
+        <div class="opt-check-grid">
+          <label class="inline-check"><input id="fifOptCase" type="checkbox" checked> Match case</label>
+          <label class="inline-check"><input id="fifOptRegex" type="checkbox"> Regular expression</label>
+          <label class="inline-check"><input id="fifOptWord" type="checkbox"> Match whole word</label>
+        </div>
+      </fieldset>
+      <div class="section-row">
+        <span id="fifStatus" role="status" class="small muted"></span>
+        <button id="fifFindAllBtn" type="button" class="btn btn-primary">Find All</button>
+      </div>
+    </div>
+  </dialog>
+
+  <datalist id="findHistoryList"></datalist>
+  <datalist id="fileTypesList">
+    <option value="*.*"></option>
+    <option value="*.c;*.cpp;*.h;*.hpp"></option>
+    <option value="*.c;*.h"></option>
+    <option value="*.cpp;*.hpp;*.h"></option>
+    <option value="*.s;*.asm"></option>
+  </datalist>
+
+  <!-- Native Modal 7: Read-only Flash Plan Preview -->
+  <dialog id="flashPlanDialog" aria-labelledby="flash-plan-title">
+    <h1 id="flash-plan-title">只读 Flash 下载计划预览</h1>
+    <div id="flashPlanBody" class="dialog-summary mono"></div>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="open_download" class="btn">前往烧录…</button>
+        <button type="submit" value="close" class="btn btn-primary" autofocus>关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 8: Flash Erase Confirmation -->
+  <dialog id="flashEraseDialog" aria-labelledby="flash-erase-title">
+    <h1 id="flash-erase-title">擦除芯片 Flash (Full Chip Erase)</h1>
+    <div class="meta-box small sev-error">警告：此操作将擦除目标 MCU 的全部 Flash 存储器，且不可撤销。</div>
+    <form method="dialog" class="dialog-form">
+      <label>调试探针
+        <select id="eraseProbe" aria-label="调试探针"></select>
+      </label>
+      <label>目标芯片
+        <input id="eraseChip" type="text" class="mono" placeholder="STM32H723VGTx">
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" formnovalidate autofocus>取消</button>
+        <button type="submit" value="erase" class="btn btn-danger">确认擦除 Flash</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Project Tree Context Menu (Right-click + visible ⋯ button) -->
+  <span id="treeCtxAnchor" class="term-ctx-anchor" aria-hidden="true"></span>
+  <div id="treeContextMenu" class="menu-popover" popover="auto">
+    <div id="treeContextMenuInner" focusgroup="menu nomemory" aria-label="工程树操作"></div>
+  </div>
+
+  <!-- Native Modal 9: Project Tree Action Dialog (Add/Rename/Move/Remove Group & File) -->
+  <dialog id="treeActionDialog" closedby="any" aria-labelledby="tree-action-title">
+    <h1 id="tree-action-title">工程树操作</h1>
+    <div id="treeActionBody" class="dialog-form"></div>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button id="treeActionCancelBtn" type="submit" value="cancel" class="btn" formnovalidate>取消</button>
+        <button id="treeActionOkBtn" type="submit" value="ok" class="btn btn-primary">确定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 10: Git Diff Viewer -->
+  <dialog id="gitDiffDialog" class="dialog-xl" closedby="any" aria-labelledby="git-diff-title">
+    <div class="section-row">
+      <h1 id="git-diff-title">Git Diff</h1>
+      <div class="header-actions">
+        <button id="gitDiffToggleStagedBtn" type="button" class="btn btn-xs">切换暂存/工作区</button>
+        <button id="gitDiffStageBtn" type="button" class="btn btn-primary btn-xs">暂存/取消暂存</button>
+      </div>
+    </div>
+    <pre id="gitDiffView" class="diff-view mono"></pre>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="close" class="btn" autofocus>关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 11: Create Git Branch -->
+  <dialog id="gitBranchDialog" closedby="any" aria-labelledby="git-branch-title">
+    <h1 id="git-branch-title">新建并切换 Git 分支</h1>
+    <form method="dialog" class="dialog-form">
+      <label>分支名称
+        <input id="gitNewBranchInput" type="text" class="mono" placeholder="例如 feat/motor-pid" autofocus>
+      </label>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn" formnovalidate>取消</button>
+        <button type="submit" value="create" class="btn btn-primary">创建并切换</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 12: CMSIS Pack Install Dialog -->
+  <dialog id="packInstallDialog" class="dialog-xl" closedby="any" aria-labelledby="pack-install-title">
+    <h1 id="pack-install-title">安装 CMSIS Pack</h1>
+    <div class="dialog-form">
+      <label>目标 Pack 目录
+        <select id="packInstallRoot"></select>
+      </label>
+      <div class="opt-grid-2">
+        <fieldset class="opt-fs">
+          <legend>从 URL 下载安装 (.pack)</legend>
+          <input id="packUrlInput" type="url" class="mono" placeholder="https://www.keil.com/pack/Keil.STM32H7xx_DFP.3.1.0.pack">
+          <button id="packInstallUrlBtn" type="button" class="btn btn-primary btn-xs">下载并安装</button>
+        </fieldset>
+        <fieldset class="opt-fs">
+          <legend>从本地 .pack 文件安装</legend>
+          <div class="small muted">选择本地已下载的 .pack / .zip 压缩包并安全解压安装。</div>
+          <button id="packInstallLocalBtn" type="button" class="btn btn-xs">浏览本地 .pack 并安装…</button>
+        </fieldset>
+      </div>
+      <fieldset class="opt-fs">
+        <legend>目录搜索</legend>
+        <div class="opt-row-inline">
+          <input id="packCatalogQuery" type="search" placeholder="搜索 STM32 / CMSIS / Vendor…" style="flex:1">
+          <label class="inline-check small"><input id="packSearchOnlineChk" type="checkbox"> 联网检索 index.pidx</label>
+          <button id="packSearchBtn" type="button" class="btn btn-xs">搜索</button>
+        </div>
+        <div id="packCatalogResults" class="segment-list" style="max-block-size: 220px; overflow: auto;"></div>
+      </fieldset>
+      <div id="packInstallStatus" role="status" class="small muted"></div>
+    </div>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="close" class="btn">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal 13: Keil -> CMake Export Wizard -->
+  <dialog id="migrateDialog" class="dialog-xl" closedby="any" aria-labelledby="migrate-title">
+    <h1 id="migrate-title">Keil → CMake 导出向导</h1>
+    <div class="wizard-steps small">
+      <span id="wizStepInd1" class="wizard-step active">1. 配置</span>
+      <span id="wizStepInd2" class="wizard-step">2. 预览与检查</span>
+      <span id="wizStepInd3" class="wizard-step">3. 导出完成</span>
+    </div>
+
+    <div id="wizStep1" class="dialog-form">
+      <label>源 .uvprojx 工程
+        <input id="migSourceInput" type="text" class="mono" readonly>
+      </label>
+      <div class="opt-grid-2">
+        <label>Target
+          <select id="migTargetSelect"></select>
+        </label>
+        <label>CMake Generator
+          <select id="migGeneratorSelect">
+            <option value="Ninja" selected>Ninja</option>
+            <option value="Unix Makefiles">Unix Makefiles</option>
+          </select>
+        </label>
+      </div>
+      <label>输出目录
+        <input id="migOutDirInput" type="text" class="mono" placeholder="导出 CMakeLists.txt 的目标目录">
+      </label>
+      <div class="opt-check-grid small">
+        <label class="inline-check"><input id="migArmFlagsChk" type="checkbox" checked> 自动推断 ARM GCC -mcpu/-mfpu 编译参数</label>
+        <label class="inline-check"><input id="migOverwriteChk" type="checkbox" checked> 允许覆盖已有导出文件</label>
+      </div>
+    </div>
+
+    <div id="wizStep2" class="dialog-form" hidden>
+      <div id="migPreviewSummary" class="meta-box small"></div>
+      <div class="opt-grid-2">
+        <div>
+          <div class="small muted"><strong>CMakeLists.txt 预览</strong></div>
+          <pre id="migPreviewCmake" class="wizard-preview-pre mono"></pre>
+        </div>
+        <div>
+          <div class="small muted"><strong>CMakePresets.json 预览</strong></div>
+          <pre id="migPreviewPresets" class="wizard-preview-pre mono"></pre>
+        </div>
+      </div>
+      <div id="migIssuesList" class="segment-list" style="max-block-size: 160px; overflow: auto;"></div>
+    </div>
+
+    <div id="wizStep3" class="dialog-form" hidden>
+      <div id="migResultSummary" class="meta-box small"></div>
+      <div id="migChecklist" class="segment-list"></div>
+      <div class="opt-row-inline">
+        <button id="migOpenCmakeBtn" type="button" class="btn btn-primary btn-xs">打开导出的 CMake 工程</button>
+        <button id="migOpenReportBtn" type="button" class="btn btn-xs">查看 migration_report.md</button>
+      </div>
+    </div>
+
+    <div id="migStatus" role="status" class="small muted"></div>
+    <div class="dialog-actions">
+      <button id="migBackBtn" type="button" class="btn" hidden>上一步</button>
+      <button id="migNextBtn" type="button" class="btn btn-primary">预览转换结果</button>
+      <button id="migExportBtn" type="button" class="btn btn-primary" hidden>确认导出</button>
+      <button id="migCloseBtn" type="button" class="btn">关闭</button>
+    </div>
+  </dialog>
+
+  <!-- Native Modal 14: VS Code File Icon Theme Picker & Custom Import -->
+  <dialog id="iconThemeDialog" closedby="any" aria-labelledby="icon-theme-title">
+    <h1 id="icon-theme-title">File Icon Theme (文件图标主题)</h1>
+    <div class="small muted">默认内置 VS Code 同款 Seti 图标；自动发现本机 VS Code / Cursor 图标扩展，支持导入任意 <code>package.json</code> 或 <code>*-icon-theme.json</code>。</div>
+    <div id="iconThemePreview" class="icon-theme-preview" aria-label="图标预览"></div>
+    <div id="iconThemeList" class="icon-theme-list" role="listbox" aria-label="可用图标主题"></div>
+    <div class="opt-row-inline">
+      <button id="importIconThemeBtn" type="button" class="btn btn-primary btn-xs">导入 VS Code 图标主题…</button>
+      <button id="refreshIconThemesBtn" type="button" class="btn btn-xs">刷新本机扩展</button>
+    </div>
+    <details class="keil-sub-section" style="border:1px solid var(--border);border-radius:4px">
+      <summary class="small muted">自定义文件关联覆盖 (JSON)</summary>
+      <div class="keil-sub-body" style="max-block-size:none;display:flex;flex-direction:column;gap:6px">
+        <textarea id="iconOverridesInput" class="mono small" rows="4" spellcheck="false" placeholder='{ "uvprojx": "xml", "s": "_asm" }'></textarea>
+        <div class="opt-row-inline">
+          <button id="saveIconOverridesBtn" type="button" class="btn btn-xs btn-primary">保存覆盖</button>
+          <button id="resetIconOverridesBtn" type="button" class="btn btn-xs">清空</button>
+        </div>
+      </div>
+    </details>
+    <div id="iconThemeStatus" role="status" class="small muted"></div>
+    <form method="dialog" class="dialog-form">
+      <div class="dialog-actions">
+        <button type="submit" value="close" class="btn" formnovalidate autofocus>关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/xterm-addon-fit.js"></script>
+  <script src="/vendor/monaco/monaco.bundle.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

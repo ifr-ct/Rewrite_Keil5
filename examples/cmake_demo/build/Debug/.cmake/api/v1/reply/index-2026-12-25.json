@@ -1,0 +1,10 @@
+{
+  "cmake": { "version": { "major": 3, "minor": 29, "patch": 0 } },
+  "reply": {
+    "codemodel-v2": {
+      "jsonFile": "codemodel-v2-demo.json",
+      "kind": "codemodel",
+      "version": { "major": 2, "minor": 7 }
+    }
+  }
+}

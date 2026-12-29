@@ -1,0 +1,13 @@
+{
+  "configurations": [
+    {
+      "name": "Debug",
+      "targets": [
+        {
+          "name": "demo_fw",
+          "jsonFile": "target-demo-Debug.json"
+        }
+      ]
+    }
+  ]
+}

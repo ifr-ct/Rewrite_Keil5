@@ -1,0 +1,16 @@
+{
+  "name": "rust-mcu-studio-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:monaco": "node build-monaco.mjs",
+    "build:app": "node build-app.mjs",
+    "build": "node build-monaco.mjs && node build-app.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "monaco-editor": "^0.52.2",
+    "typescript": "^7.1.2"
+  }
+}

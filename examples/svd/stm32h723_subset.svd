@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<device schemaVersion="1.3">
+  <name>STM32H723VGTx_SUBSET</name>
+  <peripherals>
+    <peripheral>
+      <name>DEMO_UART</name>
+      <baseAddress>0x40011000</baseAddress>
+      <registers>
+        <register>
+          <name>SAFE_STATUS</name>
+          <description>Safe read-only status register</description>
+          <addressOffset>0x00</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>ISR_RTC</name>
+          <description>Read-to-clear interrupt status register (blocked from polling/read)</description>
+          <addressOffset>0x04</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <readAction>clear</readAction>
+        </register>
+        <register>
+          <name>RDR_FIFO</name>
+          <description>Receive FIFO pop register (side effect on read)</description>
+          <addressOffset>0x08</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <readAction>modify</readAction>
+        </register>
+        <register>
+          <name>ICR_W1C</name>
+          <description>Write-1-to-clear interrupt flag register (no generic RMW)</description>
+          <addressOffset>0x0C</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <modifiedWriteValues>oneToClear</modifiedWriteValues>
+        </register>
+        <register>
+          <name>CTRL</name>
+          <description>Control register with reserved upper bits</description>
+          <addressOffset>0x10</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <fields>
+            <field>
+              <name>EN</name>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>MODE</name>
+              <bitOffset>1</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

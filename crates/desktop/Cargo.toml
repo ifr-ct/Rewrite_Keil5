@@ -1,0 +1,15 @@
+[package]
+name = "mcu-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mcu-cli = { path = "../cli" }
+mcu-daemon.workspace = true
+tauri = { version = "2", features = [] }
+tokio.workspace = true
