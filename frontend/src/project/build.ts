@@ -1,7 +1,7 @@
 import { $, api, appendOutputLine, el, logEvent, normalizePathKey, openOutputPanel, setOutputText, state, tsNow } from "../core/state";
 import { applyDiagnosticsToAllModels } from "../editor/monaco";
 import { openEditorFile, saveAllDirtyTabs } from "../editor/tabs";
-import { invalidatePendingSymbolLoads, loadSymbols } from "../debug/live";
+import { invalidatePendingSymbolLoads, loadSymbols, syncFirmwareMatchUi } from "../debug/live";
 import { refreshMemoryUsage } from "./project";
 
 let activeBuildJobId: string | null = null;
@@ -71,12 +71,15 @@ function isBuildContextActive(projectKey: string, targetName: string): boolean {
 function clearStaleArtifactState(statusText: string): void {
   invalidatePendingSymbolLoads();
   state.elfPath = "";
+  state.compiledBuildId = null;
+  state.compiledElfPath = "";
   if (state.activeTarget) state.activeTarget.artifact_candidates = [];
   state.symbolsCache = [];
   $("symTableBody")?.replaceChildren();
   $("elfMeta")?.replaceChildren();
   $("symbolDatalist")?.replaceChildren();
   if ($("symCount")) $("symCount").textContent = statusText;
+  syncFirmwareMatchUi();
 }
 
 export function applyBuildRecordResult(rec: any, buildMode: string, projectKey?: string, targetName?: string): void {

@@ -3,7 +3,16 @@ import { $, api, appendOutputLine, el, fmtBytes, logEvent, normalizePathKey, ope
 import { applyDiagnosticsToAllModels, disposeTabModel, pathToMonacoUri } from "../editor/monaco";
 import { openEditorFile, renderEditorTabs, syncEditorView } from "../editor/tabs";
 import { lspClient } from "../editor/lsp";
-import { invalidatePendingSymbolLoads, loadSymbols, refreshLiveStatus, addWatch, renderWatchTables, stopDebugSessionForSwitch } from "../debug/live";
+import {
+  addWatch,
+  invalidatePendingSymbolLoads,
+  loadSymbols,
+  refreshLiveStatus,
+  renderWatchTables,
+  stopDebugSessionForSwitch,
+  syncFirmwareMatchUi,
+  unbindWatchChannels,
+} from "../debug/live";
 import { cancelActiveBuild, resetBuildOutputForSwitch } from "./build";
 import {
   getSavedWorkspace,
@@ -416,6 +425,8 @@ export function syncTargetArtifactState(): void {
   state.lastBuildLog = "";
   state.symbolsCache = [];
   state.lastDiagnostics = [];
+  state.compiledBuildId = null;
+  state.compiledElfPath = "";
   applyDiagnosticsToAllModels();
   const firstArtifact = state.activeTarget?.artifact_candidates?.[0] || "";
   state.elfPath = firstArtifact;
@@ -426,6 +437,7 @@ export function syncTargetArtifactState(): void {
     $("elfMeta").replaceChildren();
     $("symbolDatalist").replaceChildren();
     $("symCount").textContent = "尚未加载 ELF/AXF";
+    syncFirmwareMatchUi();
   }
 }
 
@@ -456,6 +468,7 @@ export async function switchActiveTarget(nextTargetName: string): Promise<boolea
     }
     state.activeTarget = nextTarget;
     if (tSel && nextTarget) tSel.value = nextTarget.name;
+    unbindWatchChannels(true);
     syncTargetArtifactState();
     renderProjectTree();
     renderPacks();
@@ -555,15 +568,16 @@ export async function inspectProject(path: string, target?: string): Promise<voi
 
       resetBuildOutputForSwitch();
       state.elfPath = "";
+      state.compiledBuildId = null;
+      state.compiledElfPath = "";
       state.symbolsCache = [];
       state.openTabs.forEach(disposeTabModel);
       state.openTabs = [];
       state.activeTabPath = null;
-      state.watch1 = [];
-      state.watch2 = [];
+      unbindWatchChannels(false);
       renderEditorTabs();
       syncEditorView(null);
-      renderWatchTables();
+      syncFirmwareMatchUi();
     } else if (isSameProjectTargetSwitch && state.activeSession) {
       if (!confirmedDebugClose && !window.confirm("当前有活动调试会话，切换 Target 将断开当前调试连接，确定继续？")) {
         return;
@@ -931,7 +945,7 @@ export async function showFlashPlan(): Promise<void> {
 
 let flashingInFlight = false;
 
-export async function executeFlashDownload(): Promise<void> {
+export async function executeFlashDownload(skipConfirm = false): Promise<void> {
   if (flashingInFlight) return;
   if (!state.targetOptions && state.project?.project_path?.toLowerCase().endsWith(".uvprojx")) {
     await loadActiveTargetOptionsSilent();
@@ -947,6 +961,10 @@ export async function executeFlashDownload(): Promise<void> {
     const project_path = state.project.project_path;
     const target = state.activeTarget?.name || undefined;
     const probe_serial = eff.probe_serial || undefined;
+    if (!skipConfirm && !window.confirm(`确认通过 Keil UV4 烧录目标？\n工程: ${project_path}\nTarget: ${target || "default"}`)) {
+      logEvent("UV4 flash cancelled by user.", "info");
+      return;
+    }
     flashingInFlight = true;
     if (dlBtn) dlBtn.disabled = true;
     try {
@@ -1012,6 +1030,11 @@ export async function executeFlashDownload(): Promise<void> {
     speed_khz: eff.flash_clock_khz || 5000,
     confirm: true,
   };
+
+  if (!skipConfirm && !window.confirm(`确认烧录固件到设备？\n固件: ${eff.elf_path}\n芯片: ${eff.chip}\n探针: ${eff.probe_serial}`)) {
+    logEvent("Flash download cancelled by user.", "info");
+    return;
+  }
 
   flashingInFlight = true;
   if (dlBtn) dlBtn.disabled = true;
@@ -1167,7 +1190,7 @@ export function initFlashDownloadEvents(): void {
   planDlg?.addEventListener("close", () => {
     const val = planDlg.returnValue;
     planDlg.returnValue = "";
-    if (val === "open_download") executeFlashDownload();
+    if (val === "open_download") executeFlashDownload(true);
   });
 }
 

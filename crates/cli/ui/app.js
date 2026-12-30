@@ -88,6 +88,8 @@
     activeTarget: null,
     targetOptions: null,
     elfPath: "",
+    compiledBuildId: null,
+    compiledElfPath: "",
     activeSession: null,
     whitelist: { rules: [] },
     openTabs: [],
@@ -2805,9 +2807,11 @@
     if (!active) {
       userPausedPolling = false;
       setDebugMode(false, null);
+      syncFirmwareMatchUi();
       return;
     }
     setDebugMode(true, active);
+    syncFirmwareMatchUi();
     if (active.elf_path && !state.elfPath) {
       state.elfPath = active.elf_path;
       await loadSymbols();
@@ -2858,6 +2862,8 @@
     }
     const { artifact, total, matched, variables } = json.data;
     state.symbolsCache = variables || [];
+    state.compiledBuildId = artifact?.build_id || null;
+    state.compiledElfPath = reqElf;
     const nextSha = String(artifact?.elf_sha256 || "");
     if (nextSha && lastWatchElfSha256 && nextSha !== lastWatchElfSha256) {
       lastWatchElfSha256 = nextSha;
@@ -2865,6 +2871,7 @@
     } else if (nextSha) {
       lastWatchElfSha256 = nextSha;
     }
+    rebindWatchVarsFromSymbols();
     $("symCount").textContent = `\u5339\u914D ${matched} / ${total}`;
     const dl = $("symbolDatalist");
     dl.replaceChildren();
@@ -2875,6 +2882,7 @@
       el("div", { class: "mono", text: `Identity: ${id}` }),
       el("div", { class: "mono muted", text: `SHA-256: ${(artifact.elf_sha256 || "").slice(0, 16)}\u2026` })
     );
+    syncFirmwareMatchUi();
     const tbody = $("symTableBody");
     tbody.replaceChildren();
     for (const v of state.symbolsCache) {
@@ -3577,10 +3585,108 @@
   var userPausedPolling = false;
   var lastPollQuality = "valid";
   var memAddrUserEdited = false;
+  function getFirmwareMatchState() {
+    if (!state.activeSession) return "idle";
+    const compiled = state.compiledBuildId || "";
+    const running = state.activeSession.artifact_build_id || "";
+    if (compiled && running && compiled !== running) return "mismatch";
+    if (!state.activeSession.identity_source) return "unverified";
+    return "matched";
+  }
+  function syncFirmwareMatchUi() {
+    const fwState = getFirmwareMatchState();
+    const compiledShort = state.compiledBuildId ? state.compiledBuildId.slice(0, 12) : "\u672A\u77E5";
+    const runningShort = state.activeSession?.artifact_build_id ? String(state.activeSession.artifact_build_id).slice(0, 12) : "\u672A\u77E5";
+    const meta = document.getElementById("elfMeta");
+    if (meta) {
+      let badge = document.getElementById("firmwareMatchBadge");
+      if (!badge) {
+        badge = el("div", { id: "firmwareMatchBadge", class: "small" });
+        meta.appendChild(badge);
+      }
+      if (fwState === "mismatch") {
+        badge.textContent = `\u26A0 \u56FA\u4EF6\u5C1A\u672A\u5339\u914D\uFF1A\u5DF2\u7F16\u8BD1\u5019\u9009 (${compiledShort}) \u2260 \u8BBE\u5907\u8FD0\u884C (${runningShort})\uFF0C\u8BF7\u5148\u70E7\u5F55\u540E\u518D\u8C03\u53C2`;
+        badge.style.color = "var(--warn)";
+      } else if (fwState === "unverified") {
+        badge.textContent = "\u2139 \u672A\u8BFB\u53D6\u5230\u8BBE\u5907\u56FA\u4EF6\u6807\u8BC6\uFF1A\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B\uFF0C\u7981\u6B62\u57FA\u4E8E\u5730\u5740\u4E3B\u52A8\u5199\u5165";
+        badge.style.color = "var(--warn)";
+      } else if (fwState === "matched") {
+        badge.textContent = `\u2713 \u56FA\u4EF6\u5DF2\u5339\u914D (${runningShort})`;
+        badge.style.color = "var(--ok)";
+      } else if (state.compiledBuildId) {
+        badge.textContent = `\u5019\u9009\u56FA\u4EF6: ${compiledShort}\uFF08\u672A\u8FDE\u63A5\u8BBE\u5907\uFF09`;
+        badge.style.color = "var(--muted)";
+      } else {
+        badge.textContent = "";
+      }
+    }
+    const dbgBadge = document.getElementById("dbgModeBadge");
+    if (dbgBadge && state.activeSession) {
+      dbgBadge.title = fwState === "mismatch" ? "\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\uFF0C\u5DF2\u7981\u7528\u4E3B\u52A8\u8C03\u53C2" : fwState === "unverified" ? "\u672A\u8BFB\u53D6\u5230\u8BBE\u5907\u56FA\u4EF6\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B" : `\u56FA\u4EF6\u5DF2\u5339\u914D (${runningShort})`;
+    }
+  }
+  function unbindWatchChannels(preserveSelection = true) {
+    stopPolling(false);
+    state.samples = [];
+    lastPollQuality = "valid";
+    if (!preserveSelection) {
+      state.watch1 = [];
+      state.watch2 = [];
+      renderWatchTables();
+      return;
+    }
+    const clearNode = (nodes) => {
+      for (const w of nodes) {
+        w.address = null;
+        w.type_id = null;
+        w.type_name = null;
+        w.has_children = false;
+        w.expanded = false;
+        w.loading = false;
+        w.children = [];
+        w.latestVal = null;
+        w.rawBits = null;
+        w.rawHex = null;
+        w.quality = null;
+        w.error_text = null;
+      }
+    };
+    clearNode(state.watch1);
+    clearNode(state.watch2);
+    renderWatchTables();
+  }
+  function rebindWatchVarsFromSymbols() {
+    let changed = false;
+    const matchList = (nodes) => {
+      for (const w of nodes) {
+        if (w.address !== null && w.address !== void 0) continue;
+        const targetName = (w.path || w.name || "").trim();
+        const sym = state.symbolsCache.find(
+          (s) => s.qualified_name === targetName || s.name === w.name || s.name === targetName
+        );
+        if (sym) {
+          if (applyResolvedSymbolToWatch(w, sym)) changed = true;
+          if (w.error_text) {
+            w.error_text = null;
+            changed = true;
+          }
+        } else if (w.error_text !== "\u672A\u5728\u5F53\u524D\u56FA\u4EF6\u7B26\u53F7\u4E2D\u5339\u914D") {
+          w.error_text = "\u672A\u5728\u5F53\u524D\u56FA\u4EF6\u7B26\u53F7\u4E2D\u5339\u914D";
+          changed = true;
+        }
+      }
+    };
+    matchList(state.watch1);
+    matchList(state.watch2);
+    if (changed) renderWatchTables();
+  }
   async function pollOnce() {
     if (pollInFlight) return;
-    const targets = allPollTargets();
-    if (!state.activeSession || !targets.length) return;
+    const targets = allPollTargets().filter(
+      (t2) => t2.node.address !== null && t2.node.address !== void 0
+    );
+    const reqSessionId = state.activeSession?.session_id;
+    if (!reqSessionId || !targets.length) return;
     const vars = targets.map((t2) => t2.key);
     const byAddr = /* @__PURE__ */ new Map();
     const byName = /* @__PURE__ */ new Map();
@@ -3598,8 +3704,9 @@
     try {
       const { json } = await api("/api/live/poll", {
         method: "POST",
-        body: JSON.stringify({ session_id: state.activeSession?.session_id, vars })
+        body: JSON.stringify({ session_id: reqSessionId, vars })
       });
+      if (!state.activeSession || state.activeSession.session_id !== reqSessionId) return;
       if (!json.ok) {
         logEvent(`Poll error: ${json.error?.message || "unknown"}`, "error");
         stopPolling();
@@ -3694,6 +3801,7 @@
     }
     stopPolling(false);
     setDebugMode(false, null);
+    syncFirmwareMatchUi();
     return true;
   }
   function renderTuneCards() {
@@ -3704,7 +3812,11 @@
       wrap.appendChild(el("div", { class: "meta-box muted small", text: "\u7EAF\u53EA\u8BFB\u4F1A\u8BDD\uFF08\u672A\u52A0\u8F7D\u767D\u540D\u5355\uFF09\u3002" }));
       return;
     }
-    const writeBlocked = Boolean(state.activeSession) && !isDebugStateKnown();
+    syncFirmwareMatchUi();
+    const fwState = getFirmwareMatchState();
+    const fwBlocked = fwState === "mismatch" || fwState === "unverified";
+    const writeBlocked = Boolean(state.activeSession) && !isDebugStateKnown() || fwBlocked;
+    const writeBlockedReason = fwBlocked ? "\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\u6216\u672A\u9A8C\u8BC1\u8BBE\u5907\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B" : "\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u6682\u4E0D\u53EF\u5199\u5165";
     for (const rule of rules) {
       const wv = allWatchVars().find((w) => w.name === rule.symbol);
       const cur = wv && typeof wv.latestVal === "number" ? wv.latestVal : rule.min;
@@ -3720,7 +3832,7 @@
         type: "button",
         class: "btn btn-xs btn-primary",
         text: "\u5199\u5165\u2026",
-        title: writeBlocked ? "\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u6682\u4E0D\u53EF\u5199\u5165" : void 0,
+        title: writeBlocked ? writeBlockedReason : void 0,
         onclick: () => openTuneConfirm(rule, Number(num.value), wv)
       });
       writeBtn.disabled = writeBlocked;
@@ -3734,6 +3846,11 @@
   function openTuneConfirm(rule, newValue, wv) {
     if (!isDebugStateKnown()) {
       logEvent("\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u5DF2\u7981\u6B62\u70ED\u8C03\u53C2\u5199\u5165\u3002", "error");
+      return;
+    }
+    const fwState = getFirmwareMatchState();
+    if (fwState === "mismatch" || fwState === "unverified") {
+      logEvent("\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\u6216\u672A\u9A8C\u8BC1\u8BBE\u5907\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B\uFF0C\u5DF2\u7981\u6B62\u5199\u5165\u3002", "error");
       return;
     }
     const opMode = $("tuneOpModeInput")?.value.trim() || void 0;
@@ -4928,12 +5045,15 @@
   function clearStaleArtifactState(statusText) {
     invalidatePendingSymbolLoads();
     state.elfPath = "";
+    state.compiledBuildId = null;
+    state.compiledElfPath = "";
     if (state.activeTarget) state.activeTarget.artifact_candidates = [];
     state.symbolsCache = [];
     $("symTableBody")?.replaceChildren();
     $("elfMeta")?.replaceChildren();
     $("symbolDatalist")?.replaceChildren();
     if ($("symCount")) $("symCount").textContent = statusText;
+    syncFirmwareMatchUi();
   }
   function applyBuildRecordResult(rec, buildMode, projectKey, targetName) {
     if (projectKey && !isBuildContextActive(projectKey, targetName || "")) {
@@ -6633,6 +6753,8 @@ ${c.author} \xB7 ${c.relative_time}`,
     state.lastBuildLog = "";
     state.symbolsCache = [];
     state.lastDiagnostics = [];
+    state.compiledBuildId = null;
+    state.compiledElfPath = "";
     applyDiagnosticsToAllModels();
     const firstArtifact = state.activeTarget?.artifact_candidates?.[0] || "";
     state.elfPath = firstArtifact;
@@ -6643,6 +6765,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       $("elfMeta").replaceChildren();
       $("symbolDatalist").replaceChildren();
       $("symCount").textContent = "\u5C1A\u672A\u52A0\u8F7D ELF/AXF";
+      syncFirmwareMatchUi();
     }
   }
   async function switchActiveTarget(nextTargetName) {
@@ -6672,6 +6795,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       }
       state.activeTarget = nextTarget;
       if (tSel && nextTarget) tSel.value = nextTarget.name;
+      unbindWatchChannels(true);
       syncTargetArtifactState();
       renderProjectTree();
       renderPacks();
@@ -6763,15 +6887,16 @@ ${c.author} \xB7 ${c.relative_time}`,
         if (!confirmNewlyDirtyTabs(confirmedDirtyContent, "\u5728\u65AD\u5F00\u4F1A\u8BDD/\u505C\u6B62\u6784\u5EFA\u671F\u95F4\uFF0C")) return;
         resetBuildOutputForSwitch();
         state.elfPath = "";
+        state.compiledBuildId = null;
+        state.compiledElfPath = "";
         state.symbolsCache = [];
         state.openTabs.forEach(disposeTabModel);
         state.openTabs = [];
         state.activeTabPath = null;
-        state.watch1 = [];
-        state.watch2 = [];
+        unbindWatchChannels(false);
         renderEditorTabs();
         syncEditorView(null);
-        renderWatchTables();
+        syncFirmwareMatchUi();
       } else if (isSameProjectTargetSwitch && state.activeSession) {
         if (!confirmedDebugClose && !window.confirm("\u5F53\u524D\u6709\u6D3B\u52A8\u8C03\u8BD5\u4F1A\u8BDD\uFF0C\u5207\u6362 Target \u5C06\u65AD\u5F00\u5F53\u524D\u8C03\u8BD5\u8FDE\u63A5\uFF0C\u786E\u5B9A\u7EE7\u7EED\uFF1F")) {
           return;
@@ -7087,7 +7212,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     $("flashPlanDialog").showModal();
   }
   var flashingInFlight = false;
-  async function executeFlashDownload() {
+  async function executeFlashDownload(skipConfirm = false) {
     if (flashingInFlight) return;
     if (!state.targetOptions && state.project?.project_path?.toLowerCase().endsWith(".uvprojx")) {
       await loadActiveTargetOptionsSilent();
@@ -7102,6 +7227,12 @@ ${c.author} \xB7 ${c.relative_time}`,
       const project_path = state.project.project_path;
       const target = state.activeTarget?.name || void 0;
       const probe_serial = eff.probe_serial || void 0;
+      if (!skipConfirm && !window.confirm(`\u786E\u8BA4\u901A\u8FC7 Keil UV4 \u70E7\u5F55\u76EE\u6807\uFF1F
+\u5DE5\u7A0B: ${project_path}
+Target: ${target || "default"}`)) {
+        logEvent("UV4 flash cancelled by user.", "info");
+        return;
+      }
       flashingInFlight = true;
       if (dlBtn) dlBtn.disabled = true;
       try {
@@ -7165,6 +7296,13 @@ ${c.author} \xB7 ${c.relative_time}`,
       speed_khz: eff.flash_clock_khz || 5e3,
       confirm: true
     };
+    if (!skipConfirm && !window.confirm(`\u786E\u8BA4\u70E7\u5F55\u56FA\u4EF6\u5230\u8BBE\u5907\uFF1F
+\u56FA\u4EF6: ${eff.elf_path}
+\u82AF\u7247: ${eff.chip}
+\u63A2\u9488: ${eff.probe_serial}`)) {
+      logEvent("Flash download cancelled by user.", "info");
+      return;
+    }
     flashingInFlight = true;
     if (dlBtn) dlBtn.disabled = true;
     try {
@@ -7309,7 +7447,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     planDlg?.addEventListener("close", () => {
       const val = planDlg.returnValue;
       planDlg.returnValue = "";
-      if (val === "open_download") executeFlashDownload();
+      if (val === "open_download") executeFlashDownload(true);
     });
   }
   async function openFlashEraseDialog() {

@@ -147,6 +147,8 @@ export interface StudioState {
   activeTarget: any;
   targetOptions: any;
   elfPath: string;
+  compiledBuildId: string | null;
+  compiledElfPath: string;
   activeSession: any;
   whitelist: { rules: any[] };
   openTabs: OpenTab[];
