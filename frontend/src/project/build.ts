@@ -2,6 +2,7 @@ import { $, api, appendOutputLine, el, logEvent, normalizePathKey, openOutputPan
 import { applyDiagnosticsToAllModels } from "../editor/monaco";
 import { openEditorFile, saveAllDirtyTabs } from "../editor/tabs";
 import { invalidatePendingSymbolLoads, loadSymbols, syncFirmwareMatchUi } from "../debug/live";
+import { rebindScopeChannelsForElf } from "../scope/scope";
 import { refreshMemoryUsage } from "./project";
 
 let activeBuildJobId: string | null = null;
@@ -99,6 +100,7 @@ export function applyBuildRecordResult(rec: any, buildMode: string, projectKey?:
     state.elfPath = rec.artifact.elf_path;
     if (state.activeTarget) state.activeTarget.artifact_candidates = [rec.artifact.elf_path];
     loadSymbols();
+    void rebindScopeChannelsForElf(rec.artifact.elf_path);
   } else {
     clearStaleArtifactState(rec?.succeeded ? "未生成 ELF/AXF" : "构建失败：已清除旧 ELF 引用");
   }

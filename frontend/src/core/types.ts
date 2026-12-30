@@ -1,6 +1,7 @@
 export interface OpenTab {
   path: string;
   name: string;
+  kind?: "file" | "scope";
   content: string;
   originalContent: string;
   eol: "\r\n" | "\n";
@@ -211,9 +212,16 @@ export interface StudioState {
 declare global {
   interface Window {
     monaco?: any;
+    uPlot?: any;
+    AxonScopeManager?: any;
     Terminal?: any;
     FitAddon?: { FitAddon: any };
     __mcuOnAddWatchChannel?: (channel: 1 | 2 | "both") => void;
+    __mcuOnAddToScope?: () => void;
+    __mcuOnScopeTabShown?: () => void;
+    __mcuOnScopeTabHidden?: () => void;
+    __mcuOnScopeTabClosed?: () => void;
+    __mcuOnScopeThemeChange?: () => void;
     __mcuOnBreakpointChanged?: () => void;
     mcuStudio?: {
       commands: any;

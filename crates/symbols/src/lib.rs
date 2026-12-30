@@ -62,6 +62,7 @@ impl SymbolIndex {
         let regions = elf::build_memory_regions(&file);
         let debug_info = elf::detect_debug_info(&file);
         let identity = elf::extract_board_identity(&file);
+        let (axon_fingerprint, axon_fingerprint_source) = elf::extract_axon_fingerprint(&file);
         let elf_symbols: Vec<(String, u64)> = file
             .symbols()
             .filter_map(|s| s.name().ok().map(|n| (n.to_string(), s.address())))
@@ -119,6 +120,8 @@ impl SymbolIndex {
             segments,
             debug_info,
             identity,
+            axon_fingerprint,
+            axon_fingerprint_source: Some(axon_fingerprint_source),
         };
 
         Ok(Self {
@@ -218,24 +221,96 @@ impl SymbolIndex {
     }
 
     pub fn resolve(&self, query: &str) -> McuResult<VariableRef> {
+        self.resolve_with_source(query, None)
+    }
+
+    pub fn resolve_with_source(
+        &self,
+        query: &str,
+        source_file: Option<&str>,
+    ) -> McuResult<VariableRef> {
+        let query = query.trim();
         // Explicit address/symbol:type mode
         if query.contains(':') && !query.contains("::") {
-            return elf::parse_explicit_ref(query, &self.artifact.build_id, &self.regions, &self.elf_symbols);
+            return elf::parse_explicit_ref(
+                query,
+                &self.artifact.build_id,
+                &self.regions,
+                &self.elf_symbols,
+            );
         }
 
-        // Exact qualified match (cu::symbol)
-        if let Some(v) = self.variables.iter().find(|v| v.qualified_name == query) {
+        // Exact qualified match (cu::symbol) or direct exact variable match
+        if let Some(v) = self
+            .variables
+            .iter()
+            .find(|v| v.qualified_name == query)
+        {
             return Ok(v.clone());
         }
 
-        // Short name match
-        let matches: Vec<&VariableRef> = self.variables.iter().filter(|v| v.name == query).collect();
-        let addressed: Vec<&VariableRef> = matches.iter().copied().filter(|v| v.address.is_some()).collect();
+        // Chained member/array path resolution (e.g. motors[0].speed, ctrl.kp_shadow)
+        if query.contains('.') || query.contains('[') {
+            if let Ok(direct) = self.resolve_root_with_source(query, source_file) {
+                return Ok(direct);
+            }
+            return self.resolve_member_chain(query, source_file);
+        }
+
+        self.resolve_root_with_source(query, source_file)
+    }
+
+    fn cu_matches_source(compilation_unit: &str, source_file: &str) -> bool {
+        let cu = compilation_unit.replace('\\', "/").to_ascii_lowercase();
+        let src = source_file.replace('\\', "/").to_ascii_lowercase();
+        if cu.is_empty() || src.is_empty() {
+            return false;
+        }
+        if cu == src || src.ends_with(&format!("/{cu}")) || cu.ends_with(&format!("/{src}")) {
+            return true;
+        }
+        let cu_base = cu.rsplit('/').next().unwrap_or(&cu);
+        let src_base = src.rsplit('/').next().unwrap_or(&src);
+        cu_base == src_base
+    }
+
+    fn resolve_root_with_source(
+        &self,
+        query: &str,
+        source_file: Option<&str>,
+    ) -> McuResult<VariableRef> {
+        if let Some(v) = self.variables.iter().find(|v| v.qualified_name == query) {
+            return Ok(v.clone());
+        }
+        let matches: Vec<&VariableRef> = self
+            .variables
+            .iter()
+            .filter(|v| v.name == query)
+            .collect();
+        let addressed: Vec<&VariableRef> = matches
+            .iter()
+            .copied()
+            .filter(|v| v.address.is_some())
+            .collect();
         let effective = if !addressed.is_empty() {
             addressed
         } else {
             matches
         };
+
+        if effective.len() > 1 {
+            if let Some(src) = source_file {
+                let by_cu: Vec<&VariableRef> = effective
+                    .iter()
+                    .copied()
+                    .filter(|v| Self::cu_matches_source(&v.compilation_unit, src))
+                    .collect();
+                if by_cu.len() == 1 {
+                    return Ok(by_cu[0].clone());
+                }
+            }
+        }
+
         match effective.len() {
             0 => Err(McuError::new(
                 ErrorCode::NotFound,
@@ -250,11 +325,30 @@ impl SymbolIndex {
             )),
             1 => Ok(effective[0].clone()),
             _ => {
-                let candidates: Vec<String> = effective.iter().map(|v| v.qualified_name.clone()).collect();
+                let candidates: Vec<serde_json::Value> = effective
+                    .iter()
+                    .map(|v| {
+                        serde_json::json!({
+                            "qualified_name": v.qualified_name,
+                            "compilation_unit": v.compilation_unit,
+                            "name": v.name,
+                            "address": v.address,
+                            "scalar_type": v.scalar_type,
+                            "type_name": v.type_name,
+                        })
+                    })
+                    .collect();
                 Err(McuError::new(
                     ErrorCode::SymbolAmbiguous,
                     FailureStage::SymbolResolve,
-                    format!("Variable '{query}' is ambiguous across compilation units: {candidates:?}"),
+                    format!(
+                        "Variable '{query}' is ambiguous across compilation units: {}",
+                        effective
+                            .iter()
+                            .map(|v| v.qualified_name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                     false,
                     "Specify the compilation-unit qualified name (e.g. 'control.c::dup_static').",
                 )
@@ -262,6 +356,156 @@ impl SymbolIndex {
             }
         }
     }
+
+    fn resolve_member_chain(
+        &self,
+        query: &str,
+        source_file: Option<&str>,
+    ) -> McuResult<VariableRef> {
+        let (root_name, rest) = parse_member_path(query)?;
+        let root = self.resolve_root_with_source(&root_name, source_file)?;
+        if rest.is_empty() {
+            return Ok(root);
+        }
+        let mut cur_type_id = root.type_id;
+        let mut cur_addr = root.address;
+        let mut cur_prefix = root.qualified_name.clone();
+        let mut last_member: Option<ExpandedMember> = None;
+
+        for seg in rest {
+            let (Some(tid), Some(addr)) = (cur_type_id, cur_addr) else {
+                return Err(McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::SymbolResolve,
+                    format!("Cannot traverse '{seg}' on '{cur_prefix}': missing type or static address."),
+                    false,
+                    "Select a statically allocated struct or array leaf.",
+                ));
+            };
+            let members = self.expand_type_members(tid, addr, &cur_prefix, false);
+            let found = members.into_iter().find(|m| {
+                if seg.starts_with('[') {
+                    m.name == seg
+                        || m.path.ends_with(&seg)
+                } else {
+                    m.name == seg || m.path.ends_with(&format!(".{seg}"))
+                }
+            });
+            let Some(m) = found else {
+                return Err(McuError::new(
+                    ErrorCode::NotFound,
+                    FailureStage::SymbolResolve,
+                    format!("Member or index '{seg}' not found under '{cur_prefix}'."),
+                    false,
+                    "Check struct field name or array bounds.",
+                ));
+            };
+            if m.is_bitfield {
+                return Err(McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::SymbolResolve,
+                    format!("Bitfield '{}' is not supported for active telemetry.", m.path),
+                    false,
+                    "Select a byte-aligned scalar member instead.",
+                ));
+            }
+            cur_prefix = m.path.clone();
+            cur_type_id = m.type_id;
+            cur_addr = m.address;
+            last_member = Some(m);
+        }
+
+        let Some(m) = last_member else {
+            return Ok(root);
+        };
+        let mut out = root;
+        out.name = m.path.clone();
+        out.qualified_name = m.path;
+        out.address = m.address;
+        out.scalar_type = m.scalar_type;
+        out.width = m.scalar_type.map(|t| t.byte_size());
+        out.type_name = if m.type_name.is_empty() { None } else { Some(m.type_name) };
+        out.type_id = m.type_id;
+        out.has_children = m.has_children;
+        Ok(out)
+    }
+}
+
+fn parse_member_path(query: &str) -> McuResult<(String, Vec<String>)> {
+    let mut chars = query.chars().peekable();
+    let mut root = String::new();
+    while let Some(&ch) = chars.peek() {
+        if ch == '.' || ch == '[' {
+            break;
+        }
+        root.push(ch);
+        chars.next();
+    }
+    if root.is_empty() {
+        return Err(McuError::new(
+            ErrorCode::InvalidInput,
+            FailureStage::SymbolResolve,
+            format!("Invalid variable path '{query}'."),
+            false,
+            "Example: motors[0].speed",
+        ));
+    }
+    let mut segs = Vec::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '.' => {
+                let mut field = String::new();
+                while let Some(&c) = chars.peek() {
+                    if c == '.' || c == '[' {
+                        break;
+                    }
+                    field.push(c);
+                    chars.next();
+                }
+                if field.is_empty() {
+                    return Err(McuError::new(
+                        ErrorCode::InvalidInput,
+                        FailureStage::SymbolResolve,
+                        format!("Empty member name in path '{query}'."),
+                        false,
+                        "Example: motors[0].speed",
+                    ));
+                }
+                segs.push(field);
+            }
+            '[' => {
+                let mut idx = String::new();
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        closed = true;
+                        break;
+                    }
+                    idx.push(c);
+                }
+                if !closed || idx.trim().is_empty() || idx.trim().parse::<usize>().is_err() {
+                    return Err(McuError::new(
+                        ErrorCode::InvalidInput,
+                        FailureStage::SymbolResolve,
+                        format!("Invalid array index '[{idx}]' in path '{query}'."),
+                        false,
+                        "Use a constant non-negative integer index, e.g. motors[0].speed.",
+                    ));
+                }
+                segs.push(format!("[{}]", idx.trim()));
+            }
+            _ => {
+                return Err(McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::SymbolResolve,
+                    format!("Unexpected character '{ch}' in path '{query}'."),
+                    false,
+                    "Example: motors[0].speed",
+                ));
+            }
+        }
+    }
+    Ok((root, segs))
 }
 
 #[cfg(test)]
@@ -330,6 +574,17 @@ mod tests {
             let exp = idx.resolve("0x30000000:u32").unwrap();
             assert_eq!(exp.address, Some(0x3000_0000));
             assert!(matches!(exp.writability, Writability::ReadOnly(_)));
+
+            // Source-file disambiguation for duplicate static variables
+            let dis = idx
+                .resolve_with_source("dup_static", Some("src/motor_b.c"))
+                .unwrap();
+            assert_eq!(dis.qualified_name, "motor_b.c::dup_static");
+            let ambig = idx
+                .resolve_with_source("dup_static", Some("other.c"))
+                .unwrap_err();
+            assert_eq!(ambig.code, ErrorCode::SymbolAmbiguous);
+            assert!(ambig.details.as_ref().unwrap()["candidates"].is_array());
         }
     }
 }

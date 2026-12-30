@@ -44,6 +44,7 @@ import { cancelActiveBuild, consumePendingTrustBuildMode, requestBuild } from ".
 import { initTargetOptionsEvents, openTargetOptions } from "./project/options";
 import { initDriverSetupEvents } from "./project/driverSetup";
 import { initTerminal } from "./terminal/terminal";
+import { initScope } from "./scope/scope";
 
 function initEvents(): void {
   document.querySelectorAll<HTMLButtonElement>(".topbar [data-cmd]").forEach((button) => {
@@ -273,6 +274,7 @@ lspClient.updateStatusBadge();
 initDialogClosedByFallback();
 initMenubar();
 initTerminal();
+initScope();
 initEvents();
 loadDoctor();
 refreshLiveStatus();

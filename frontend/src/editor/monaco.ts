@@ -29,6 +29,28 @@ export function getSelectedVariableExpression(): string | null {
   if (!raw || /[\r\n]/.test(raw)) return null;
   return raw;
 }
+
+export function getSelectedExpressionForScope(): string | null {
+  if (!monacoEditor) return null;
+  const model = monacoEditor.getModel();
+  const sel = monacoEditor.getSelection();
+  if (!model || !sel) return null;
+  if (!sel.isEmpty()) {
+    const raw = (model.getValueInRange(sel) || "").trim();
+    if (raw && !/[\r\n]/.test(raw)) return raw;
+  }
+  const pos = monacoEditor.getPosition();
+  if (!pos) return null;
+  const line = model.getLineContent(pos.lineNumber) || "";
+  const col = pos.column - 1;
+  const isIdentChar = (c: string) => /[A-Za-z0-9_.\[\]]/.test(c);
+  let l = col;
+  let r = col;
+  while (l > 0 && isIdentChar(line[l - 1])) l--;
+  while (r < line.length && isIdentChar(line[r])) r++;
+  const expr = line.slice(l, r).replace(/^\.+|\.+$/g, "").trim();
+  return expr || null;
+}
 const MAX_PREVIEW_MODELS = 24;
 const previewModelQueue: string[] = [];
 

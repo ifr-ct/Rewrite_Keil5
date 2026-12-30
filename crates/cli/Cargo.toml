@@ -15,6 +15,7 @@ mcu-symbols.workspace = true
 mcu-project.workspace = true
 mcu-probe.workspace = true
 mcu-live.workspace = true
+mcu-telemetry.workspace = true
 mcu-daemon.workspace = true
 clap.workspace = true
 serde.workspace = true

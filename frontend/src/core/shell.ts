@@ -5,6 +5,7 @@ import { refreshDisassembly, refreshMemoryDump, resetLiveImpactPromptState, stop
 import { stopTracePolling } from "../debug/trace";
 import { loadGitStatus } from "../project/project";
 import { loadSvdTree } from "../debug/svd";
+import { loadScopeSymbols } from "../scope/scope";
 import { syncTerminalThemes } from "../terminal/terminal";
 
 export function syncDebugModeUi(): void {
@@ -95,6 +96,7 @@ export function initActivityBar(): void {
       });
       if (target === "side-git") loadGitStatus();
       if (target === "side-svd") loadSvdTree();
+      if (target === "side-scope") void loadScopeSymbols(true);
     });
   });
 }
@@ -216,6 +218,7 @@ export function initTheme(): void {
     syncMonacoTheme();
     syncTerminalThemes();
     syncFileIconColorScheme();
+    window.__mcuOnScopeThemeChange?.();
   });
   window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", () => {
     syncMonacoTheme();

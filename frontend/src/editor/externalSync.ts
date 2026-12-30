@@ -171,7 +171,9 @@ export function syncConflictBannerForActiveTab(): void {
 
 export async function checkExternalChanges(): Promise<void> {
   if (checkingExternal) return;
-  const tabCandidates = state.openTabs.filter((t) => !savingPaths.has(normalizePathKey(t.path)));
+  const tabCandidates = state.openTabs.filter(
+    (t) => t.kind !== "scope" && !savingPaths.has(normalizePathKey(t.path)),
+  );
   const projectPath = state.project?.project_path?.trim() || "";
   if (!tabCandidates.length && !projectPath) return;
 

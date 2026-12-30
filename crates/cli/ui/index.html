@@ -23,6 +23,8 @@
   </script>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/vendor/monaco/monaco.bundle.css">
+  <link rel="stylesheet" href="/vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="/vendor/axon/scope.css">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-debug="false" data-panel-open="true">
@@ -256,6 +258,7 @@
       <button type="button" class="act-btn" data-side="side-symbols" title="DWARF 符号浏览器" aria-label="DWARF 符号浏览器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l-6 7 6 7M15 5l6 7-6 7"/></svg></button>
       <button type="button" class="act-btn" data-side="side-svd" title="外设寄存器" aria-label="外设寄存器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></button>
       <button type="button" class="act-btn" data-side="side-packs" title="CMSIS Packs" aria-label="CMSIS Packs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg></button>
+      <button type="button" class="act-btn" data-side="side-scope" title="原生示波器 (Axon / JustFloat)" aria-label="示波器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-7 4 14 3-7h6"/></svg></button>
     </nav>
 
     <!-- Left Sidebar -->
@@ -395,6 +398,64 @@
           <div id="elfMeta" class="meta-box small muted">未加载 ELF/AXF。</div>
         </div>
       </div>
+
+      <div id="side-scope" class="side-view" hidden>
+        <div class="side-header">
+          <span>示波器 (Scope)</span>
+          <button id="scopeOpenWorkbenchBtn" type="button" class="btn btn-xs btn-primary">打开波形</button>
+        </div>
+        <div class="side-content scope-side">
+          <div class="meta-box small">
+            <div class="scope-row">
+              <select id="scopeSourceSelect" aria-label="数据源">
+                <option value="demo">演示电机波形 (Demo)</option>
+                <option value="serial_passive">串口被动 JustFloat</option>
+                <option value="serial_axon">串口 Axon 主动下发</option>
+              </select>
+            </div>
+            <div id="scopeSerialRow" class="scope-row" hidden>
+              <select id="scopePortSelect" aria-label="串口"></select>
+              <button id="scopeRefreshPortsBtn" type="button" class="btn btn-xs" title="刷新串口">↻</button>
+              <select id="scopeBaudSelect" aria-label="波特率">
+                <option value="115200">115200</option>
+                <option value="460800">460800</option>
+                <option value="921600" selected>921600</option>
+                <option value="2000000">2000000</option>
+              </select>
+            </div>
+            <div class="scope-row">
+              <label class="small muted">通道数</label>
+              <input id="scopePassiveChCount" type="number" min="1" max="32" value="4" style="width:52px">
+              <button id="scopeConnectBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">连接</button>
+            </div>
+            <div id="scopeConnStatus" class="small muted">未连接 · 丢帧 0 · 同步错 0</div>
+          </div>
+
+          <div class="scope-section-title">
+            <span>通道列表</span>
+            <span>
+              <button id="scopePushConfigBtn" type="button" class="btn btn-xs" title="向串口下发 Axon 通道配置帧">下发配置</button>
+              <button id="scopeClearChBtn" type="button" class="btn btn-xs">清空</button>
+            </span>
+          </div>
+          <div id="scopeChannelList" class="scope-list"></div>
+
+          <div class="scope-section-title">
+            <span>AXF 全局变量</span>
+            <button id="scopeLoadElfBtn" type="button" class="btn btn-xs">加载 AXF</button>
+          </div>
+          <div id="scopeElfInfo" class="small muted mono">未选择固件</div>
+          <div class="scope-row">
+            <input id="scopeSymSearch" type="search" placeholder="搜索变量…" style="flex:1">
+            <button id="scopeSymSearchBtn" type="button" class="btn btn-xs">搜</button>
+          </div>
+          <div class="scope-row">
+            <button id="scopeAddCheckedBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">添加选中变量</button>
+          </div>
+          <div id="scopeSymTree" class="scope-list scope-tree"></div>
+          <button id="scopeSymLoadMoreBtn" type="button" class="btn btn-xs" hidden>加载更多…</button>
+        </div>
+      </div>
     </aside>
 
     <!-- Center Main Editor Area -->
@@ -426,6 +487,48 @@
         <div id="monacoContainer" class="monaco-host" aria-label="代码编辑器" hidden></div>
         <div id="monacoDiffContainer" class="monaco-host" aria-label="外部修改差异对比" hidden></div>
       </div>
+
+      <section id="scopeWorkbench" class="scope-workbench" hidden aria-label="示波器波形工作台">
+        <div class="scope-toolbar">
+          <div id="scope-page-tabs" class="scope-page-tabs" style="flex:1;min-inline-size:0"></div>
+          <button id="scopePauseBtn" type="button" class="btn btn-xs">冻结</button>
+          <button id="scopeAutoYBtn" type="button" class="btn btn-xs">Auto Y</button>
+          <button id="scopeResetViewBtn" type="button" class="btn btn-xs">重置</button>
+          <button id="scopeSidebarToggleBtn" type="button" class="btn btn-xs" title="展开/收起右侧实时数值栏">数值栏</button>
+          <button id="scopeTrigBadgeBtn" type="button" class="btn btn-xs" title="Arm 触发">触发</button>
+          <span class="scope-sep"></span>
+          <button id="scopeRecordBtn" type="button" class="btn btn-xs btn-danger">● 录制 CSV</button>
+          <span id="scopeRecordInfo" class="small muted mono"></span>
+          <button id="scopeBlackboxArmBtn" type="button" class="btn btn-xs">黑匣子</button>
+          <button id="scopeBlackboxDumpBtn" type="button" class="btn btn-xs">导出</button>
+        </div>
+
+        <div class="scope-stage-split">
+          <div class="scope-plot-wrap">
+            <div id="scope-plot" class="scope-plot-grid"></div>
+            <div id="scope-empty" class="scope-empty">
+              <span>连接演示波形或串口，右键画布打开 Axon 全部绘图功能（分栏 / 光标 / 触发 / FFT / XY / 数学通道）</span>
+            </div>
+          </div>
+          <aside id="scope-value-sidebar" class="scope-value-sidebar" aria-label="实时数值与图例">
+            <div class="sv-head"><span>LIVE VALUES</span><span class="muted tiny">只读</span></div>
+            <div id="scope-value-list" class="sv-list"></div>
+          </aside>
+        </div>
+
+        <div id="scope-context-menu" class="scope-context-menu hidden"></div>
+      </section>
+
+      <dialog id="scopeDisambigDialog" closedby="any">
+        <div class="dialog-head"><strong>选择同名变量候选</strong></div>
+        <div class="dialog-body">
+          <p class="small muted">检测到多个编译单元存在同名变量，请选择目标候选：</p>
+          <div id="scopeDisambigList" class="scope-list"></div>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" class="btn btn-xs" onclick="this.closest('dialog').close()">取消</button>
+        </div>
+      </dialog>
     </main>
 
     <!-- Right Live Watch Sidebar (ONLY visible in Debug mode!) -->
@@ -1853,6 +1956,8 @@
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/xterm-addon-fit.js"></script>
   <script src="/vendor/monaco/monaco.bundle.js"></script>
+  <script src="/vendor/uplot/uPlot.iife.min.js"></script>
+  <script src="/vendor/axon/scope.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

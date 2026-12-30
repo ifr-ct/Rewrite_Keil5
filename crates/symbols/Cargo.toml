@@ -10,5 +10,6 @@ mcu-engine.workspace = true
 object.workspace = true
 gimli.workspace = true
 sha2.workspace = true
+crc32fast.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -190,6 +190,54 @@ pub fn extract_board_identity(file: &object::File<'_>) -> Option<BoardIdentity> 
     None
 }
 
+/// Extract Axon v2.1.0 compatible CRC32 firmware fingerprint from
+/// `g_telemetry_build_stamp` (bytes before the first NUL terminator).
+pub fn extract_axon_fingerprint(file: &object::File<'_>) -> (Option<u32>, String) {
+    for sym in file.symbols() {
+        let Ok(sym_name) = sym.name() else {
+            continue;
+        };
+        if sym_name != "g_telemetry_build_stamp" {
+            continue;
+        }
+        let addr = sym.address();
+        let size = sym.size() as usize;
+        if addr == 0 || size == 0 {
+            continue;
+        }
+        let Some(sec_idx) = sym.section_index() else {
+            continue;
+        };
+        let Ok(section) = file.section_by_index(sec_idx) else {
+            continue;
+        };
+        if section.kind() == object::SectionKind::UninitializedData {
+            continue;
+        }
+        let saddr = section.address();
+        let ssize = section.size();
+        if addr < saddr || addr.saturating_add(size as u64) > saddr.saturating_add(ssize) {
+            continue;
+        }
+        if let Ok(data) = section.data() {
+            let off = (addr - saddr) as usize;
+            let end = (off + size).min(data.len());
+            if end > off {
+                let raw = &data[off..end];
+                let stamp = match raw.iter().position(|&b| b == 0) {
+                    Some(nul) => &raw[..nul],
+                    None => raw,
+                };
+                return (
+                    Some(crc32fast::hash(stamp)),
+                    "CRC32(g_telemetry_build_stamp)".to_string(),
+                );
+            }
+        }
+    }
+    (None, "Missing g_telemetry_build_stamp".to_string())
+}
+
 /// Parse an explicit read-only reference such as `"0x30000000:u32"` or `"tick:u32"`.
 /// Never guesses write width; always marked ReadOnly.
 pub fn parse_explicit_ref(

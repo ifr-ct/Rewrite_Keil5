@@ -1,0 +1,730 @@
+import { $, PALETTE, STUDIO_TOKEN, api, el, logEvent, state } from "../core/state";
+import type { WatchVar } from "../core/types";
+import { getSelectedExpressionForScope } from "../editor/monaco";
+import { openScopeTab } from "../editor/tabs";
+
+interface ScopeChannel {
+  id: string;
+  name: string;
+  qualified_name: string;
+  source_file?: string | null;
+  address: number | null;
+  scalar_type?: string | null;
+  type_name?: string | null;
+  unit: string;
+  color: string;
+  enabled: boolean;
+  status: "bound" | "missing" | "type_changed" | "passive";
+  note?: string | null;
+}
+
+const scopeState = {
+  connected: false,
+  source: "demo",
+  tabOpen: false,
+  recording: false,
+  recordStartedMs: 0,
+  recordTimer: 0,
+  generation: 1,
+  channels: [] as ScopeChannel[],
+  droppedChunks: 0,
+  syncErrors: 0,
+  ws: null as WebSocket | null,
+  axon: null as any,
+  elfPath: "",
+  axonFingerprint: null as number | null,
+  symOffset: 0,
+  symHasMore: false,
+  symChecked: new Map<string, any>(),
+  symItems: [] as any[],
+};
+
+function currentElfPath(): string {
+  return scopeState.elfPath || state.elfPath || state.activeTarget?.artifact_candidates?.[0] || "";
+}
+
+function nextColor(idx: number): string {
+  return PALETTE[idx % PALETTE.length];
+}
+
+function pushSlotsToAxon(): void {
+  if (!scopeState.axon) return;
+  const activeNames = scopeState.channels.filter((c) => c.enabled).map((c) => c.name);
+  scopeState.axon.setSlots(activeNames, scopeState.generation);
+}
+
+function ensureDemoDefaultChannels(): void {
+  if (scopeState.channels.length > 0) return;
+  const defs = [
+    ["target_rpm", "rpm"],
+    ["actual_rpm", "rpm"],
+    ["current_a", "A"],
+    ["duty_pct", "%"],
+  ];
+  scopeState.channels = defs.map(([name, unit], i) => ({
+    id: name,
+    name,
+    qualified_name: name,
+    address: null,
+    unit,
+    color: nextColor(i),
+    enabled: true,
+    status: "passive",
+  }));
+  void syncChannelsToBackend();
+  renderChannelList();
+}
+
+async function syncChannelsToBackend(): Promise<void> {
+  const { json } = await api("/api/telemetry/channels", {
+    method: "POST",
+    body: JSON.stringify({
+      channels: scopeState.channels.map((c) => ({
+        id: c.id,
+        name: c.name,
+        qualified_name: c.qualified_name,
+        source_file: c.source_file || undefined,
+        address: c.address ?? undefined,
+        scalar_type: c.scalar_type || undefined,
+        type_name: c.type_name || undefined,
+        unit: c.unit || "",
+        color: c.color,
+        enabled: c.enabled,
+        status: c.status,
+        note: c.note || undefined,
+      })),
+    }),
+  });
+  if (json.ok) {
+    if (typeof json.data?.generation === "number") {
+      scopeState.generation = json.data.generation;
+    }
+    pushSlotsToAxon();
+  }
+}
+
+function addResolvedChannel(v: {
+  name: string;
+  qualified_name?: string;
+  source_file?: string | null;
+  address?: number | null;
+  scalar_type?: string | null;
+  type_name?: string | null;
+  unit?: string;
+  status?: ScopeChannel["status"];
+}): boolean {
+  const qName = v.qualified_name || v.name;
+  const existing = scopeState.channels.find((c) => c.qualified_name === qName);
+  if (existing) {
+    existing.enabled = true;
+    logEvent(`示波器已存在通道 '${qName}'，已高亮定位。`, "info");
+    renderChannelList();
+    pushSlotsToAxon();
+    return false;
+  }
+  scopeState.channels.push({
+    id: qName,
+    name: v.name,
+    qualified_name: qName,
+    source_file: v.source_file || null,
+    address: v.address ?? null,
+    scalar_type: v.scalar_type || null,
+    type_name: v.type_name || null,
+    unit: v.unit || "",
+    color: nextColor(scopeState.channels.length),
+    enabled: true,
+    status: v.status || (v.address != null ? "bound" : "passive"),
+  });
+  void syncChannelsToBackend();
+  renderChannelList();
+  return true;
+}
+
+export async function addSelectedVarToScope(): Promise<void> {
+  const expr = getSelectedExpressionForScope();
+  if (!expr) {
+    logEvent("请先在编辑器中选中或定位变量名再添加到示波器。", "error");
+    return;
+  }
+  const elf = currentElfPath();
+  if (!elf) {
+    addResolvedChannel({ name: expr, qualified_name: expr, status: "passive" });
+    logEvent(`无 ELF：已按被动通道添加 '${expr}'`, "info");
+    return;
+  }
+  const activeTab = state.openTabs.find((t) => t.path === state.activeTabPath && t.kind !== "scope");
+  const { status, json } = await api("/api/symbols/resolve", {
+    method: "POST",
+    body: JSON.stringify({
+      elf_path: elf,
+      query: expr,
+      source_file: activeTab?.path || undefined,
+    }),
+  });
+  if (status === 409 && json.error?.details?.candidates?.length) {
+    showDisambigDialog(json.error.details.candidates, activeTab?.path || null);
+    return;
+  }
+  if (!json.ok || !json.data) {
+    logEvent(`添加到示波器失败 (${expr}): ${json.error?.message || "未找到"}`, "error");
+    return;
+  }
+  const d = json.data;
+  addResolvedChannel({
+    name: d.name,
+    qualified_name: d.qualified_name,
+    source_file: d.compilation_unit || activeTab?.path || null,
+    address: d.address ?? null,
+    scalar_type: d.scalar_type || null,
+    type_name: d.type_name || null,
+    status: d.address != null ? "bound" : "missing",
+  });
+  logEvent(`已添加到示波器: ${d.qualified_name}`, "ok");
+}
+
+export function addWatchVarToScope(w: WatchVar): void {
+  const qName = w.path || w.name;
+  addResolvedChannel({
+    name: w.name,
+    qualified_name: qName,
+    address: w.address ?? null,
+    scalar_type: w.scalar_type || null,
+    type_name: w.type_name || null,
+    status: w.address != null ? "bound" : "passive",
+  });
+  logEvent(`已从 Watch 添加到示波器: ${qName}`, "ok");
+}
+
+function showDisambigDialog(candidates: any[], sourceFile: string | null): void {
+  const dlg = $("scopeDisambigDialog") as HTMLDialogElement | null;
+  const list = $("scopeDisambigList");
+  if (!dlg || !list) return;
+  list.replaceChildren();
+  for (const c of candidates) {
+    const addr = c.address != null ? `0x${c.address.toString(16).toUpperCase()}` : "none";
+    list.appendChild(
+      el("button", {
+        type: "button",
+        class: "btn btn-xs",
+        style: "text-align:left;justify-content:flex-start",
+        text: `${c.qualified_name}  [${c.scalar_type || c.type_name || "?"} @ ${addr}]`,
+        onclick: () => {
+          addResolvedChannel({
+            name: c.name || c.qualified_name,
+            qualified_name: c.qualified_name,
+            source_file: c.compilation_unit || sourceFile,
+            address: c.address ?? null,
+            scalar_type: c.scalar_type || null,
+            type_name: c.type_name || null,
+            status: c.address != null ? "bound" : "missing",
+          });
+          dlg.close();
+        },
+      }),
+    );
+  }
+  dlg.showModal();
+}
+
+export async function rebindScopeChannelsForElf(elfPath: string): Promise<void> {
+  if (!elfPath) return;
+  scopeState.elfPath = elfPath;
+  const info = $("scopeElfInfo");
+  if (info) info.textContent = elfPath.split(/[\\/]/).pop() || elfPath;
+  if (scopeState.channels.length === 0) return;
+
+  const { json } = await api("/api/telemetry/channels/rebind", {
+    method: "POST",
+    body: JSON.stringify({ elf_path: elfPath }),
+  });
+  if (!json.ok) return;
+  scopeState.axonFingerprint = json.data?.axon_fingerprint ?? null;
+  const fpText = scopeState.axonFingerprint != null
+    ? ` · FP=0x${scopeState.axonFingerprint.toString(16).toUpperCase().padStart(8, "0")}`
+    : "";
+  if (info) info.textContent = `${elfPath.split(/[\\/]/).pop() || elfPath}${fpText}`;
+
+  scopeState.channels = json.data?.channels || [];
+  renderChannelList();
+  pushSlotsToAxon();
+}
+
+export async function loadScopeSymbols(reset = true): Promise<void> {
+  const elf = currentElfPath();
+  const info = $("scopeElfInfo");
+  if (!elf) {
+    if (info) info.textContent = "未选择固件（可点右上加载 AXF）";
+    return;
+  }
+  if (reset) {
+    scopeState.symOffset = 0;
+    scopeState.symItems = [];
+  }
+  const filter = ($("scopeSymSearch") as HTMLInputElement | null)?.value.trim() || "";
+  const { json } = await api("/api/symbols", {
+    method: "POST",
+    body: JSON.stringify({
+      elf_path: elf,
+      filter,
+      ram_only: true,
+      scalar32_only: false,
+      offset: scopeState.symOffset,
+      limit: 100,
+    }),
+  });
+  if (!json.ok) {
+    if (info) info.textContent = `解析失败: ${json.error?.message || "error"}`;
+    return;
+  }
+  const d = json.data;
+  scopeState.axonFingerprint = d.artifact?.axon_fingerprint ?? null;
+  const fpText = scopeState.axonFingerprint != null
+    ? ` · FP=0x${scopeState.axonFingerprint.toString(16).toUpperCase().padStart(8, "0")}`
+    : "";
+  if (info) {
+    info.textContent = `${elf.split(/[\\/]/).pop() || elf} (${d.matched}/${d.total})${fpText}`;
+  }
+  scopeState.symItems = reset ? (d.variables || []) : scopeState.symItems.concat(d.variables || []);
+  scopeState.symOffset = scopeState.symItems.length;
+  scopeState.symHasMore = Boolean(d.has_more);
+  const moreBtn = $("scopeSymLoadMoreBtn");
+  if (moreBtn) moreBtn.hidden = !scopeState.symHasMore;
+  renderSymTree();
+}
+
+function renderSymTreeRow(container: HTMLElement, item: any, depth: number, prefix: string): void {
+  const key = item.path || item.qualified_name || item.name;
+  const row = el("div", { class: "scope-tree-row", style: `padding-inline-start:${4 + depth * 12}px` });
+  const isComposite = Boolean(item.has_children && item.type_id != null && item.address != null);
+  const expandedBox = el("div", { hidden: true });
+
+  if (isComposite) {
+    const expBtn = el("button", {
+      type: "button",
+      class: "btn btn-xs",
+      text: "▸",
+      style: "padding:0 3px",
+      onclick: async () => {
+        if (!expandedBox.hidden) {
+          expandedBox.hidden = true;
+          expBtn.textContent = "▸";
+          return;
+        }
+        expandedBox.hidden = false;
+        expBtn.textContent = "▾";
+        if (expandedBox.childElementCount === 0) {
+          const { json } = await api("/api/symbols/members", {
+            method: "POST",
+            body: JSON.stringify({
+              elf_path: currentElfPath(),
+              type_id: item.type_id,
+              base_address: item.address,
+              prefix: key,
+              deref: false,
+            }),
+          });
+          if (json.ok && Array.isArray(json.data?.members)) {
+            for (const m of json.data.members) {
+              renderSymTreeRow(expandedBox, m, depth + 1, key);
+            }
+          }
+        }
+      },
+    });
+    row.appendChild(expBtn);
+  } else {
+    const chk = el("input", {
+      type: "checkbox",
+      onchange: (e: Event) => {
+        if ((e.target as HTMLInputElement).checked) {
+          scopeState.symChecked.set(key, {
+            name: item.path || item.name,
+            qualified_name: key,
+            source_file: item.compilation_unit || null,
+            address: item.address ?? null,
+            scalar_type: item.scalar_type || null,
+            type_name: item.type_name || null,
+          });
+        } else {
+          scopeState.symChecked.delete(key);
+        }
+      },
+    }) as HTMLInputElement;
+    chk.checked = scopeState.symChecked.has(key);
+    row.appendChild(chk);
+  }
+  const typeLabel = item.scalar_type || item.type_name || (prefix ? "" : "struct");
+  row.appendChild(el("span", { text: item.name, title: key }));
+  row.appendChild(el("span", { class: "muted small", style: "margin-inline-start:auto", text: String(typeLabel) }));
+  container.appendChild(row);
+  if (isComposite) container.appendChild(expandedBox);
+}
+
+function renderSymTree(): void {
+  const tree = $("scopeSymTree");
+  if (!tree) return;
+  tree.replaceChildren();
+  for (const item of scopeState.symItems) {
+    renderSymTreeRow(tree, item, 0, "");
+  }
+}
+
+function renderChannelList(): void {
+  const list = $("scopeChannelList");
+  if (!list) return;
+  list.replaceChildren();
+  scopeState.channels.forEach((ch, idx) => {
+    const badgeCls = ch.status === "bound" ? "ok" : ch.status === "missing" ? "err" : ch.status === "type_changed" ? "warn" : "";
+    const badgeText = ch.status === "bound" ? "OK" : ch.status === "missing" ? "缺" : ch.status === "type_changed" ? "改" : "被";
+    const chk = el("input", {
+      type: "checkbox",
+      onchange: (e: Event) => {
+        ch.enabled = (e.target as HTMLInputElement).checked;
+        void syncChannelsToBackend();
+      },
+    }) as HTMLInputElement;
+    chk.checked = ch.enabled;
+    list.appendChild(
+      el("div", { class: "scope-ch-row", title: ch.note || ch.qualified_name }, [
+        el("span", { class: "muted mono", text: `${idx}` }),
+        el("span", { class: "scope-swatch", style: `background:${ch.color}` }),
+        chk,
+        el("span", { text: ch.name, style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1" }),
+        el("span", { class: `scope-badge ${badgeCls}`, text: badgeText }),
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "×",
+          onclick: () => {
+            scopeState.channels.splice(idx, 1);
+            void syncChannelsToBackend();
+            renderChannelList();
+          },
+        }),
+      ]),
+    );
+  });
+}
+
+async function refreshSerialPorts(): Promise<void> {
+  const sel = $("scopePortSelect") as HTMLSelectElement | null;
+  if (!sel) return;
+  const { json } = await api("/api/telemetry/ports");
+  sel.replaceChildren();
+  const ports = json.ok ? (json.data?.ports || []) : [];
+  if (!ports.length) {
+    sel.appendChild(el("option", { value: "", text: "(无可用串口)" }));
+    return;
+  }
+  for (const p of ports) {
+    sel.appendChild(el("option", { value: p.name, text: `${p.name} - ${p.description}` }));
+  }
+}
+
+function openStatusWs(): void {
+  if (scopeState.ws) {
+    try { scopeState.ws.close(); } catch { /* ignore */ }
+    scopeState.ws = null;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${window.location.host}/api/telemetry/ws?token=${encodeURIComponent(STUDIO_TOKEN)}`);
+  ws.binaryType = "arraybuffer";
+  scopeState.ws = ws;
+  ws.onmessage = (ev) => {
+    if (ev.data instanceof ArrayBuffer) {
+      if (scopeState.tabOpen && scopeState.axon) {
+        scopeState.axon._parsePackets(new Uint8Array(ev.data));
+      }
+      return;
+    }
+    try {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.type === "stats") {
+        scopeState.droppedChunks = msg.dropped_chunks || 0;
+        scopeState.syncErrors = msg.sync_errors || 0;
+        updateConnStatus();
+      } else if (msg.type === "status" && msg.status) {
+        scopeState.connected = Boolean(msg.status.connected);
+        scopeState.recording = Boolean(msg.status.recording);
+        if (typeof msg.status.generation === "number") scopeState.generation = msg.status.generation;
+        updateConnStatus();
+      } else if (msg.type === "blackbox_triggered") {
+        logEvent(`故障黑匣子已触发并保存: ${msg.path}`, "ok");
+      } else if (msg.type === "disconnected") {
+        scopeState.connected = false;
+        updateConnStatus(msg.reason || "已断开");
+        logEvent(`示波器数据中断: ${msg.reason || "disconnected"}`, "error");
+      }
+    } catch { /* ignore */ }
+  };
+}
+
+function updateConnStatus(override?: string): void {
+  const st = $("scopeConnStatus");
+  const btn = $("scopeConnectBtn") as HTMLButtonElement | null;
+  if (btn) btn.textContent = scopeState.connected ? "断开" : "连接";
+  if (st) {
+    const label = override || (scopeState.connected ? `已连接 (${scopeState.source})` : "未连接");
+    st.textContent = `${label} · 丢帧 ${scopeState.droppedChunks} · 同步错 ${scopeState.syncErrors}`;
+  }
+  const recBtn = $("scopeRecordBtn") as HTMLButtonElement | null;
+  if (recBtn) recBtn.textContent = scopeState.recording ? "■ 停止录制" : "● 录制 CSV";
+}
+
+function ensureAxonInstance(): any {
+  if (scopeState.axon) return scopeState.axon;
+  if (typeof window.AxonScopeManager !== "function") {
+    logEvent("AxonScopeManager 未加载。", "error");
+    return null;
+  }
+  scopeState.axon = new window.AxonScopeManager({
+    host: $("scope-plot"),
+    tabsHost: $("scope-page-tabs"),
+    sidebarEl: $("scope-value-sidebar"),
+    sidebarListEl: $("scope-value-list"),
+    sidebarToggleBtn: $("scopeSidebarToggleBtn"),
+    recToggleBtn: null,
+    trigBadgeBtn: $("scopeTrigBadgeBtn"),
+    emptyEl: $("scope-empty"),
+    menuEl: $("scope-context-menu"),
+    token: STUDIO_TOKEN,
+    isStandalone: false,
+  });
+  scopeState.axon.renderPageTabs?.();
+  return scopeState.axon;
+}
+
+async function disconnectTelemetry(): Promise<void> {
+  if (scopeState.recording) {
+    await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
+    scopeState.recording = false;
+    if (scopeState.recordTimer) { window.clearInterval(scopeState.recordTimer); scopeState.recordTimer = 0; }
+    const ri = $("scopeRecordInfo");
+    if (ri) ri.textContent = "";
+  }
+  if (scopeState.connected) {
+    await api("/api/telemetry/disconnect", { method: "POST", body: "{}" });
+    scopeState.connected = false;
+  }
+  if (scopeState.ws) {
+    try { scopeState.ws.close(); } catch { /* ignore */ }
+    scopeState.ws = null;
+  }
+  updateConnStatus();
+}
+
+function clearAxonBuffers(): void {
+  const ax = scopeState.axon;
+  if (!ax) return;
+  if (ax.buffers && typeof ax.buffers.values === "function") {
+    for (const b of ax.buffers.values()) {
+      try {
+        b?.clear?.();
+        b?.ensureChannels?.(ax.slots || []);
+      } catch { /* ignore */ }
+    }
+  }
+  try { ax.latestValues?.clear?.(); } catch { /* ignore */ }
+  try { ax.triggerRuntime?.clear?.(); } catch { /* ignore */ }
+  ax.viewX = null;
+  try { ax.laneY?.clear?.(); } catch { /* ignore */ }
+  ax.dirty = true;
+}
+
+function releaseAxonPlots(): void {
+  const ax = scopeState.axon;
+  if (!ax) return;
+  ax.renderEnabled = false;
+  ax.stageFocused = false;
+  try { ax.stopStream?.(); } catch { /* ignore */ }
+  if (ax.rafId) {
+    window.cancelAnimationFrame(ax.rafId);
+    ax.rafId = 0;
+  }
+  if (Array.isArray(ax.plots)) {
+    for (const u of ax.plots) {
+      try { u?.destroy?.(); } catch { /* ignore */ }
+    }
+    ax.plots = [];
+  }
+  ax.laneEls = [];
+  if (ax.fftPlot) {
+    try { ax.fftPlot.destroy(); } catch { /* ignore */ }
+    ax.fftPlot = null;
+  }
+  clearAxonBuffers();
+  const plotHost = document.getElementById("scope-plot");
+  if (plotHost) plotHost.replaceChildren();
+  const valueList = document.getElementById("scope-value-list");
+  if (valueList) valueList.replaceChildren();
+}
+
+export function initScope(): void {
+  window.__mcuOnAddToScope = () => {
+    void addSelectedVarToScope();
+  };
+  window.__mcuOnScopeTabShown = () => {
+    scopeState.tabOpen = true;
+    const ax = ensureAxonInstance();
+    if (!ax) return;
+    pushSlotsToAxon();
+    ax._renderRightSidebar?.();
+    ax.renderEnabled = true;
+    ax.stageFocused = true;
+    ax.dirty = true;
+    if (!ax.plots?.length) ax._rebuildPlots?.();
+    ax._resizePlotsToHost?.();
+    if (!ax.rafId && typeof ax._tick === "function") {
+      ax.rafId = window.requestAnimationFrame(ax._tick);
+    }
+  };
+  window.__mcuOnScopeTabHidden = () => {
+    if (!scopeState.axon) return;
+    scopeState.axon.renderEnabled = false;
+    scopeState.axon.stageFocused = false;
+  };
+  window.__mcuOnScopeTabClosed = () => {
+    scopeState.tabOpen = false;
+    releaseAxonPlots();
+    void disconnectTelemetry();
+  };
+  window.__mcuOnScopeThemeChange = () => {
+    scopeState.axon?.refreshTheme?.();
+  };
+
+  $("scopeOpenWorkbenchBtn")?.addEventListener("click", () => {
+    openScopeTab();
+    ensureAxonInstance();
+    void loadScopeSymbols(true);
+  });
+  $("scopeSourceSelect")?.addEventListener("change", (e: Event) => {
+    const val = (e.target as HTMLSelectElement).value;
+    const serialRow = $("scopeSerialRow");
+    if (serialRow) serialRow.hidden = val === "demo";
+    if (scopeState.connected) {
+      void disconnectTelemetry();
+    }
+    if (val !== "demo") void refreshSerialPorts();
+  });
+  $("scopeRefreshPortsBtn")?.addEventListener("click", () => void refreshSerialPorts());
+  $("scopeConnectBtn")?.addEventListener("click", async () => {
+    if (scopeState.connected) {
+      await disconnectTelemetry();
+      return;
+    }
+    const sel = ($("scopeSourceSelect") as HTMLSelectElement).value;
+    const source = sel === "demo" ? "demo" : "serial";
+    const mode = sel === "serial_axon" ? "axon_active" : "passive";
+    const port = ($("scopePortSelect") as HTMLSelectElement).value || undefined;
+    const baud = Number(($("scopeBaudSelect") as HTMLSelectElement).value) || 921600;
+    const channel_count = Number(($("scopePassiveChCount") as HTMLInputElement).value) || 4;
+    if (source === "demo") ensureDemoDefaultChannels();
+    scopeState.source = source;
+
+    const { json } = await api("/api/telemetry/connect", {
+      method: "POST",
+      body: JSON.stringify({ source, port, baud, mode, channel_count, demo_hz: 100 }),
+    });
+    if (!json.ok) {
+      logEvent(`示波器连接失败: ${json.error?.message || "error"}`, "error");
+      return;
+    }
+    scopeState.connected = true;
+    if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+    updateConnStatus();
+    openScopeTab();
+    const ax = ensureAxonInstance();
+    if (ax) {
+      clearAxonBuffers();
+      pushSlotsToAxon();
+    }
+    openStatusWs();
+    logEvent(`示波器已连接 (${source}${port ? ` ${port}` : ""})`, "ok");
+  });
+
+  $("scopePushConfigBtn")?.addEventListener("click", async () => {
+    await syncChannelsToBackend();
+    const { json } = await api("/api/telemetry/config/push", { method: "POST", body: "{}" });
+    if (json.ok) logEvent(`已下发 Axon 配置帧 (${json.data.bytes_sent}B)`, "ok");
+    else logEvent(`下发 Axon 配置失败: ${json.error?.message || "error"}`, "error");
+  });
+  $("scopeClearChBtn")?.addEventListener("click", () => {
+    scopeState.channels = [];
+    void syncChannelsToBackend();
+    renderChannelList();
+  });
+  $("scopeLoadElfBtn")?.addEventListener("click", async () => {
+    const { json } = await api("/api/dialog/open", {
+      method: "POST",
+      body: JSON.stringify({ kind: "elf", initial_dir: state.project?.base_dir || undefined }),
+    });
+    if (json.ok && !json.data?.cancelled && json.data?.path) {
+      scopeState.elfPath = json.data.path;
+      await loadScopeSymbols(true);
+      await rebindScopeChannelsForElf(json.data.path);
+    }
+  });
+  $("scopeSymSearchBtn")?.addEventListener("click", () => void loadScopeSymbols(true));
+  $("scopeSymSearch")?.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Enter") void loadScopeSymbols(true);
+  });
+  $("scopeSymLoadMoreBtn")?.addEventListener("click", () => void loadScopeSymbols(false));
+  $("scopeAddCheckedBtn")?.addEventListener("click", () => {
+    let added = 0;
+    for (const v of scopeState.symChecked.values()) {
+      if (addResolvedChannel(v)) added++;
+    }
+    scopeState.symChecked.clear();
+    renderSymTree();
+    logEvent(`已批量添加 ${added} 个变量到示波器`, "ok");
+  });
+
+  $("scopePauseBtn")?.addEventListener("click", () => {
+    scopeState.axon?.toggleFreeze?.();
+  });
+  $("scopeAutoYBtn")?.addEventListener("click", () => {
+    scopeState.axon?.autoFitYOnce?.();
+  });
+  $("scopeResetViewBtn")?.addEventListener("click", () => {
+    scopeState.axon?.resetActiveView?.();
+  });
+  $("scopeTrigBadgeBtn")?.addEventListener("click", () => {
+    scopeState.axon?.armTrigger?.();
+  });
+  $("scopeRecordBtn")?.addEventListener("click", async () => {
+    if (!scopeState.recording) {
+      const { json } = await api("/api/telemetry/record/start", { method: "POST", body: "{}" });
+      if (json.ok) {
+        scopeState.recording = true;
+        scopeState.recordStartedMs = Date.now();
+        if (scopeState.recordTimer) window.clearInterval(scopeState.recordTimer);
+        scopeState.recordTimer = window.setInterval(() => {
+          const ri = $("scopeRecordInfo");
+          if (ri) ri.textContent = `REC ${((Date.now() - scopeState.recordStartedMs) / 1000).toFixed(1)}s`;
+        }, 200);
+        updateConnStatus();
+        logEvent(`开始录制 CSV: ${json.data.path}`, "ok");
+      }
+    } else {
+      const { json } = await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
+      scopeState.recording = false;
+      if (scopeState.recordTimer) { window.clearInterval(scopeState.recordTimer); scopeState.recordTimer = 0; }
+      $("scopeRecordInfo").textContent = "";
+      updateConnStatus();
+      if (json.ok && json.data?.path) {
+        logEvent(`录制完成: ${json.data.path} (${json.data.samples} 帧)`, "ok");
+      }
+    }
+  });
+  $("scopeBlackboxArmBtn")?.addEventListener("click", async () => {
+    const { json } = await api("/api/telemetry/blackbox/arm", {
+      method: "POST",
+      body: JSON.stringify({ channel_index: 0, slope: "rising", threshold: 500 }),
+    });
+    if (json.ok) logEvent("故障黑匣子已布防", "ok");
+  });
+  $("scopeBlackboxDumpBtn")?.addEventListener("click", async () => {
+    const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
+    if (json.ok) logEvent(`黑匣子已导出: ${json.data.path}`, "ok");
+  });
+}

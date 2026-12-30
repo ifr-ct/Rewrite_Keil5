@@ -7,6 +7,7 @@ import { refreshMemoryUsage } from "../project/project";
 import { refreshProbeDropdowns } from "../project/driverSetup";
 import { openTargetOptions } from "../project/options";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
+import { addWatchVarToScope } from "../scope/scope";
 
 export async function refreshLiveStatus(): Promise<void> {
   const { json } = await api("/api/live/status");
@@ -841,7 +842,14 @@ export function renderWatchTable(idx: number, tbodyId: string): void {
 
     const tLabel = formatWatchTypeLabel(w);
     const actionCell = row.depth === 0
-      ? el("td", {}, [
+      ? el("td", { style: "white-space:nowrap" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "📈",
+            title: "添加到示波器",
+            onclick: () => addWatchVarToScope(w),
+          }),
           el("button", {
             type: "button",
             class: "btn btn-xs",

@@ -60,8 +60,8 @@ function buildSnapshot(): GlobalWorkspaceState | null {
     MAX_RECENT_PROJECTS,
   );
   const entry: WorkspaceEntry = {
-    openFiles: state.openTabs.map((t) => t.path),
-    activeFile: state.activeTabPath || null,
+    openFiles: state.openTabs.filter((t) => t.kind !== "scope").map((t) => t.path),
+    activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
     activeTarget: state.activeTarget?.name || null,
     watch1: state.watch1.map((w) => w.path || w.name),
     watch2: state.watch2.map((w) => w.path || w.name),

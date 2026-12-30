@@ -25,6 +25,7 @@ import { refreshProbeDropdowns } from "./driverSetup";
 import { loadGitStatus } from "./git";
 import { loadPacks, renderPacks } from "./packs";
 import { openTargetOptions } from "./options";
+import { rebindScopeChannelsForElf } from "../scope/scope";
 
 export { loadGitStatus, loadPacks, renderPacks };
 
@@ -432,6 +433,7 @@ export function syncTargetArtifactState(): void {
   state.elfPath = firstArtifact;
   if (firstArtifact) {
     loadSymbols();
+    void rebindScopeChannelsForElf(firstArtifact);
   } else {
     $("symTableBody").replaceChildren();
     $("elfMeta").replaceChildren();

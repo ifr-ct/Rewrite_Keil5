@@ -6,6 +6,7 @@ members = [
     "crates/project",
     "crates/probe",
     "crates/live",
+    "crates/telemetry",
     "crates/daemon",
     "crates/cli",
     "crates/desktop",
@@ -23,6 +24,7 @@ mcu-symbols = { path = "crates/symbols" }
 mcu-project = { path = "crates/project" }
 mcu-probe = { path = "crates/probe" }
 mcu-live = { path = "crates/live" }
+mcu-telemetry = { path = "crates/telemetry" }
 mcu-daemon = { path = "crates/daemon" }
 
 serde = { version = "1.0.219", features = ["derive"] }
@@ -36,6 +38,7 @@ quick-xml = "0.37.5"
 regex = "1.13"
 sha2 = "0.10.9"
 crc32fast = "1.4.2"
+serialport = "4.10.1"
 toml = "0.8.23"
 probe-rs = "0.29.0"
 hidapi = { version = "2", default-features = false }
