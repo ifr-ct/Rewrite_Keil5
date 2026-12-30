@@ -108,7 +108,7 @@ export function syncEditorView(jumpLine?: number | null): void {
     if (scopeWb) scopeWb.hidden = false;
     const bcIcon = $("breadcrumbIcon");
     if (bcIcon) bcIcon.hidden = true;
-    $("breadcrumbPath").textContent = "原生示波器 · 实时波形与回放（滚轮缩放 / Shift+滚轮 X / Ctrl+滚轮 Y / 左键拖拽 / 双击光标）";
+    $("breadcrumbPath").textContent = "原生示波器 · 快捷键: / 搜索 | Space 冻结 | R 复位 | A AutoY | D 动态Y | C 清空 | T 触发待机";
     $("editorDirtyHint").textContent = "";
     syncConflictBannerForActiveTab();
     window.__mcuOnScopeTabShown?.();

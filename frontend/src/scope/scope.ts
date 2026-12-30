@@ -1,7 +1,7 @@
 import { $, PALETTE, STUDIO_TOKEN, api, el, logEvent, state } from "../core/state";
 import type { WatchVar } from "../core/types";
 import { getSelectedExpressionForScope } from "../editor/monaco";
-import { openScopeTab } from "../editor/tabs";
+import { SCOPE_TAB_PATH, openScopeTab } from "../editor/tabs";
 
 interface ScopeChannel {
   id: string;
@@ -726,5 +726,63 @@ export function initScope(): void {
   $("scopeBlackboxDumpBtn")?.addEventListener("click", async () => {
     const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
     if (json.ok) logEvent(`黑匣子已导出: ${json.data.path}`, "ok");
+  });
+
+  // Restore Axon keyboard shortcuts while the oscilloscope tab is active.
+  window.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (!scopeState.tabOpen || state.activeTabPath !== SCOPE_TAB_PATH) return;
+    const wb = document.getElementById("scopeWorkbench");
+    if (!wb || wb.hidden) return;
+    if (document.querySelector("dialog[open]")) return;
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const tgt = e.target as HTMLElement | null;
+    if (
+      tgt
+      && (tgt.tagName === "INPUT"
+        || tgt.tagName === "TEXTAREA"
+        || tgt.tagName === "SELECT"
+        || tgt.isContentEditable)
+    ) {
+      return;
+    }
+
+    const ax = scopeState.axon;
+    if (e.key === "/") {
+      e.preventDefault();
+      const sideBtn = document.querySelector('[data-side="side-scope"]') as HTMLElement | null;
+      const sideView = document.getElementById("side-scope");
+      if (sideView?.hidden || document.body.classList.contains("sidebar-hidden")) {
+        sideBtn?.click();
+      }
+      const search = document.getElementById("scopeSymSearch") as HTMLInputElement | null;
+      search?.focus();
+      search?.select();
+      return;
+    }
+    if (!ax) return;
+    if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      ax.toggleFreeze?.();
+      return;
+    }
+    const k = e.key.toLowerCase();
+    if (k === "r") {
+      e.preventDefault();
+      ax.resetActiveView?.();
+    } else if (k === "a") {
+      e.preventDefault();
+      ax.autoFitYOnce?.();
+    } else if (k === "d") {
+      e.preventDefault();
+      const p = ax.activePage?.();
+      if (p) ax.updatePageSetting?.({ dynamicY: !p.dynamicY });
+    } else if (k === "c") {
+      e.preventDefault();
+      ax.clearActivePage?.();
+    } else if (k === "t") {
+      e.preventDefault();
+      const p = ax.activePage?.();
+      if (p?.trigger?.enabled) ax.armTrigger?.();
+    }
   });
 }

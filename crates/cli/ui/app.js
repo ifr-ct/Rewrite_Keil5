@@ -3500,6 +3500,55 @@
       const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
       if (json.ok) logEvent(`\u9ED1\u5323\u5B50\u5DF2\u5BFC\u51FA: ${json.data.path}`, "ok");
     });
+    window.addEventListener("keydown", (e) => {
+      if (!scopeState.tabOpen || state.activeTabPath !== SCOPE_TAB_PATH) return;
+      const wb = document.getElementById("scopeWorkbench");
+      if (!wb || wb.hidden) return;
+      if (document.querySelector("dialog[open]")) return;
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tgt = e.target;
+      if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT" || tgt.isContentEditable)) {
+        return;
+      }
+      const ax = scopeState.axon;
+      if (e.key === "/") {
+        e.preventDefault();
+        const sideBtn = document.querySelector('[data-side="side-scope"]');
+        const sideView = document.getElementById("side-scope");
+        if (sideView?.hidden || document.body.classList.contains("sidebar-hidden")) {
+          sideBtn?.click();
+        }
+        const search = document.getElementById("scopeSymSearch");
+        search?.focus();
+        search?.select();
+        return;
+      }
+      if (!ax) return;
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        ax.toggleFreeze?.();
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === "r") {
+        e.preventDefault();
+        ax.resetActiveView?.();
+      } else if (k === "a") {
+        e.preventDefault();
+        ax.autoFitYOnce?.();
+      } else if (k === "d") {
+        e.preventDefault();
+        const p = ax.activePage?.();
+        if (p) ax.updatePageSetting?.({ dynamicY: !p.dynamicY });
+      } else if (k === "c") {
+        e.preventDefault();
+        ax.clearActivePage?.();
+      } else if (k === "t") {
+        e.preventDefault();
+        const p = ax.activePage?.();
+        if (p?.trigger?.enabled) ax.armTrigger?.();
+      }
+    });
   }
 
   // src/debug/live.ts
@@ -8548,7 +8597,7 @@ Target: ${target || "default"}`)) {
       if (scopeWb) scopeWb.hidden = false;
       const bcIcon2 = $("breadcrumbIcon");
       if (bcIcon2) bcIcon2.hidden = true;
-      $("breadcrumbPath").textContent = "\u539F\u751F\u793A\u6CE2\u5668 \xB7 \u5B9E\u65F6\u6CE2\u5F62\u4E0E\u56DE\u653E\uFF08\u6EDA\u8F6E\u7F29\u653E / Shift+\u6EDA\u8F6E X / Ctrl+\u6EDA\u8F6E Y / \u5DE6\u952E\u62D6\u62FD / \u53CC\u51FB\u5149\u6807\uFF09";
+      $("breadcrumbPath").textContent = "\u539F\u751F\u793A\u6CE2\u5668 \xB7 \u5FEB\u6377\u952E: / \u641C\u7D22 | Space \u51BB\u7ED3 | R \u590D\u4F4D | A AutoY | D \u52A8\u6001Y | C \u6E05\u7A7A | T \u89E6\u53D1\u5F85\u673A";
       $("editorDirtyHint").textContent = "";
       syncConflictBannerForActiveTab();
       window.__mcuOnScopeTabShown?.();
