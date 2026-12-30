@@ -63,6 +63,39 @@ fn file_mtime_ms(path: &Path) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+async fn stat_project_paths(state: &UiState, paths: &[String]) -> Vec<serde_json::Value> {
+    let mut entries = Vec::with_capacity(paths.len());
+    for raw_path in paths {
+        match state.check_read_access(Path::new(raw_path)).await {
+            PathAccess::Allowed(safe_path) => {
+                let exists = safe_path.is_file();
+                let mtime_ms = if exists { file_mtime_ms(&safe_path) } else { None };
+                entries.push(json!({
+                    "path": raw_path,
+                    "exists": exists,
+                    "mtime_ms": mtime_ms,
+                }));
+            }
+            PathAccess::MissingInRoot(_) => {
+                entries.push(json!({
+                    "path": raw_path,
+                    "exists": false,
+                    "mtime_ms": null,
+                }));
+            }
+            PathAccess::OutsideRoot => {
+                entries.push(json!({
+                    "path": raw_path,
+                    "exists": false,
+                    "mtime_ms": null,
+                    "denied": true,
+                }));
+            }
+        }
+    }
+    entries
+}
+
 fn canonicalize_with_missing_tail(target: &Path) -> Option<(PathBuf, bool)> {
     if target.exists() {
         return target.canonicalize().ok().map(|c| (c, true));
@@ -1323,6 +1356,20 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 }
                 Err(e) => write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": e.to_string() } })).await,
             }
+        }
+        ("POST", "/api/project/files/stat") => {
+            #[derive(Deserialize)]
+            struct Req {
+                paths: Vec<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            if req.paths.len() > 256 {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "code": "INVALID_INPUT", "message": "Too many paths (max 256)." } })).await;
+            }
+            let entries = stat_project_paths(&state, &req.paths).await;
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": { "entries": entries } })).await
         }
         ("POST", "/api/project/file/create") => {
             #[derive(Deserialize)]
@@ -4006,5 +4053,51 @@ mod workspace_state_tests {
         assert!(text.contains("\"whitelistPath\""));
         let decoded: GlobalWorkspaceState = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded, ws);
+    }
+
+    #[tokio::test]
+    async fn stat_project_paths_reports_existing_missing_and_outside() {
+        let base = std::env::temp_dir().join(format!(
+            "mcu_ui_stat_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outside_dir = std::env::temp_dir().join(format!(
+            "mcu_ui_stat_outside_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let existing_file = base.join("main.c");
+        std::fs::write(&existing_file, "int main(void) { return 0; }\n").unwrap();
+        let missing_file = base.join("deleted.c");
+        let outside_file = outside_dir.join("secret.c");
+        std::fs::write(&outside_file, "secret\n").unwrap();
+
+        let state = UiState::new("test-pipe".into(), base.clone());
+        let paths = vec![
+            existing_file.to_string_lossy().into_owned(),
+            missing_file.to_string_lossy().into_owned(),
+            outside_file.to_string_lossy().into_owned(),
+        ];
+        let entries = stat_project_paths(&state, &paths).await;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["exists"], true);
+        assert!(entries[0]["mtime_ms"].as_u64().is_some());
+        assert_eq!(entries[1]["exists"], false);
+        assert!(entries[1]["mtime_ms"].is_null());
+        assert!(entries[1].get("denied").is_none());
+        assert_eq!(entries[2]["exists"], false);
+        assert_eq!(entries[2]["denied"], true);
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outside_dir);
     }
 }

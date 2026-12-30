@@ -592,6 +592,8 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 }
 .editor-tab:hover { color:var(--text); }
 .editor-tab .file-kind { color:light-dark(#0064ab,#73bdf7); font-weight:600; }
+.editor-tab.tab-conflict { color: var(--warn); }
+.editor-tab.tab-deleted { color: var(--err); text-decoration: line-through; }
 .editor-tab small { color:var(--muted); }
 .breadcrumb-bar > .toolbar-group { flex-wrap:nowrap; }
 .breadcrumb-path { min-inline-size:0; }

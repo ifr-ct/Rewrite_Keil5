@@ -238,15 +238,37 @@ export async function loadDoctor(): Promise<void> {
   logEvent(`Doctor ready. UV4=${json.tools?.UV4 || "MISSING"}, probes=${probes.length}`);
 }
 
+export interface DiagBannerAction {
+  label: string;
+  onClick: () => void;
+  primary?: boolean;
+}
+
 export function showDiagBanner(
   text: string,
   isWarn: boolean,
   actionLabel?: string | null,
   onAction?: (() => void) | null,
+  extraActions?: DiagBannerAction[] | null,
 ): void {
   const banner = $("editorDiagBanner");
+  delete banner.dataset.kind;
   banner.className = isWarn ? "diag-banner warn small" : "diag-banner small";
   $("editorDiagText").textContent = text;
+  const extra = document.getElementById("editorDiagExtraActions");
+  if (extra) {
+    extra.replaceChildren();
+    if (Array.isArray(extraActions)) {
+      for (const item of extraActions) {
+        extra.appendChild(el("button", {
+          type: "button",
+          class: item.primary ? "btn btn-xs btn-primary" : "btn btn-xs",
+          text: item.label,
+          onclick: item.onClick,
+        }));
+      }
+    }
+  }
   const act = $("editorDiagAction");
   if (actionLabel && typeof onAction === "function") {
     act.textContent = actionLabel;

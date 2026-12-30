@@ -7,6 +7,9 @@ import { indexCppProject } from "../project/project";
 
 let monacoEditor: any = null;
 let monacoDecorations: any = null;
+let monacoDiffEditor: any = null;
+let diffOriginalModel: any = null;
+let diffActiveTabPath: string | null = null;
 let isSyncingModel = false;
 let lastHwBreakpoints: number[] = [];
 let debugContextKey: any = null;
@@ -357,8 +360,61 @@ export function renderBreakpointsList(hwBreakpoints?: number[], details?: any[])
   }
 }
 
+export function closeConflictDiffEditor(): void {
+  if (monacoDiffEditor) {
+    monacoDiffEditor.setModel(null);
+  }
+  if (diffOriginalModel) {
+    diffOriginalModel.dispose();
+    diffOriginalModel = null;
+  }
+  diffActiveTabPath = null;
+  const host = document.getElementById("monacoDiffContainer");
+  if (host) host.hidden = true;
+}
+
+export function openConflictDiffEditor(tab: OpenTab): void {
+  const host = document.getElementById("monacoDiffContainer");
+  if (!host || !window.monaco?.editor || !tab.model || !tab.externalConflict) return;
+  const M = window.monaco;
+  if (!monacoDiffEditor) {
+    monacoDiffEditor = M.editor.createDiffEditor(host, {
+      theme: getMonacoTheme(),
+      automaticLayout: true,
+      renderSideBySide: true,
+      originalEditable: false,
+      readOnly: false,
+      minimap: { enabled: false },
+      fontSize: 13,
+      fontFamily: "var(--font-mono)",
+      scrollBeyondLastLine: false,
+    });
+    const modifiedEditor = monacoDiffEditor.getModifiedEditor();
+    modifiedEditor?.addCommand?.(M.KeyMod.CtrlCmd | M.KeyCode.KeyS, () => commandRegistry.execute("file.save"));
+  }
+  monacoDiffEditor.setModel(null);
+  if (diffOriginalModel) {
+    diffOriginalModel.dispose();
+    diffOriginalModel = null;
+  }
+  diffOriginalModel = M.editor.createModel(
+    tab.externalConflict.diskContent,
+    detectMonacoLanguage(tab.name),
+  );
+  monacoDiffEditor.setModel({
+    original: diffOriginalModel,
+    modified: tab.model,
+  });
+  diffActiveTabPath = tab.path;
+  host.hidden = false;
+  monacoDiffEditor.layout();
+}
+
 export function disposeTabModel(tab: OpenTab | null | undefined): void {
   if (!tab) return;
+  if (diffActiveTabPath === tab.path) {
+    closeConflictDiffEditor();
+  }
   lspClient.didClose(tab);
   if (tab.changeDisposable) {
     tab.changeDisposable.dispose();

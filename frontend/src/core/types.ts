@@ -10,6 +10,13 @@ export interface OpenTab {
   viewState?: any;
   changeDisposable?: any;
   lspVersion?: number;
+  externalConflict?: {
+    diskContent: string;
+    diskEol: "\r\n" | "\n";
+    diskMtimeMs: number | null;
+  } | null;
+  externalDeleted?: boolean;
+  diffMode?: boolean;
 }
 
 export interface WatchVar {

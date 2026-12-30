@@ -7368,6 +7368,265 @@ ${c.author} \xB7 ${c.relative_time}`,
     });
   }
 
+  // src/editor/externalSync.ts
+  var savingPaths = /* @__PURE__ */ new Set();
+  var checkingExternal = false;
+  var trackedProjectConfig = null;
+  function markTabSaving(path) {
+    savingPaths.add(normalizePathKey(path));
+  }
+  function unmarkTabSaving(path) {
+    savingPaths.delete(normalizePathKey(path));
+  }
+  async function reloadTabFromDisk(tab, preloaded) {
+    let content = "";
+    let eol = "\n";
+    let mtimeMs = null;
+    if (preloaded) {
+      content = preloaded.content;
+      eol = preloaded.eol;
+      mtimeMs = preloaded.mtimeMs;
+    } else {
+      const { json } = await api(`/api/project/file?path=${encodeURIComponent(tab.path)}`);
+      if (!json.ok) {
+        logEvent(`Reload failed for ${tab.name}: ${json.error?.message || "error"}`, "error");
+        return false;
+      }
+      const raw = json.data?.content || "";
+      eol = raw.includes("\r\n") ? "\r\n" : "\n";
+      content = raw.replace(/\r\n/g, "\n");
+      mtimeMs = json.data?.mtime_ms ?? null;
+    }
+    tab.eol = eol;
+    tab.content = content;
+    tab.originalContent = content;
+    tab.mtimeMs = mtimeMs;
+    tab.dirty = false;
+    tab.externalConflict = null;
+    tab.externalDeleted = false;
+    tab.diffMode = false;
+    if (tab.model) {
+      setSyncingModel(true);
+      tab.model.setValue(content);
+      setSyncingModel(false);
+      lspClient.didChange(tab);
+    }
+    renderEditorTabs();
+    if (state.activeTabPath === tab.path) {
+      syncEditorView(null);
+    }
+    return true;
+  }
+  async function enterExternalConflict(tab, openDiff) {
+    const { json } = await api(`/api/project/file?path=${encodeURIComponent(tab.path)}`);
+    if (!json.ok) {
+      logEvent(`Cannot read disk version of ${tab.name}: ${json.error?.message || "error"}`, "error");
+      return;
+    }
+    const raw = json.data?.content || "";
+    const diskEol = raw.includes("\r\n") ? "\r\n" : "\n";
+    const diskContent = raw.replace(/\r\n/g, "\n");
+    tab.externalConflict = {
+      diskContent,
+      diskEol,
+      diskMtimeMs: json.data?.mtime_ms ?? null
+    };
+    tab.externalDeleted = false;
+    tab.diffMode = openDiff;
+    renderEditorTabs();
+    if (state.activeTabPath === tab.path) {
+      syncEditorView(null);
+    }
+  }
+  function syncConflictBannerForActiveTab() {
+    const banner = document.getElementById("editorDiagBanner");
+    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
+    if (tab?.externalConflict) {
+      const conflict = tab.externalConflict;
+      showDiagBanner(
+        `${tab.name} \u5728\u5916\u90E8\u88AB\u4FEE\u6539\uFF0C\u5F53\u524D\u6709\u672A\u4FDD\u5B58\u66F4\u6539`,
+        true,
+        tab.diffMode ? "\u9000\u51FA\u5BF9\u6BD4" : "\u5BF9\u6BD4\u5DEE\u5F02",
+        () => {
+          tab.diffMode = !tab.diffMode;
+          renderEditorTabs();
+          syncEditorView(null);
+        },
+        [
+          {
+            label: "\u91C7\u7528\u78C1\u76D8\u7248\u672C",
+            onClick: () => {
+              void reloadTabFromDisk(tab, {
+                content: conflict.diskContent,
+                eol: conflict.diskEol,
+                mtimeMs: conflict.diskMtimeMs
+              });
+            }
+          },
+          {
+            label: "\u8986\u76D6\u4FDD\u5B58\u5230\u78C1\u76D8",
+            primary: true,
+            onClick: () => {
+              void saveTab(tab, true).then((ok) => {
+                if (ok) {
+                  renderEditorTabs();
+                  syncEditorView(null);
+                }
+              });
+            }
+          }
+        ]
+      );
+      if (banner) banner.dataset.kind = "external-conflict";
+      return;
+    }
+    if (tab?.externalDeleted) {
+      showDiagBanner(
+        `${tab.name} \u5DF2\u5728\u5916\u90E8\u88AB\u5220\u9664\uFF08\u5185\u5B58\u5185\u5BB9\u4ECD\u4FDD\u7559\uFF09`,
+        true,
+        "\u91CD\u65B0\u5199\u5165\u78C1\u76D8",
+        () => {
+          void saveTab(tab, true).then((ok) => {
+            if (ok) {
+              renderEditorTabs();
+              syncEditorView(null);
+            }
+          });
+        }
+      );
+      if (banner) banner.dataset.kind = "external-conflict";
+      return;
+    }
+    if (banner && banner.dataset.kind === "external-conflict") {
+      banner.hidden = true;
+      delete banner.dataset.kind;
+    }
+  }
+  async function checkExternalChanges() {
+    if (checkingExternal) return;
+    const tabCandidates = state.openTabs.filter((t2) => !savingPaths.has(normalizePathKey(t2.path)));
+    const projectPath = state.project?.project_path?.trim() || "";
+    if (!tabCandidates.length && !projectPath) return;
+    const paths = tabCandidates.map((t2) => t2.path);
+    const projectKey = projectPath ? normalizePathKey(projectPath) : "";
+    if (projectPath && !paths.some((p) => normalizePathKey(p) === projectKey)) {
+      paths.push(projectPath);
+    }
+    checkingExternal = true;
+    try {
+      const { json } = await api("/api/project/files/stat", {
+        method: "POST",
+        body: JSON.stringify({ paths })
+      });
+      if (!json.ok || !Array.isArray(json.data?.entries)) return;
+      const entryMap = /* @__PURE__ */ new Map();
+      for (const entry of json.data.entries) {
+        entryMap.set(normalizePathKey(entry.path), entry);
+      }
+      if (projectPath) {
+        const pEntry = entryMap.get(projectKey);
+        if (pEntry && !pEntry.denied && pEntry.exists && pEntry.mtime_ms != null) {
+          if (!trackedProjectConfig || normalizePathKey(trackedProjectConfig.path) !== projectKey) {
+            trackedProjectConfig = {
+              path: projectPath,
+              mtimeMs: pEntry.mtime_ms,
+              notifiedMtimeMs: null
+            };
+          } else if (trackedProjectConfig.mtimeMs != null && pEntry.mtime_ms !== trackedProjectConfig.mtimeMs && trackedProjectConfig.notifiedMtimeMs !== pEntry.mtime_ms) {
+            trackedProjectConfig.notifiedMtimeMs = pEntry.mtime_ms;
+            const projName = projectPath.split(/[\\/]/).pop() || projectPath;
+            logEvent(`\u5DE5\u7A0B\u914D\u7F6E\u5DF2\u5728\u5916\u90E8\u4FEE\u6539: ${projName}`, "info");
+            showDiagBanner(
+              `\u5DE5\u7A0B\u914D\u7F6E ${projName} \u5DF2\u5728\u5916\u90E8\u4FEE\u6539`,
+              true,
+              "\u91CD\u65B0\u52A0\u8F7D\u5DE5\u7A0B",
+              () => {
+                trackedProjectConfig = null;
+                void inspectProject(projectPath, state.activeTarget?.name);
+              }
+            );
+          }
+        }
+      }
+      let tabsChanged = false;
+      let activeBannerNeedsSync = false;
+      for (const tab of tabCandidates) {
+        const tabKey = normalizePathKey(tab.path);
+        if (savingPaths.has(tabKey)) continue;
+        const entry = entryMap.get(tabKey);
+        if (!entry || entry.denied) continue;
+        if (!entry.exists) {
+          if (!tab.externalDeleted) {
+            tab.externalDeleted = true;
+            tab.dirty = true;
+            tabsChanged = true;
+            if (state.activeTabPath === tab.path) activeBannerNeedsSync = true;
+            logEvent(`\u6587\u4EF6\u5DF2\u5728\u5916\u90E8\u88AB\u5220\u9664\uFF08\u4FDD\u7559\u5185\u5B58\u5185\u5BB9\uFF09: ${tab.name}`, "error");
+          }
+          continue;
+        }
+        if (tab.externalDeleted) {
+          tab.externalDeleted = false;
+          tabsChanged = true;
+          if (state.activeTabPath === tab.path) activeBannerNeedsSync = true;
+        }
+        if (entry.mtime_ms == null || tab.mtimeMs == null || entry.mtime_ms === tab.mtimeMs || tab.externalConflict?.diskMtimeMs === entry.mtime_ms) {
+          continue;
+        }
+        const { json: fileJson } = await api(`/api/project/file?path=${encodeURIComponent(tab.path)}`);
+        if (!fileJson.ok) continue;
+        const raw = fileJson.data?.content || "";
+        const diskEol = raw.includes("\r\n") ? "\r\n" : "\n";
+        const normalized = raw.replace(/\r\n/g, "\n");
+        const diskMtimeMs = fileJson.data?.mtime_ms ?? entry.mtime_ms;
+        if (normalized === tab.content) {
+          tab.mtimeMs = diskMtimeMs;
+          tab.originalContent = normalized;
+          tab.dirty = false;
+          tab.externalConflict = null;
+          tab.diffMode = false;
+          tabsChanged = true;
+          if (state.activeTabPath === tab.path) activeBannerNeedsSync = true;
+          continue;
+        }
+        if (!tab.dirty) {
+          const reloaded = await reloadTabFromDisk(tab, {
+            content: normalized,
+            eol: diskEol,
+            mtimeMs: diskMtimeMs
+          });
+          if (reloaded) {
+            logEvent(`\u5916\u90E8\u5DF2\u66F4\u65B0\u5E76\u81EA\u52A8\u91CD\u8F7D: ${tab.name}`, "info");
+            if (state.activeTabPath === tab.path) {
+              $("editorDirtyHint").textContent = "\u5DF2\u4ECE\u78C1\u76D8\u81EA\u52A8\u91CD\u8F7D";
+            }
+          }
+          continue;
+        }
+        const hadConflict = Boolean(tab.externalConflict);
+        tab.externalConflict = {
+          diskContent: normalized,
+          diskEol,
+          diskMtimeMs
+        };
+        tabsChanged = true;
+        if (!hadConflict) {
+          logEvent(`\u68C0\u6D4B\u5230\u5916\u90E8\u4FEE\u6539\u51B2\u7A81: ${tab.name}`, "error");
+        }
+        if (state.activeTabPath === tab.path) {
+          if (tab.diffMode) {
+            openConflictDiffEditor(tab);
+          }
+          activeBannerNeedsSync = true;
+        }
+      }
+      if (tabsChanged) renderEditorTabs();
+      if (activeBannerNeedsSync) syncConflictBannerForActiveTab();
+    } finally {
+      checkingExternal = false;
+    }
+  }
+
   // src/editor/tabs.ts
   function getCaretContext() {
     const ed = getMonacoEditor();
@@ -7395,11 +7654,14 @@ ${c.author} \xB7 ${c.relative_time}`,
   }
   function syncEditorView(jumpLine) {
     const host = $("monacoContainer");
+    const diffHost = document.getElementById("monacoDiffContainer");
     const empty = $("editorEmptyState");
     const monacoEditor2 = getMonacoEditor();
     const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!tab) {
+      closeConflictDiffEditor();
       if (host) host.hidden = true;
+      if (diffHost) diffHost.hidden = true;
       if (empty) empty.hidden = false;
       if (monacoEditor2) monacoEditor2.setModel(null);
       const bcIcon2 = $("breadcrumbIcon");
@@ -7407,18 +7669,25 @@ ${c.author} \xB7 ${c.relative_time}`,
       $("breadcrumbPath").textContent = "\u6253\u5F00\u5DE6\u4FA7\u5DE5\u7A0B\u6587\u4EF6\u5F00\u59CB\u7F16\u8F91\u4E0E\u6D4F\u89C8";
       $("editorDirtyHint").textContent = "";
       syncEditorDecorations();
+      syncConflictBannerForActiveTab();
       return;
     }
     if (empty) empty.hidden = true;
-    if (host) host.hidden = false;
-    if (monacoEditor2 && tab.model) {
-      if (monacoEditor2.getModel() !== tab.model) {
-        monacoEditor2.setModel(tab.model);
+    if (tab.diffMode && tab.externalConflict && tab.model) {
+      if (host) host.hidden = true;
+      openConflictDiffEditor(tab);
+    } else {
+      closeConflictDiffEditor();
+      if (host) host.hidden = false;
+      if (monacoEditor2 && tab.model) {
+        if (monacoEditor2.getModel() !== tab.model) {
+          monacoEditor2.setModel(tab.model);
+        }
+        if (jumpLine && jumpLine > 0) jumpToLine(jumpLine);
+        else if (tab.viewState) monacoEditor2.restoreViewState(tab.viewState);
+        syncEditorDecorations();
+        monacoEditor2.layout();
       }
-      if (jumpLine && jumpLine > 0) jumpToLine(jumpLine);
-      else if (tab.viewState) monacoEditor2.restoreViewState(tab.viewState);
-      syncEditorDecorations();
-      monacoEditor2.layout();
     }
     const bcIcon = $("breadcrumbIcon");
     if (bcIcon) {
@@ -7428,7 +7697,8 @@ ${c.author} \xB7 ${c.relative_time}`,
       bcIcon.replaceWith(freshIcon);
     }
     $("breadcrumbPath").textContent = displayPath(tab.path);
-    $("editorDirtyHint").textContent = tab.dirty ? "\u672A\u4FDD\u5B58 (Ctrl+S)" : "";
+    $("editorDirtyHint").textContent = tab.externalConflict ? "\u5916\u90E8\u4FEE\u6539\u51B2\u7A81" : tab.externalDeleted ? "\u78C1\u76D8\u6587\u4EF6\u5DF2\u5220\u9664" : tab.dirty ? "\u672A\u4FDD\u5B58 (Ctrl+S)" : "";
+    syncConflictBannerForActiveTab();
   }
   function renderEditorTabs() {
     const bar = $("editorTabs");
@@ -7438,8 +7708,14 @@ ${c.author} \xB7 ${c.relative_time}`,
       const active = t2.path === state.activeTabPath;
       const ext = t2.name.split(".").pop()?.toLowerCase();
       const duplicate = state.openTabs.some((other) => other !== t2 && other.name === t2.name);
+      const tabClasses = [
+        "editor-tab",
+        t2.externalConflict ? "tab-conflict" : "",
+        t2.externalDeleted ? "tab-deleted" : ""
+      ].filter(Boolean).join(" ");
+      const tabLabel = t2.externalConflict ? `\u26A0 ${t2.name}` : t2.externalDeleted ? `${t2.name} (\u5DF2\u5220\u9664)` : t2.dirty ? `\u25CF ${t2.name}` : t2.name;
       const item = el("div", {
-        class: "editor-tab",
+        class: tabClasses,
         title: displayPath(t2.path),
         role: "tab",
         "aria-selected": active ? "true" : "false",
@@ -7447,7 +7723,7 @@ ${c.author} \xB7 ${c.relative_time}`,
           if (state.activeTabPath !== t2.path) {
             const cur = state.openTabs.find((x) => x.path === state.activeTabPath);
             if (cur) {
-              if (monacoEditor2 && monacoEditor2.getModel() === cur.model) {
+              if (monacoEditor2 && !cur.diffMode && monacoEditor2.getModel() === cur.model) {
                 cur.viewState = monacoEditor2.saveViewState();
               }
               pushNavHistory(cur.path, getCaretContext().lineNum);
@@ -7460,7 +7736,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         }
       }, [
         createFileIcon(t2.name),
-        el("span", { text: t2.dirty ? `\u25CF ${t2.name}` : t2.name }),
+        el("span", { text: tabLabel }),
         duplicate ? el("small", { text: displayPath(t2.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
         el("button", {
           type: "button",
@@ -7648,50 +7924,52 @@ ${c.author} \xB7 ${c.relative_time}`,
     if (!tab) return false;
     const savedContent = tab.content;
     const diskContent = tab.eol === "\r\n" ? savedContent.replace(/\n/g, "\r\n") : savedContent;
-    const { status, json } = await api("/api/project/file/save", {
-      method: "POST",
-      body: JSON.stringify({
-        path: tab.path,
-        content: diskContent,
-        expected_mtime_ms: tab.mtimeMs ?? void 0,
-        force
-      })
-    });
-    if (status === 409 && json.error?.code === "EXTERNAL_MODIFIED") {
-      const overwrite = window.confirm(`${tab.name} \u5728\u7F16\u8F91\u5668\u5916\u88AB\u4FEE\u6539\u3002
-\u70B9\u51FB\u201C\u786E\u5B9A\u201D\u5F3A\u5236\u8986\u76D6\u4FDD\u5B58\uFF1B\u70B9\u51FB\u201C\u53D6\u6D88\u201D\u4FDD\u7559\u672C\u5730\u7F16\u8F91\u3002`);
-      if (overwrite) return saveTab(tab, true);
-      showDiagBanner(`${tab.name} \u4E0E\u78C1\u76D8\u7248\u672C\u51B2\u7A81`, true, "\u91CD\u65B0\u52A0\u8F7D\u78C1\u76D8\u7248\u672C", async () => {
-        const { json: rj } = await api(`/api/project/file?path=${encodeURIComponent(tab.path)}`);
-        if (rj.ok) {
-          const raw = rj.data.content || "";
-          tab.eol = raw.includes("\r\n") ? "\r\n" : "\n";
-          tab.content = tab.originalContent = raw.replace(/\r\n/g, "\n");
-          tab.mtimeMs = rj.data.mtime_ms ?? null;
-          tab.dirty = false;
-          if (tab.model) {
-            setSyncingModel(true);
-            tab.model.setValue(tab.content);
-            setSyncingModel(false);
-            lspClient.didChange(tab);
-          }
-          $("editorDiagBanner").hidden = true;
-          renderEditorTabs();
-          syncEditorView(null);
-        }
+    markTabSaving(tab.path);
+    try {
+      let { status, json } = await api("/api/project/file/save", {
+        method: "POST",
+        body: JSON.stringify({
+          path: tab.path,
+          content: diskContent,
+          expected_mtime_ms: tab.mtimeMs ?? void 0,
+          force
+        })
       });
-      return false;
+      if (status === 404 && tab.externalDeleted) {
+        const recreated = await api("/api/project/file/create", {
+          method: "POST",
+          body: JSON.stringify({
+            path: tab.path,
+            content: diskContent
+          })
+        });
+        status = recreated.status;
+        json = recreated.json;
+      }
+      if (status === 409 && json.error?.code === "EXTERNAL_MODIFIED") {
+        await enterExternalConflict(tab, true);
+        return false;
+      }
+      if (!json.ok) {
+        logEvent(`Save failed: ${json.error?.message || "error"}`, "error");
+        return false;
+      }
+      tab.originalContent = savedContent;
+      tab.mtimeMs = json.data.mtime_ms ?? tab.mtimeMs;
+      tab.dirty = tab.content !== savedContent;
+      tab.externalConflict = null;
+      tab.externalDeleted = false;
+      tab.diffMode = false;
+      closeConflictDiffEditor();
+      if (state.activeTabPath === tab.path) {
+        syncEditorView(null);
+      }
+      lspClient.didSave(tab);
+      logEvent(`Saved ${tab.name} (${json.data.bytes}B)`, "ok");
+      return true;
+    } finally {
+      unmarkTabSaving(tab.path);
     }
-    if (!json.ok) {
-      logEvent(`Save failed: ${json.error?.message || "error"}`, "error");
-      return false;
-    }
-    tab.originalContent = savedContent;
-    tab.mtimeMs = json.data.mtime_ms ?? tab.mtimeMs;
-    tab.dirty = tab.content !== savedContent;
-    lspClient.didSave(tab);
-    logEvent(`Saved ${tab.name} (${json.data.bytes}B)`, "ok");
-    return true;
   }
   async function saveActiveFile() {
     const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
@@ -7749,6 +8027,9 @@ ${c.author} \xB7 ${c.relative_time}`,
   // src/editor/monaco.ts
   var monacoEditor = null;
   var monacoDecorations = null;
+  var monacoDiffEditor = null;
+  var diffOriginalModel = null;
+  var diffActiveTabPath = null;
   var isSyncingModel = false;
   var lastHwBreakpoints = [];
   var debugContextKey = null;
@@ -8053,8 +8334,59 @@ ${c.author} \xB7 ${c.relative_time}`,
       ]));
     }
   }
+  function closeConflictDiffEditor() {
+    if (monacoDiffEditor) {
+      monacoDiffEditor.setModel(null);
+    }
+    if (diffOriginalModel) {
+      diffOriginalModel.dispose();
+      diffOriginalModel = null;
+    }
+    diffActiveTabPath = null;
+    const host = document.getElementById("monacoDiffContainer");
+    if (host) host.hidden = true;
+  }
+  function openConflictDiffEditor(tab) {
+    const host = document.getElementById("monacoDiffContainer");
+    if (!host || !window.monaco?.editor || !tab.model || !tab.externalConflict) return;
+    const M = window.monaco;
+    if (!monacoDiffEditor) {
+      monacoDiffEditor = M.editor.createDiffEditor(host, {
+        theme: getMonacoTheme(),
+        automaticLayout: true,
+        renderSideBySide: true,
+        originalEditable: false,
+        readOnly: false,
+        minimap: { enabled: false },
+        fontSize: 13,
+        fontFamily: "var(--font-mono)",
+        scrollBeyondLastLine: false
+      });
+      const modifiedEditor = monacoDiffEditor.getModifiedEditor();
+      modifiedEditor?.addCommand?.(M.KeyMod.CtrlCmd | M.KeyCode.KeyS, () => commandRegistry.execute("file.save"));
+    }
+    monacoDiffEditor.setModel(null);
+    if (diffOriginalModel) {
+      diffOriginalModel.dispose();
+      diffOriginalModel = null;
+    }
+    diffOriginalModel = M.editor.createModel(
+      tab.externalConflict.diskContent,
+      detectMonacoLanguage(tab.name)
+    );
+    monacoDiffEditor.setModel({
+      original: diffOriginalModel,
+      modified: tab.model
+    });
+    diffActiveTabPath = tab.path;
+    host.hidden = false;
+    monacoDiffEditor.layout();
+  }
   function disposeTabModel(tab) {
     if (!tab) return;
+    if (diffActiveTabPath === tab.path) {
+      closeConflictDiffEditor();
+    }
     lspClient.didClose(tab);
     if (tab.changeDisposable) {
       tab.changeDisposable.dispose();
@@ -9157,10 +9489,25 @@ ${c.value}
     }
     logEvent(`Doctor ready. UV4=${json.tools?.UV4 || "MISSING"}, probes=${probes.length}`);
   }
-  function showDiagBanner(text, isWarn, actionLabel, onAction) {
+  function showDiagBanner(text, isWarn, actionLabel, onAction, extraActions) {
     const banner = $("editorDiagBanner");
+    delete banner.dataset.kind;
     banner.className = isWarn ? "diag-banner warn small" : "diag-banner small";
     $("editorDiagText").textContent = text;
+    const extra = document.getElementById("editorDiagExtraActions");
+    if (extra) {
+      extra.replaceChildren();
+      if (Array.isArray(extraActions)) {
+        for (const item of extraActions) {
+          extra.appendChild(el("button", {
+            type: "button",
+            class: item.primary ? "btn btn-xs btn-primary" : "btn btn-xs",
+            text: item.label,
+            onclick: item.onClick
+          }));
+        }
+      }
+    }
     const act = $("editorDiagAction");
     if (actionLabel && typeof onAction === "function") {
       act.textContent = actionLabel;
@@ -10318,6 +10665,19 @@ Connected: ${lspClient.ready}`);
         e.returnValue = "";
       }
     });
+    window.addEventListener("focus", () => {
+      void checkExternalChanges();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        void checkExternalChanges();
+      }
+    });
+    window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void checkExternalChanges();
+      }
+    }, 3e3);
   }
   window.mcuStudio = {
     commands: commandRegistry,

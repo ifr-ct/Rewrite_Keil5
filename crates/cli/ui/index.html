@@ -416,6 +416,7 @@
       <div id="editorDiagBanner" class="diag-banner small" hidden>
         <span id="editorDiagText"></span>
         <div class="toolbar-group">
+          <div id="editorDiagExtraActions" class="toolbar-group"></div>
           <button id="editorDiagAction" type="button" class="btn btn-xs" hidden></button>
           <button id="editorDiagClose" type="button" class="tab-close" aria-label="关闭诊断提示">×</button>
         </div>
@@ -423,6 +424,7 @@
       <div class="editor-shell">
         <div id="editorEmptyState" class="editor-empty-state muted">从左侧工程树点击源文件打开，或按 Ctrl+O 打开文件…</div>
         <div id="monacoContainer" class="monaco-host" aria-label="代码编辑器" hidden></div>
+        <div id="monacoDiffContainer" class="monaco-host" aria-label="外部修改差异对比" hidden></div>
       </div>
     </main>
 

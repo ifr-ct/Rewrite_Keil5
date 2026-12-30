@@ -19,6 +19,7 @@ import { highlightPaletteIndex, openPalette, renderPaletteItems } from "./comman
 import { initMonacoEditor, renderBreakpointsList } from "./editor/monaco";
 import { lspClient } from "./editor/lsp";
 import { navHistory, promptGoToLine, renderEditorTabs, syncEditorView } from "./editor/tabs";
+import { checkExternalChanges } from "./editor/externalSync";
 import { hideFindDialog, initFindEvents, isFindDialogOpen, openFindInFilesDialog } from "./editor/find";
 import { initDebugEvents, refreshLiveStatus, startDebugSession } from "./debug/live";
 import { initTraceEvents } from "./debug/trace";
@@ -227,6 +228,20 @@ function initEvents(): void {
       e.returnValue = "";
     }
   });
+
+  window.addEventListener("focus", () => {
+    void checkExternalChanges();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      void checkExternalChanges();
+    }
+  });
+  window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      void checkExternalChanges();
+    }
+  }, 3000);
 }
 
 // Expose plugin extension surface on window

@@ -14,15 +14,23 @@ import type { OpenTab } from "../core/types";
 import { showDiagBanner } from "../core/shell";
 import {
   applyDiagnosticsToTab,
+  closeConflictDiffEditor,
   detectMonacoLanguage,
   disposeTabModel,
   getMonacoEditor,
   isSyncingModelNow,
+  openConflictDiffEditor,
   pathToMonacoUri,
   setSyncingModel,
   syncEditorDecorations,
   unmarkPreviewModel,
 } from "./monaco";
+import {
+  enterExternalConflict,
+  markTabSaving,
+  syncConflictBannerForActiveTab,
+  unmarkTabSaving,
+} from "./externalSync";
 import { lspClient } from "./lsp";
 import { indexCppProject } from "../project/project";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
@@ -55,11 +63,14 @@ export function jumpToLine(lineNo: number, colStart?: number | null, matchLen?: 
 
 export function syncEditorView(jumpLine?: number | null): void {
   const host = $("monacoContainer");
+  const diffHost = document.getElementById("monacoDiffContainer");
   const empty = $("editorEmptyState");
   const monacoEditor = getMonacoEditor();
   const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
   if (!tab) {
+    closeConflictDiffEditor();
     if (host) host.hidden = true;
+    if (diffHost) diffHost.hidden = true;
     if (empty) empty.hidden = false;
     if (monacoEditor) monacoEditor.setModel(null);
     const bcIcon = $("breadcrumbIcon");
@@ -67,18 +78,25 @@ export function syncEditorView(jumpLine?: number | null): void {
     $("breadcrumbPath").textContent = "打开左侧工程文件开始编辑与浏览";
     $("editorDirtyHint").textContent = "";
     syncEditorDecorations();
+    syncConflictBannerForActiveTab();
     return;
   }
   if (empty) empty.hidden = true;
-  if (host) host.hidden = false;
-  if (monacoEditor && tab.model) {
-    if (monacoEditor.getModel() !== tab.model) {
-      monacoEditor.setModel(tab.model);
+  if (tab.diffMode && tab.externalConflict && tab.model) {
+    if (host) host.hidden = true;
+    openConflictDiffEditor(tab);
+  } else {
+    closeConflictDiffEditor();
+    if (host) host.hidden = false;
+    if (monacoEditor && tab.model) {
+      if (monacoEditor.getModel() !== tab.model) {
+        monacoEditor.setModel(tab.model);
+      }
+      if (jumpLine && jumpLine > 0) jumpToLine(jumpLine);
+      else if (tab.viewState) monacoEditor.restoreViewState(tab.viewState);
+      syncEditorDecorations();
+      monacoEditor.layout();
     }
-    if (jumpLine && jumpLine > 0) jumpToLine(jumpLine);
-    else if (tab.viewState) monacoEditor.restoreViewState(tab.viewState);
-    syncEditorDecorations();
-    monacoEditor.layout();
   }
   const bcIcon = $("breadcrumbIcon");
   if (bcIcon) {
@@ -88,7 +106,14 @@ export function syncEditorView(jumpLine?: number | null): void {
     bcIcon.replaceWith(freshIcon);
   }
   $("breadcrumbPath").textContent = displayPath(tab.path);
-  $("editorDirtyHint").textContent = tab.dirty ? "未保存 (Ctrl+S)" : "";
+  $("editorDirtyHint").textContent = tab.externalConflict
+    ? "外部修改冲突"
+    : tab.externalDeleted
+      ? "磁盘文件已删除"
+      : tab.dirty
+        ? "未保存 (Ctrl+S)"
+        : "";
+  syncConflictBannerForActiveTab();
 }
 
 export function renderEditorTabs(): void {
@@ -99,8 +124,20 @@ export function renderEditorTabs(): void {
     const active = t.path === state.activeTabPath;
     const ext = t.name.split(".").pop()?.toLowerCase();
     const duplicate = state.openTabs.some((other) => other !== t && other.name === t.name);
+    const tabClasses = [
+      "editor-tab",
+      t.externalConflict ? "tab-conflict" : "",
+      t.externalDeleted ? "tab-deleted" : "",
+    ].filter(Boolean).join(" ");
+    const tabLabel = t.externalConflict
+      ? `⚠ ${t.name}`
+      : t.externalDeleted
+        ? `${t.name} (已删除)`
+        : t.dirty
+          ? `● ${t.name}`
+          : t.name;
     const item = el("div", {
-      class: "editor-tab",
+      class: tabClasses,
       title: displayPath(t.path),
       role: "tab",
       "aria-selected": active ? "true" : "false",
@@ -108,7 +145,7 @@ export function renderEditorTabs(): void {
         if (state.activeTabPath !== t.path) {
           const cur = state.openTabs.find((x) => x.path === state.activeTabPath);
           if (cur) {
-            if (monacoEditor && monacoEditor.getModel() === cur.model) {
+            if (monacoEditor && !cur.diffMode && monacoEditor.getModel() === cur.model) {
               cur.viewState = monacoEditor.saveViewState();
             }
             pushNavHistory(cur.path, getCaretContext().lineNum);
@@ -121,7 +158,7 @@ export function renderEditorTabs(): void {
       },
     }, [
       createFileIcon(t.name),
-      el("span", { text: t.dirty ? `● ${t.name}` : t.name }),
+      el("span", { text: tabLabel }),
       duplicate ? el("small", { text: displayPath(t.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
       el("button", {
         type: "button",
@@ -323,49 +360,52 @@ export async function saveTab(tab: any, force = false): Promise<boolean> {
   if (!tab) return false;
   const savedContent = tab.content;
   const diskContent = tab.eol === "\r\n" ? savedContent.replace(/\n/g, "\r\n") : savedContent;
-  const { status, json } = await api("/api/project/file/save", {
-    method: "POST",
-    body: JSON.stringify({
-      path: tab.path,
-      content: diskContent,
-      expected_mtime_ms: tab.mtimeMs ?? undefined,
-      force,
-    }),
-  });
-  if (status === 409 && json.error?.code === "EXTERNAL_MODIFIED") {
-    const overwrite = window.confirm(`${tab.name} 在编辑器外被修改。\n点击“确定”强制覆盖保存；点击“取消”保留本地编辑。`);
-    if (overwrite) return saveTab(tab, true);
-    showDiagBanner(`${tab.name} 与磁盘版本冲突`, true, "重新加载磁盘版本", async () => {
-      const { json: rj } = await api(`/api/project/file?path=${encodeURIComponent(tab.path)}`);
-      if (rj.ok) {
-        const raw = rj.data.content || "";
-        tab.eol = raw.includes("\r\n") ? "\r\n" : "\n";
-        tab.content = tab.originalContent = raw.replace(/\r\n/g, "\n");
-        tab.mtimeMs = rj.data.mtime_ms ?? null;
-        tab.dirty = false;
-        if (tab.model) {
-          setSyncingModel(true);
-          tab.model.setValue(tab.content);
-          setSyncingModel(false);
-          lspClient.didChange(tab);
-        }
-        $("editorDiagBanner").hidden = true;
-        renderEditorTabs();
-        syncEditorView(null);
-      }
+  markTabSaving(tab.path);
+  try {
+    let { status, json } = await api("/api/project/file/save", {
+      method: "POST",
+      body: JSON.stringify({
+        path: tab.path,
+        content: diskContent,
+        expected_mtime_ms: tab.mtimeMs ?? undefined,
+        force,
+      }),
     });
-    return false;
+    if (status === 404 && tab.externalDeleted) {
+      const recreated = await api("/api/project/file/create", {
+        method: "POST",
+        body: JSON.stringify({
+          path: tab.path,
+          content: diskContent,
+        }),
+      });
+      status = recreated.status;
+      json = recreated.json;
+    }
+    if (status === 409 && json.error?.code === "EXTERNAL_MODIFIED") {
+      await enterExternalConflict(tab, true);
+      return false;
+    }
+    if (!json.ok) {
+      logEvent(`Save failed: ${json.error?.message || "error"}`, "error");
+      return false;
+    }
+    tab.originalContent = savedContent;
+    tab.mtimeMs = json.data.mtime_ms ?? tab.mtimeMs;
+    tab.dirty = tab.content !== savedContent;
+    tab.externalConflict = null;
+    tab.externalDeleted = false;
+    tab.diffMode = false;
+    closeConflictDiffEditor();
+    if (state.activeTabPath === tab.path) {
+      syncEditorView(null);
+    }
+    lspClient.didSave(tab);
+    logEvent(`Saved ${tab.name} (${json.data.bytes}B)`, "ok");
+    return true;
+  } finally {
+    unmarkTabSaving(tab.path);
   }
-  if (!json.ok) {
-    logEvent(`Save failed: ${json.error?.message || "error"}`, "error");
-    return false;
-  }
-  tab.originalContent = savedContent;
-  tab.mtimeMs = json.data.mtime_ms ?? tab.mtimeMs;
-  tab.dirty = tab.content !== savedContent;
-  lspClient.didSave(tab);
-  logEvent(`Saved ${tab.name} (${json.data.bytes}B)`, "ok");
-  return true;
 }
 
 export async function saveActiveFile(): Promise<void> {
