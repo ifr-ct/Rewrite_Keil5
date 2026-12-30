@@ -2733,14 +2733,21 @@
       }
     }
     $("optStatusMsg").textContent = "\u4FDD\u5B58\u4E2D\u2026";
-    const { json } = await api("/api/project/options/save", {
-      method: "POST",
-      body: JSON.stringify({ path: updated.project_path, options: updated })
-    });
+    markTabSaving(updated.project_path);
+    let json;
+    try {
+      ({ json } = await api("/api/project/options/save", {
+        method: "POST",
+        body: JSON.stringify({ path: updated.project_path, options: updated })
+      }));
+    } finally {
+      unmarkTabSaving(updated.project_path);
+    }
     if (!json.ok) {
       $("optStatusMsg").textContent = `\u4FDD\u5B58\u5931\u8D25: ${json.error?.message || "error"}`;
       return;
     }
+    markProjectConfigSaved();
     if (json.data?.project) {
       state.project = json.data.project;
       state.activeTarget = (state.project.targets || []).find((t2) => t2.name === updated.target_name) || state.project.targets?.[0] || null;
@@ -6684,6 +6691,29 @@ ${c.author} \xB7 ${c.relative_time}`,
       targetSwitchInFlight = false;
     }
   }
+  var projectLoadHideTimer = 0;
+  function setProjectLoadProgress(percent, label = "") {
+    const bar = document.getElementById("projectLoadProgress");
+    const fill = document.getElementById("projectLoadFill");
+    const text = document.getElementById("projectLoadLabel");
+    if (!bar) return;
+    if (projectLoadHideTimer) {
+      window.clearTimeout(projectLoadHideTimer);
+      projectLoadHideTimer = 0;
+    }
+    if (percent === null) {
+      bar.hidden = true;
+      bar.setAttribute("aria-valuenow", "0");
+      if (fill) fill.style.width = "0%";
+      if (text) text.textContent = "";
+      return;
+    }
+    const p = Math.max(0, Math.min(100, Math.round(percent)));
+    bar.hidden = false;
+    bar.setAttribute("aria-valuenow", String(p));
+    if (fill) fill.style.width = `${p}%`;
+    if (text) text.textContent = label;
+  }
   async function inspectProject(path, target) {
     if (!path.trim()) return;
     if (inspectProjectInFlight) {
@@ -6730,12 +6760,14 @@ ${c.author} \xB7 ${c.relative_time}`,
         confirmedDebugClose = true;
       }
       const saved = getSavedWorkspace(path);
+      setProjectLoadProgress(15, "\u6B63\u5728\u89E3\u6790\u5DE5\u7A0B\u914D\u7F6E\u2026");
       logEvent(`Inspecting project: ${path}`);
       const { json } = await api("/api/project/inspect", {
         method: "POST",
         body: JSON.stringify({ path: path.trim(), target: target || void 0 })
       });
       if (!json.ok) {
+        setProjectLoadProgress(null);
         logEvent(`Inspect failed: ${json.error?.message || "unknown"}`, "error");
         return;
       }
@@ -6782,7 +6814,9 @@ ${c.author} \xB7 ${c.relative_time}`,
           return;
         }
       }
+      setProjectLoadProgress(45, "\u6B63\u5728\u5237\u65B0\u5DE5\u7A0B\u6811\u4E0E\u76EE\u6807\u914D\u7F6E\u2026");
       state.project = json.data;
+      markProjectConfigSaved();
       state.runConfig.whitelist_path = saved?.whitelistPath || "";
       state.svdPath = "";
       state.svdRegisters = [];
@@ -6799,8 +6833,10 @@ ${c.author} \xB7 ${c.relative_time}`,
       renderProjectTree();
       loadPacks();
       loadGitStatus();
+      setProjectLoadProgress(70, "\u6B63\u5728\u52A0\u8F7D\u7B26\u53F7\u4E0E\u5185\u5B58\u5206\u5E03\u2026");
       syncTargetArtifactState();
       await refreshMemoryUsage();
+      setProjectLoadProgress(90, "\u6B63\u5728\u6062\u590D\u5DE5\u4F5C\u533A\u2026");
       const shouldRestore = isSwitching || !prevPath && state.openTabs.length === 0 && state.watch1.length === 0 && state.watch2.length === 0;
       if (shouldRestore) {
         const entry = getSavedWorkspace(state.project.project_path);
@@ -6816,11 +6852,14 @@ ${c.author} \xB7 ${c.relative_time}`,
         });
       }
       scheduleSaveWorkspaceMemory();
+      setProjectLoadProgress(100, "\u5DE5\u7A0B\u52A0\u8F7D\u5B8C\u6210");
+      projectLoadHideTimer = window.setTimeout(() => setProjectLoadProgress(null), 280);
       logEvent(`Loaded ${state.project.targets?.length || 0} target(s).`, "ok");
       indexCppProject(false);
       lspClient.connect(state.project.project_path, state.activeTarget?.name);
     } finally {
       inspectProjectInFlight = false;
+      if (!projectLoadHideTimer) setProjectLoadProgress(null);
     }
   }
   async function indexCppProject(force) {
@@ -7378,6 +7417,14 @@ ${c.author} \xB7 ${c.relative_time}`,
   function unmarkTabSaving(path) {
     savingPaths.delete(normalizePathKey(path));
   }
+  function markProjectConfigSaved() {
+    trackedProjectConfig = null;
+    const banner = document.getElementById("editorDiagBanner");
+    if (banner && banner.dataset.kind === "external-project-config") {
+      banner.hidden = true;
+      delete banner.dataset.kind;
+    }
+  }
   async function reloadTabFromDisk(tab, preloaded) {
     let content = "";
     let eol = "\n";
@@ -7523,7 +7570,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       for (const entry of json.data.entries) {
         entryMap.set(normalizePathKey(entry.path), entry);
       }
-      if (projectPath) {
+      if (projectPath && !savingPaths.has(projectKey)) {
         const pEntry = entryMap.get(projectKey);
         if (pEntry && !pEntry.denied && pEntry.exists && pEntry.mtime_ms != null) {
           if (!trackedProjectConfig || normalizePathKey(trackedProjectConfig.path) !== projectKey) {
@@ -7541,10 +7588,12 @@ ${c.author} \xB7 ${c.relative_time}`,
               true,
               "\u91CD\u65B0\u52A0\u8F7D\u5DE5\u7A0B",
               () => {
-                trackedProjectConfig = null;
+                markProjectConfigSaved();
                 void inspectProject(projectPath, state.activeTarget?.name);
               }
             );
+            const banner = document.getElementById("editorDiagBanner");
+            if (banner) banner.dataset.kind = "external-project-config";
           }
         }
       }

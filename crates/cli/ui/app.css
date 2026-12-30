@@ -594,6 +594,30 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 .editor-tab .file-kind { color:light-dark(#0064ab,#73bdf7); font-weight:600; }
 .editor-tab.tab-conflict { color: var(--warn); }
 .editor-tab.tab-deleted { color: var(--err); text-decoration: line-through; }
+
+/* Project loading progress strip */
+.project-load-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  background: var(--surface-alt);
+  border-block-end: 1px solid var(--border);
+}
+.project-load-progress[hidden] { display: none; }
+.project-load-track {
+  flex: 1;
+  block-size: 3px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.project-load-fill {
+  inline-size: 0%;
+  block-size: 100%;
+  background: var(--accent);
+  transition: inline-size 0.18s ease, width 0.18s ease;
+}
 .editor-tab small { color:var(--muted); }
 .breadcrumb-bar > .toolbar-group { flex-wrap:nowrap; }
 .breadcrumb-path { min-inline-size:0; }

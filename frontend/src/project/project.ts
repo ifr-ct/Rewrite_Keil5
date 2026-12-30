@@ -16,6 +16,7 @@ import { refreshProbeDropdowns } from "./driverSetup";
 import { loadGitStatus } from "./git";
 import { loadPacks, renderPacks } from "./packs";
 import { openTargetOptions } from "./options";
+import { markProjectConfigSaved } from "../editor/externalSync";
 
 export { loadGitStatus, loadPacks, renderPacks };
 
@@ -469,6 +470,31 @@ export async function switchActiveTarget(nextTargetName: string): Promise<boolea
   }
 }
 
+let projectLoadHideTimer = 0;
+
+function setProjectLoadProgress(percent: number | null, label = ""): void {
+  const bar = document.getElementById("projectLoadProgress");
+  const fill = document.getElementById("projectLoadFill");
+  const text = document.getElementById("projectLoadLabel");
+  if (!bar) return;
+  if (projectLoadHideTimer) {
+    window.clearTimeout(projectLoadHideTimer);
+    projectLoadHideTimer = 0;
+  }
+  if (percent === null) {
+    bar.hidden = true;
+    bar.setAttribute("aria-valuenow", "0");
+    if (fill) fill.style.width = "0%";
+    if (text) text.textContent = "";
+    return;
+  }
+  const p = Math.max(0, Math.min(100, Math.round(percent)));
+  bar.hidden = false;
+  bar.setAttribute("aria-valuenow", String(p));
+  if (fill) fill.style.width = `${p}%`;
+  if (text) text.textContent = label;
+}
+
 export async function inspectProject(path: string, target?: string): Promise<void> {
   if (!path.trim()) return;
   if (inspectProjectInFlight) {
@@ -517,12 +543,14 @@ export async function inspectProject(path: string, target?: string): Promise<voi
     }
 
     const saved = getSavedWorkspace(path);
+    setProjectLoadProgress(15, "正在解析工程配置…");
     logEvent(`Inspecting project: ${path}`);
     const { json } = await api("/api/project/inspect", {
       method: "POST",
       body: JSON.stringify({ path: path.trim(), target: target || undefined }),
     });
     if (!json.ok) {
+      setProjectLoadProgress(null);
       logEvent(`Inspect failed: ${json.error?.message || "unknown"}`, "error");
       return;
     }
@@ -574,7 +602,9 @@ export async function inspectProject(path: string, target?: string): Promise<voi
         return;
       }
     }
+    setProjectLoadProgress(45, "正在刷新工程树与目标配置…");
     state.project = json.data;
+    markProjectConfigSaved();
     state.runConfig.whitelist_path = saved?.whitelistPath || "";
     state.svdPath = "";
     state.svdRegisters = [];
@@ -593,8 +623,10 @@ export async function inspectProject(path: string, target?: string): Promise<voi
     renderProjectTree();
     loadPacks();
     loadGitStatus();
+    setProjectLoadProgress(70, "正在加载符号与内存分布…");
     syncTargetArtifactState();
     await refreshMemoryUsage();
+    setProjectLoadProgress(90, "正在恢复工作区…");
     const shouldRestore = isSwitching || (!prevPath && state.openTabs.length === 0 && state.watch1.length === 0 && state.watch2.length === 0);
     if (shouldRestore) {
       const entry = getSavedWorkspace(state.project.project_path);
@@ -610,11 +642,14 @@ export async function inspectProject(path: string, target?: string): Promise<voi
       });
     }
     scheduleSaveWorkspaceMemory();
+    setProjectLoadProgress(100, "工程加载完成");
+    projectLoadHideTimer = window.setTimeout(() => setProjectLoadProgress(null), 280);
     logEvent(`Loaded ${state.project.targets?.length || 0} target(s).`, "ok");
     indexCppProject(false);
     lspClient.connect(state.project.project_path, state.activeTarget?.name);
   } finally {
     inspectProjectInFlight = false;
+    if (!projectLoadHideTimer) setProjectLoadProgress(null);
   }
 }
 

@@ -33,6 +33,15 @@ export function resetProjectConfigTracking(): void {
   trackedProjectConfig = null;
 }
 
+export function markProjectConfigSaved(): void {
+  trackedProjectConfig = null;
+  const banner = document.getElementById("editorDiagBanner");
+  if (banner && banner.dataset.kind === "external-project-config") {
+    banner.hidden = true;
+    delete banner.dataset.kind;
+  }
+}
+
 export async function reloadTabFromDisk(
   tab: OpenTab,
   preloaded?: { content: string; eol: "\r\n" | "\n"; mtimeMs: number | null },
@@ -195,7 +204,7 @@ export async function checkExternalChanges(): Promise<void> {
     }
 
     // Track project configuration file external modification.
-    if (projectPath) {
+    if (projectPath && !savingPaths.has(projectKey)) {
       const pEntry = entryMap.get(projectKey);
       if (pEntry && !pEntry.denied && pEntry.exists && pEntry.mtime_ms != null) {
         if (!trackedProjectConfig || normalizePathKey(trackedProjectConfig.path) !== projectKey) {
@@ -217,10 +226,12 @@ export async function checkExternalChanges(): Promise<void> {
             true,
             "重新加载工程",
             () => {
-              trackedProjectConfig = null;
+              markProjectConfigSaved();
               void inspectProject(projectPath, state.activeTarget?.name);
             },
           );
+          const banner = document.getElementById("editorDiagBanner");
+          if (banner) banner.dataset.kind = "external-project-config";
         }
       }
     }
