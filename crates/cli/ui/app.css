@@ -596,7 +596,8 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 .editor-tab.tab-deleted { color: var(--err); text-decoration: line-through; }
 
 /* Native Oscilloscope (Stage 1.1-1.5) */
-.scope-side { display: flex; flex-direction: column; gap: 6px; }
+.scope-side { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.scope-side > * { flex-shrink: 0; }
 .scope-row { display: flex; align-items: center; gap: 4px; margin-block-start: 4px; }
 .scope-row select, .scope-row input { min-inline-size: 0; }
 .scope-section-title { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); padding-block-start: 6px; border-block-start: 1px solid var(--border); }

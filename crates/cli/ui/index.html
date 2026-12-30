@@ -408,12 +408,11 @@
           <div class="meta-box small">
             <div class="scope-row">
               <select id="scopeSourceSelect" aria-label="数据源">
-                <option value="demo">演示电机波形 (Demo)</option>
-                <option value="serial_passive">串口被动 JustFloat</option>
-                <option value="serial_axon">串口 Axon 主动下发</option>
+                <option value="serial">串口 (Axon 双向)</option>
+                <option value="udp">UDP (Axon 双向)</option>
               </select>
             </div>
-            <div id="scopeSerialRow" class="scope-row" hidden>
+            <div id="scopeSerialRow" class="scope-row">
               <select id="scopePortSelect" aria-label="串口"></select>
               <button id="scopeRefreshPortsBtn" type="button" class="btn btn-xs" title="刷新串口">↻</button>
               <select id="scopeBaudSelect" aria-label="波特率">
@@ -423,9 +422,13 @@
                 <option value="2000000">2000000</option>
               </select>
             </div>
+            <div id="scopeUdpRow" class="scope-row" hidden style="flex-direction:column;align-items:stretch;gap:4px">
+              <label class="small muted">目标地址 (远端 IP:Port)</label>
+              <input id="scopeUdpRemote" type="text" value="" placeholder="例如 192.168.1.150:9000" title="板端/远端 UDP 目标地址">
+              <label class="small muted">本机监听 (可选，默认自动分配端口)</label>
+              <input id="scopeUdpBind" type="text" value="0.0.0.0:0" placeholder="0.0.0.0:0 或固定端口如 9000" title="本机 UDP 绑定地址，0.0.0.0:0 为自动分配">
+            </div>
             <div class="scope-row">
-              <label class="small muted">通道数</label>
-              <input id="scopePassiveChCount" type="number" min="1" max="32" value="4" style="width:52px">
               <button id="scopeConnectBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">连接</button>
             </div>
             <div id="scopeConnStatus" class="small muted">未连接 · 丢帧 0 · 同步错 0</div>

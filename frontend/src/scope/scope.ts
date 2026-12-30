@@ -20,7 +20,7 @@ interface ScopeChannel {
 
 const scopeState = {
   connected: false,
-  source: "demo",
+  source: "serial",
   tabOpen: false,
   recording: false,
   recordStartedMs: 0,
@@ -51,28 +51,6 @@ function pushSlotsToAxon(): void {
   if (!scopeState.axon) return;
   const activeNames = scopeState.channels.filter((c) => c.enabled).map((c) => c.name);
   scopeState.axon.setSlots(activeNames, scopeState.generation);
-}
-
-function ensureDemoDefaultChannels(): void {
-  if (scopeState.channels.length > 0) return;
-  const defs = [
-    ["target_rpm", "rpm"],
-    ["actual_rpm", "rpm"],
-    ["current_a", "A"],
-    ["duty_pct", "%"],
-  ];
-  scopeState.channels = defs.map(([name, unit], i) => ({
-    id: name,
-    name,
-    qualified_name: name,
-    address: null,
-    unit,
-    color: nextColor(i),
-    enabled: true,
-    status: "passive",
-  }));
-  void syncChannelsToBackend();
-  renderChannelList();
 }
 
 async function syncChannelsToBackend(): Promise<void> {
@@ -389,7 +367,10 @@ function renderChannelList(): void {
         el("span", { class: "muted mono", text: `${idx}` }),
         el("span", { class: "scope-swatch", style: `background:${ch.color}` }),
         chk,
-        el("span", { text: ch.name, style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1" }),
+        el("span", {
+          text: ch.name.includes("::") ? ch.name.split("::").pop()! : ch.name,
+          style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1",
+        }),
         el("span", { class: `scope-badge ${badgeCls}`, text: badgeText }),
         el("button", {
           type: "button",
@@ -459,13 +440,14 @@ function openStatusWs(): void {
   };
 }
 
-function updateConnStatus(override?: string): void {
+function updateConnStatus(override?: string, isError = false): void {
   const st = $("scopeConnStatus");
   const btn = $("scopeConnectBtn") as HTMLButtonElement | null;
   if (btn) btn.textContent = scopeState.connected ? "断开" : "连接";
   if (st) {
     const label = override || (scopeState.connected ? `已连接 (${scopeState.source})` : "未连接");
-    st.textContent = `${label} · 丢帧 ${scopeState.droppedChunks} · 同步错 ${scopeState.syncErrors}`;
+    st.textContent = isError ? label : `${label} · 丢帧 ${scopeState.droppedChunks} · 同步错 ${scopeState.syncErrors}`;
+    st.style.color = isError ? "var(--err)" : "";
   }
   const recBtn = $("scopeRecordBtn") as HTMLButtonElement | null;
   if (recBtn) recBtn.textContent = scopeState.recording ? "■ 停止录制" : "● 录制 CSV";
@@ -597,56 +579,141 @@ export function initScope(): void {
     ensureAxonInstance();
     void loadScopeSymbols(true);
   });
+  const udpBindInput = $("scopeUdpBind") as HTMLInputElement | null;
+  const udpRemoteInput = $("scopeUdpRemote") as HTMLInputElement | null;
+  try {
+    const savedBind = localStorage.getItem("mcu-scope-udp-bind");
+    const savedRemote = localStorage.getItem("mcu-scope-udp-remote");
+    if (udpBindInput && savedBind) udpBindInput.value = savedBind;
+    if (udpRemoteInput && savedRemote) udpRemoteInput.value = savedRemote;
+  } catch { /* ignore */ }
+  udpBindInput?.addEventListener("change", () => {
+    try { localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim()); } catch { /* ignore */ }
+  });
+  udpRemoteInput?.addEventListener("change", () => {
+    try { localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim()); } catch { /* ignore */ }
+  });
+
   $("scopeSourceSelect")?.addEventListener("change", (e: Event) => {
     const val = (e.target as HTMLSelectElement).value;
+    const isUdp = val === "udp";
     const serialRow = $("scopeSerialRow");
-    if (serialRow) serialRow.hidden = val === "demo";
+    const udpRow = $("scopeUdpRow");
+    if (serialRow) serialRow.hidden = isUdp;
+    if (udpRow) udpRow.hidden = !isUdp;
     if (scopeState.connected) {
       void disconnectTelemetry();
     }
-    if (val !== "demo") void refreshSerialPorts();
+    if (!isUdp) void refreshSerialPorts();
   });
+  void refreshSerialPorts();
   $("scopeRefreshPortsBtn")?.addEventListener("click", () => void refreshSerialPorts());
   $("scopeConnectBtn")?.addEventListener("click", async () => {
     if (scopeState.connected) {
       await disconnectTelemetry();
       return;
     }
+    const connectBtn = $("scopeConnectBtn") as HTMLButtonElement | null;
     const sel = ($("scopeSourceSelect") as HTMLSelectElement).value;
-    const source = sel === "demo" ? "demo" : "serial";
-    const mode = sel === "serial_axon" ? "axon_active" : "passive";
-    const port = ($("scopePortSelect") as HTMLSelectElement).value || undefined;
+    const isUdp = sel === "udp";
+    const source = isUdp ? "udp" : "serial";
+    const mode = "axon_active";
+    const port = !isUdp ? (($("scopePortSelect") as HTMLSelectElement).value || undefined) : undefined;
     const baud = Number(($("scopeBaudSelect") as HTMLSelectElement).value) || 921600;
-    const channel_count = Number(($("scopePassiveChCount") as HTMLInputElement).value) || 4;
-    if (source === "demo") ensureDemoDefaultChannels();
+    const udp_bind = isUdp ? (($("scopeUdpBind") as HTMLInputElement)?.value.trim() || "0.0.0.0:0") : undefined;
+    const udp_remote = isUdp ? (($("scopeUdpRemote") as HTMLInputElement)?.value.trim() || undefined) : undefined;
+    const channel_count = Math.max(1, scopeState.channels.filter((c) => c.enabled).length);
     scopeState.source = source;
 
-    const { json } = await api("/api/telemetry/connect", {
-      method: "POST",
-      body: JSON.stringify({ source, port, baud, mode, channel_count, demo_hz: 100 }),
-    });
-    if (!json.ok) {
-      logEvent(`示波器连接失败: ${json.error?.message || "error"}`, "error");
-      return;
+    if (connectBtn) {
+      connectBtn.disabled = true;
+      connectBtn.textContent = "连接中…";
     }
-    scopeState.connected = true;
-    if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
-    updateConnStatus();
-    openScopeTab();
-    const ax = ensureAxonInstance();
-    if (ax) {
-      clearAxonBuffers();
-      pushSlotsToAxon();
+    updateConnStatus("正在连接…");
+    try {
+      const { json } = await api("/api/telemetry/connect", {
+        method: "POST",
+        body: JSON.stringify({ source, port, baud, mode, channel_count, udp_bind, udp_remote }),
+      });
+      if (!json.ok) {
+        const errMsg = json.error?.message || "未知错误";
+        updateConnStatus(`连接失败: ${errMsg}`, true);
+        logEvent(`示波器连接失败: ${errMsg}`, "error");
+        return;
+      }
+      scopeState.connected = true;
+      if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+      const realBind = json.data?.udp_bind || udp_bind;
+      const detail = isUdp
+        ? ` ${realBind}${udp_remote ? ` -> ${udp_remote}` : ""}`
+        : port ? ` ${port}` : "";
+      updateConnStatus(`已连接 (${source}${detail})`);
+      openScopeTab();
+      const ax = ensureAxonInstance();
+      if (ax) {
+        clearAxonBuffers();
+        pushSlotsToAxon();
+      }
+      openStatusWs();
+      logEvent(`示波器已连接 (${source}${detail})`, "ok");
+
+      if (scopeState.channels.some((c) => c.enabled && c.address != null)) {
+        await syncChannelsToBackend();
+        const { json: pushJson } = await api("/api/telemetry/config/push", {
+          method: "POST",
+          body: JSON.stringify({
+            elf_path: currentElfPath() || undefined,
+            fingerprint: scopeState.axonFingerprint ?? undefined,
+          }),
+        });
+        if (pushJson.ok) {
+          if (typeof pushJson.data?.generation === "number") {
+            scopeState.generation = pushJson.data.generation;
+            pushSlotsToAxon();
+          }
+          const fpHex = `0x${(pushJson.data?.fingerprint ?? 0).toString(16).toUpperCase().padStart(8, "0")}`;
+          updateConnStatus(`已下发 ${pushJson.data.channel_count} 通道 · FP=${fpHex}`);
+          logEvent(`已自动下发 Axon 配置帧 (${pushJson.data.bytes_sent}B, FP=${fpHex})`, "ok");
+        } else {
+          const msg = pushJson.error?.message || "error";
+          updateConnStatus(`配置下发失败: ${msg}`, true);
+          logEvent(`连接已建立，但自动下发配置失败: ${msg}`, "error");
+        }
+      }
+    } catch (err) {
+      const errMsg = String(err);
+      updateConnStatus(`连接异常: ${errMsg}`, true);
+      logEvent(`示波器连接异常: ${errMsg}`, "error");
+    } finally {
+      if (connectBtn) {
+        connectBtn.disabled = false;
+        connectBtn.textContent = scopeState.connected ? "断开" : "连接";
+      }
     }
-    openStatusWs();
-    logEvent(`示波器已连接 (${source}${port ? ` ${port}` : ""})`, "ok");
   });
 
   $("scopePushConfigBtn")?.addEventListener("click", async () => {
     await syncChannelsToBackend();
-    const { json } = await api("/api/telemetry/config/push", { method: "POST", body: "{}" });
-    if (json.ok) logEvent(`已下发 Axon 配置帧 (${json.data.bytes_sent}B)`, "ok");
-    else logEvent(`下发 Axon 配置失败: ${json.error?.message || "error"}`, "error");
+    const { json } = await api("/api/telemetry/config/push", {
+      method: "POST",
+      body: JSON.stringify({
+        elf_path: currentElfPath() || undefined,
+        fingerprint: scopeState.axonFingerprint ?? undefined,
+      }),
+    });
+    if (json.ok) {
+      if (typeof json.data?.generation === "number") {
+        scopeState.generation = json.data.generation;
+        pushSlotsToAxon();
+      }
+      const fpHex = `0x${(json.data?.fingerprint ?? 0).toString(16).toUpperCase().padStart(8, "0")}`;
+      updateConnStatus(`已下发 ${json.data.channel_count} 通道 · FP=${fpHex} (${json.data.bytes_sent}B)`);
+      logEvent(`已下发 Axon 配置帧 (${json.data.bytes_sent}B, FP=${fpHex})`, "ok");
+    } else {
+      const msg = json.error?.message || "error";
+      updateConnStatus(`下发失败: ${msg}`, true);
+      logEvent(`下发 Axon 配置失败: ${msg}`, "error");
+    }
   });
   $("scopeClearChBtn")?.addEventListener("click", () => {
     scopeState.channels = [];

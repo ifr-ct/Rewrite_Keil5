@@ -2787,6 +2787,10 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 channel_count: usize,
                 #[serde(default = "default_demo_hz")]
                 demo_hz: u32,
+                #[serde(default)]
+                udp_bind: Option<String>,
+                #[serde(default)]
+                udp_remote: Option<String>,
             }
             fn default_demo_src() -> String { "demo".into() }
             fn default_baud() -> u32 { 921_600 }
@@ -2805,6 +2809,8 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                     req.mode,
                     req.channel_count,
                     req.demo_hz,
+                    req.udp_bind,
+                    req.udp_remote,
                 )
                 .await
             {
@@ -2857,14 +2863,52 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             struct Req {
                 #[serde(default)]
                 max_channels: Option<usize>,
+                #[serde(default)]
+                elf_path: Option<String>,
+                #[serde(default)]
+                fingerprint: Option<u32>,
             }
             let req = serde_json::from_slice::<Req>(&body).unwrap_or_default();
+            let mut fp = req.fingerprint;
+            let mut ram_ranges: Vec<(u64, u64)> = Vec::new();
+            if let Some(ref elf) = req.elf_path.filter(|s| !s.trim().is_empty()) {
+                if let Ok(idx) = state.load_symbols_cached(Path::new(elf)).await {
+                    if fp.is_none() {
+                        fp = idx.artifact.axon_fingerprint;
+                    }
+                    for r in &idx.regions {
+                        if matches!(
+                            r.kind,
+                            MemoryRegionKind::LiveSharedRam | MemoryRegionKind::GeneralRam
+                        ) {
+                            ram_ranges.push((r.start, r.end));
+                        }
+                    }
+                }
+            }
+            let extra = if ram_ranges.is_empty() {
+                None
+            } else {
+                Some(ram_ranges.as_slice())
+            };
             match state
                 .telemetry
-                .push_axon_config(req.max_channels.unwrap_or(mcu_telemetry::DEFAULT_MAX_CHANNELS))
+                .push_axon_config(
+                    req.max_channels.unwrap_or(mcu_telemetry::DEFAULT_MAX_CHANNELS),
+                    fp,
+                    extra,
+                )
                 .await
             {
-                Ok(bytes) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "bytes_sent": bytes } })).await,
+                Ok((bytes, used_fp, ch_count)) => write_json(&mut stream, 200, &json!({
+                    "ok": true,
+                    "data": {
+                        "bytes_sent": bytes,
+                        "fingerprint": used_fp,
+                        "channel_count": ch_count,
+                        "generation": state.telemetry.generation(),
+                    }
+                })).await,
                 Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
             }
         }
