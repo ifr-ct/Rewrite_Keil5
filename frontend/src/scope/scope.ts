@@ -650,16 +650,22 @@ async function disconnectTelemetry(): Promise<void> {
 function clearAxonBuffers(): void {
   const ax = scopeState.axon;
   if (!ax) return;
-  if (ax.buffers && typeof ax.buffers.values === "function") {
-    for (const b of ax.buffers.values()) {
+  if (ax.buffers && typeof ax.buffers.entries === "function") {
+    for (const [pageId, b] of ax.buffers.entries()) {
       try {
+        const page = Array.isArray(ax.pages) ? ax.pages.find((p: any) => p.id === pageId) : null;
+        const paths =
+          typeof ax.allChannelPaths === "function" && page
+            ? ax.allChannelPaths(page)
+            : (ax.slots || []);
         b?.clear?.();
-        b?.ensureChannels?.(ax.slots || []);
+        b?.ensureChannels?.(paths);
       } catch { /* ignore */ }
     }
   }
   try { ax.latestValues?.clear?.(); } catch { /* ignore */ }
   try { ax.triggerRuntime?.clear?.(); } catch { /* ignore */ }
+  try { ax._mathRuntime?.clear?.(); } catch { /* ignore */ }
   ax.viewX = null;
   try { ax.laneY?.clear?.(); } catch { /* ignore */ }
   ax.dirty = true;

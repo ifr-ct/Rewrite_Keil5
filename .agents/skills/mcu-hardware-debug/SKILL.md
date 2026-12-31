@@ -22,3 +22,10 @@ description: Hardware debugging, SWD/CMSIS-DAP flashing, and Axon/JustFloat tele
 - Keep UDP and Serial links direct and bidirectional (no local port forwarder or proxy).
 - Verify telemetry changes with:
   `cargo test -p mcu-telemetry` (specifically `virtual_udp_firmware_config_push_and_justfloat_rx`).
+- Windows default timer resolution is 15.625ms (`interval(16ms)` rounds up to 31.25ms / 32Hz ceiling). Keep high-rate stream flush intervals `<= 8ms` combined with immediate data-driven flushes, coalesce WebSocket frame header + payload into a single `write_all` under `TCP_NODELAY`, and keep serial read timeouts low (`<= 5ms`).
+- When diagnosing oscilloscope FPS drops, first measure backend `/api/telemetry/ws` delivery rate (`pkt/s` and `rows/s`) directly with a standalone client before profiling frontend rendering. Separate backend packet cadence, frontend render FPS, and sample rate (`pts/s`), and do not treat background-throttled headless browser FPS as desktop GPU performance.
+
+## 4. Axon Frontend Integration Contracts
+- Use `updateFft({ enabled: false })` and `updateTrigger({ enabled: false })` (not `updatePageSetting`) to tear down active FFT or Trigger views in `AxonScopeManager`.
+- Leave `#scopeTrigBadgeBtn` visibility and text under `AxonScopeManager._syncTrigBadge()` ownership instead of toggling its `hidden` attribute externally.
+- Bridge all required Axon vendor CSS tokens (`--bg-surface`, `--bg-scope`, `--bg-panel-head`, `--border-blue-edge`, `--shadow-menu`) so context submenus stay opaque, and explicitly clear persisted `mathChannels` via `removeMathChannel()` when disabling the Math extension.

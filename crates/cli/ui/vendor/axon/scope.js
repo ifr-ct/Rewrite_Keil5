@@ -866,7 +866,7 @@
         } else if (prevRec.get(p.id) && !p.recording && buf.count > 0) {
           buf.needsGap = true;
         }
-        buf.ensureChannels(this.slots);
+        buf.ensureChannels(this.allChannelPaths(p));
       }
       this.pages = nextPages;
       if (!this.pages.some((p) => p.id === this.activePageId)) {
@@ -933,7 +933,7 @@
       const idx = this.pages.length + 1;
       const page = defaultPageConfig(idx, this.slots, true);
       const buf = new ScopePageBuffer(page.maxPoints);
-      buf.ensureChannels(this.slots);
+      buf.ensureChannels(this.allChannelPaths(page));
       this.pages.push(page);
       this.buffers.set(page.id, buf);
       this.selectPage(page.id);
@@ -1380,7 +1380,7 @@
         const buf = this.buffers.get(p.id);
         if (buf) {
           buf.resize(p.maxPoints);
-          buf.ensureChannels(this.slots);
+          buf.ensureChannels(this.allChannelPaths(p));
         }
       }
       if (patch.autoScroll) this.viewX = null;
@@ -2223,9 +2223,10 @@
           this.generation = gen;
           this.latestValues.clear();
           this.triggerRuntime.clear();
+          this._mathRuntime.clear();
           for (const page of this.pages) {
             const b = this.buffers.get(page.id);
-            if (b) { b.clear(); b.ensureChannels(this.slots); }
+            if (b) { b.clear(); b.ensureChannels(this.allChannelPaths(page)); }
           }
         }
 
@@ -2258,7 +2259,11 @@
                       const dt = Number.isFinite(rt.lastTime) ? (tSec - rt.lastTime) : 0;
                       rt.lastTime = tSec;
                       const mv = rt.fn ? rt.fn(rowScratch, dt, rt.state) : NaN;
-                      const arr = b.cols.get(mPath);
+                      let arr = b.cols.get(mPath);
+                      if (!arr) {
+                        b.ensureChannels(this.allChannelPaths(page));
+                        arr = b.cols.get(mPath);
+                      }
                       if (arr) arr[lastPos] = Number.isFinite(mv) ? mv : NaN;
                       if (Number.isFinite(mv)) this.latestValues.set(mPath, mv);
                     }
