@@ -4378,6 +4378,10 @@ struct WorkspaceEntry {
     watch2: Vec<String>,
     #[serde(default)]
     whitelist_path: Option<String>,
+    #[serde(default)]
+    scope_udp_remote: Option<String>,
+    #[serde(default)]
+    scope_udp_bind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4438,6 +4442,8 @@ mod workspace_state_tests {
                 watch1: vec!["g_speed".into()],
                 watch2: vec!["motor.rpm".into()],
                 whitelist_path: Some("examples/whitelist_wheelleg_safe.toml".into()),
+                scope_udp_remote: Some("192.168.1.150:9000".into()),
+                scope_udp_bind: Some("0.0.0.0:0".into()),
             },
         );
         let text = serde_json::to_string(&ws).unwrap();
@@ -4445,6 +4451,8 @@ mod workspace_state_tests {
         assert!(text.contains("\"openFiles\""));
         assert!(text.contains("\"activeTarget\""));
         assert!(text.contains("\"whitelistPath\""));
+        assert!(text.contains("\"scopeUdpRemote\""));
+        assert!(text.contains("\"scopeUdpBind\""));
         let decoded: GlobalWorkspaceState = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded, ws);
     }

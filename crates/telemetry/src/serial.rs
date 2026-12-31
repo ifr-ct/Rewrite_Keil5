@@ -68,7 +68,7 @@ pub fn open_serial(
     disconnected_flag: Arc<AtomicBool>,
 ) -> Result<SerialHandle, String> {
     let mut port = serialport::new(port_name, baud)
-        .timeout(Duration::from_millis(15))
+        .timeout(Duration::from_millis(4))
         .open()
         .map_err(|e| format!("Failed to open serial port '{port_name}' @ {baud}: {e}"))?;
     let writer_clone = port
@@ -105,56 +105,77 @@ pub fn open_serial(
     })
 }
 
-/// Generates realistic 4-channel motor speed loop step-response JustFloat frames:
-/// CH0: target_rpm (0 -> 1000 step), CH1: actual_rpm (~12% overshoot), CH2: current_a, CH3: duty_pct.
+/// Generates realistic N-channel JustFloat frames paced by wall-clock time so
+/// high sample rates survive Windows' 15.625ms default timer quantization.
+/// CH0..3: motor speed loop step-response (target_rpm, actual_rpm, current_a, duty_pct).
+/// CH4+: distinct phase-shifted multi-frequency waveforms.
 pub fn spawn_demo_stream(
     hz: u32,
+    channel_count: usize,
     tx: mpsc::Sender<Vec<u8>>,
     stop_flag: Arc<AtomicBool>,
 ) {
-    let hz = hz.clamp(10, 1000);
-    let dt = 1.0_f64 / hz as f64;
-    let period_ms = (1000.0 / hz as f64).max(1.0);
+    let hz = hz.clamp(10, 1000) as f64;
+    let channels = channel_count.clamp(1, 255);
+    let dt = 1.0_f64 / hz;
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs_f64(period_ms / 1000.0));
+        let mut interval = tokio::time::interval(Duration::from_millis(8));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut t = 0.0_f64;
+        let start = std::time::Instant::now();
+        let mut emitted: u64 = 0;
+        let mut values = vec![0.0_f32; channels];
         loop {
             interval.tick().await;
             if stop_flag.load(Ordering::Relaxed) {
                 break;
             }
-            let cycle_t = t % 5.0;
-            let (target, step_t) = if cycle_t < 0.5 {
-                (0.0_f64, 0.0_f64)
-            } else {
-                (1000.0_f64, cycle_t - 0.5)
-            };
-            // Underdamped 2nd-order step response (~12% overshoot: zeta ≈ 0.56, wn ≈ 8.5 rad/s)
-            let actual = if step_t <= 0.0 {
-                0.0
-            } else {
-                let zeta = 0.56_f64;
-                let wn = 8.5_f64;
-                let wd = wn * (1.0 - zeta * zeta).sqrt();
-                let env = (-zeta * wn * step_t).exp();
-                let resp = 1.0
-                    - env * ((wd * step_t).cos() + (zeta * wn / wd) * (wd * step_t).sin());
-                target * resp + (t * 23.0).sin() * 2.5
-            };
-            let err = target - actual;
-            let current_a = (err * 0.015 + actual * 0.002).clamp(-15.0, 20.0);
-            let duty_pct = (actual * 0.055 + err * 0.04).clamp(-100.0, 100.0);
-            let frame = encode_justfloat_frame(&[
-                target as f32,
-                actual as f32,
-                current_a as f32,
-                duty_pct as f32,
-            ]);
-            if tx.send(frame).await.is_err() {
+            let elapsed = start.elapsed().as_secs_f64();
+            let target_count = (elapsed * hz).floor() as u64;
+            let due = target_count.saturating_sub(emitted).clamp(1, 64);
+            let frame_bytes = (channels + 1) * 4;
+            let mut chunk = Vec::with_capacity(due as usize * frame_bytes);
+            for _ in 0..due {
+                let t = emitted as f64 * dt;
+                emitted += 1;
+                let cycle_t = t % 5.0;
+                let (target, step_t) = if cycle_t < 0.5 {
+                    (0.0_f64, 0.0_f64)
+                } else {
+                    (1000.0_f64, cycle_t - 0.5)
+                };
+                // Underdamped 2nd-order step response (~12% overshoot: zeta ≈ 0.56, wn ≈ 8.5 rad/s)
+                let actual = if step_t <= 0.0 {
+                    0.0
+                } else {
+                    let zeta = 0.56_f64;
+                    let wn = 8.5_f64;
+                    let wd = wn * (1.0 - zeta * zeta).sqrt();
+                    let env = (-zeta * wn * step_t).exp();
+                    let resp = 1.0
+                        - env * ((wd * step_t).cos() + (zeta * wn / wd) * (wd * step_t).sin());
+                    target * resp + (t * 23.0).sin() * 2.5
+                };
+                let err = target - actual;
+                let current_a = (err * 0.015 + actual * 0.002).clamp(-15.0, 20.0);
+                let duty_pct = (actual * 0.055 + err * 0.04).clamp(-100.0, 100.0);
+
+                if channels > 0 { values[0] = target as f32; }
+                if channels > 1 { values[1] = actual as f32; }
+                if channels > 2 { values[2] = current_a as f32; }
+                if channels > 3 { values[3] = duty_pct as f32; }
+                for ch in 4..channels {
+                    let k = (ch - 3) as f64;
+                    let freq = 0.6 + k * 0.35;
+                    let phase = k * 0.7;
+                    let amp = 120.0 + (k % 4.0) * 80.0;
+                    values[ch] = (amp * (std::f64::consts::TAU * freq * t + phase).sin()
+                        + 18.0 * (std::f64::consts::TAU * (freq * 2.7) * t).cos()) as f32;
+                }
+                chunk.extend_from_slice(&encode_justfloat_frame(&values));
+            }
+            if tx.send(chunk).await.is_err() {
                 break;
             }
-            t += dt;
         }
     });
 }

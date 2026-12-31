@@ -598,11 +598,16 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 /* Native Oscilloscope (Stage 1.1-1.5) */
 .scope-side { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
 .scope-side > * { flex-shrink: 0; }
+.scope-conn-bar { flex: 0 0 auto; padding: 6px 8px; border-block-end: 1px solid var(--border); }
+.scope-pane-actions { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 4px; }
 .scope-row { display: flex; align-items: center; gap: 4px; margin-block-start: 4px; }
 .scope-row select, .scope-row input { min-inline-size: 0; }
 .scope-section-title { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); padding-block-start: 6px; border-block-start: 1px solid var(--border); }
 .scope-list { display: flex; flex-direction: column; gap: 2px; max-block-size: 200px; overflow-y: auto; }
 .scope-tree { max-block-size: 280px; }
+.git-pane-body .scope-list { max-block-size: none; overflow: visible; }
+.scope-symbols-body { overflow: hidden; gap: 4px; }
+.scope-symbols-body .scope-tree { flex: 1 1 0; min-block-size: 0; max-block-size: none; overflow-y: auto; }
 .scope-ch-row, .scope-tree-row { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 4px; border-radius: 3px; }
 .scope-ch-row:hover, .scope-tree-row:hover { background: var(--surface-alt); }
 .scope-swatch { inline-size: 8px; block-size: 8px; border-radius: 2px; flex: none; }
@@ -614,6 +619,13 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 .scope-workbench { flex: 1; min-block-size: 0; display: flex; flex-direction: column; background: var(--bg); }
 .scope-workbench[hidden] { display: none; }
 .scope-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; background: var(--surface-alt); border-block-end: 1px solid var(--border); }
+.scope-ext-wrap { position: relative; display: inline-flex; }
+.scope-ext-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 95; min-inline-size: 186px; padding: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,0.42); display: flex; flex-direction: column; gap: 4px; }
+.scope-ext-menu[hidden] { display: none; }
+.scope-ext-head { font-size: 11px; font-weight: 600; color: var(--muted); padding: 2px 4px 4px; border-block-end: 1px solid var(--border); }
+.scope-ext-opt { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 4px; border-radius: 4px; cursor: pointer; user-select: none; }
+.scope-ext-opt:hover { background: var(--surface-alt); }
+.scope-ext-foot { display: flex; gap: 6px; padding-block-start: 4px; border-block-start: 1px solid var(--border); justify-content: flex-end; }
 .scope-analysis-bar { background: var(--surface); font-size: 11px; }
 .scope-sep { inline-size: 1px; block-size: 16px; background: var(--border); margin-inline: 2px; }
 .scope-lanes-host { flex: 1; min-block-size: 180px; display: flex; flex-direction: column; gap: 4px; padding: 4px; overflow: hidden; }
@@ -623,8 +635,10 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
 .scope-lane-cell .u-wrap { inline-size: 100%; block-size: 100%; }
 .scope-context-menu { position: fixed; z-index: 9999; min-inline-size: 168px; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.35); }
 .scope-context-menu[hidden] { display: none; }
+.scope-context-menu .cm-submenu { background: var(--surface); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,0.42); }
 .scope-context-menu button { text-align: left; border: none; background: transparent; color: var(--text); padding: 4px 8px; border-radius: 3px; font-size: 12px; cursor: pointer; }
 .scope-context-menu button:hover { background: var(--accent); color: #fff; }
+.scope-context-menu .cm-submenu button:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .scope-context-menu hr { border: none; border-block-start: 1px solid var(--border); margin: 3px 0; }
 .scope-cursor-bar { padding: 4px 10px; background: var(--surface-alt); border-block-start: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow-x: auto; }
 .editor-shell[hidden] { display: none; }

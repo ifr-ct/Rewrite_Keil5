@@ -404,7 +404,7 @@
           <span>示波器 (Scope)</span>
           <button id="scopeOpenWorkbenchBtn" type="button" class="btn btn-xs btn-primary">打开波形</button>
         </div>
-        <div class="side-content scope-side">
+        <div class="scope-conn-bar">
           <div class="meta-box small">
             <div class="scope-row">
               <select id="scopeSourceSelect" aria-label="数据源">
@@ -433,30 +433,50 @@
             </div>
             <div id="scopeConnStatus" class="small muted">未连接 · 丢帧 0 · 同步错 0</div>
           </div>
+        </div>
 
-          <div class="scope-section-title">
-            <span>通道列表</span>
-            <span>
-              <button id="scopePushConfigBtn" type="button" class="btn btn-xs" title="向串口下发 Axon 通道配置帧">下发配置</button>
-              <button id="scopeClearChBtn" type="button" class="btn btn-xs">清空</button>
-            </span>
-          </div>
-          <div id="scopeChannelList" class="scope-list"></div>
+        <div id="scopeSidebarPanes" class="git-sidebar-panes">
+          <section id="scopeChannelsPane" class="git-pane" data-open="true" aria-label="通道列表">
+            <div class="git-pane-header">
+              <button id="scopeChannelsToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>通道列表</span>
+              </button>
+              <span class="scope-pane-actions">
+                <button id="scopePushConfigBtn" type="button" class="btn btn-xs" title="向串口下发 Axon 通道配置帧">下发配置</button>
+                <button id="scopeClearChBtn" type="button" class="btn btn-xs">清空</button>
+              </span>
+            </div>
+            <div id="scopeChannelsScroll" class="git-pane-body">
+              <div id="scopeChannelList" class="scope-list"></div>
+            </div>
+          </section>
 
-          <div class="scope-section-title">
-            <span>AXF 全局变量</span>
-            <button id="scopeLoadElfBtn" type="button" class="btn btn-xs">加载 AXF</button>
-          </div>
-          <div id="scopeElfInfo" class="small muted mono">未选择固件</div>
-          <div class="scope-row">
-            <input id="scopeSymSearch" type="search" placeholder="搜索变量…" style="flex:1">
-            <button id="scopeSymSearchBtn" type="button" class="btn btn-xs">搜</button>
-          </div>
-          <div class="scope-row">
-            <button id="scopeAddCheckedBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">添加选中变量</button>
-          </div>
-          <div id="scopeSymTree" class="scope-list scope-tree"></div>
-          <button id="scopeSymLoadMoreBtn" type="button" class="btn btn-xs" hidden>加载更多…</button>
+          <div id="scopePaneSplitter" class="git-pane-splitter" role="separator" aria-orientation="horizontal" aria-label="调整通道列表与全局变量高度"></div>
+
+          <section id="scopeSymbolsPane" class="git-pane git-pane-timeline" data-open="true" aria-label="AXF 全局变量">
+            <div class="git-pane-header">
+              <button id="scopeSymbolsToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>AXF 全局变量</span>
+              </button>
+              <span class="scope-pane-actions">
+                <button id="scopeLoadElfBtn" type="button" class="btn btn-xs">加载 AXF</button>
+              </span>
+            </div>
+            <div id="scopeSymbolsBody" class="git-pane-body scope-symbols-body">
+              <div id="scopeElfInfo" class="small muted mono">未选择固件</div>
+              <div class="scope-row">
+                <input id="scopeSymSearch" type="search" placeholder="搜索变量…" style="flex:1">
+                <button id="scopeSymSearchBtn" type="button" class="btn btn-xs">搜</button>
+              </div>
+              <div class="scope-row">
+                <button id="scopeAddCheckedBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">添加选中变量</button>
+              </div>
+              <div id="scopeSymTree" class="scope-list scope-tree"></div>
+              <button id="scopeSymLoadMoreBtn" type="button" class="btn btn-xs" hidden>加载更多…</button>
+            </div>
+          </section>
         </div>
       </div>
     </aside>
@@ -498,7 +518,22 @@
           <button id="scopeAutoYBtn" type="button" class="btn btn-xs">Auto Y</button>
           <button id="scopeResetViewBtn" type="button" class="btn btn-xs">重置</button>
           <button id="scopeSidebarToggleBtn" type="button" class="btn btn-xs" title="展开/收起右侧实时数值栏">数值栏</button>
-          <button id="scopeTrigBadgeBtn" type="button" class="btn btn-xs" title="Arm 触发">触发</button>
+          <button id="scopeTrigBadgeBtn" type="button" class="btn btn-xs scope-trig-badge hidden" title="Arm 触发"></button>
+          <div class="scope-ext-wrap">
+            <button id="scopeExtBtn" type="button" class="btn btn-xs" title="选择性开启 Axon 高级分析功能">高级功能 ▾</button>
+            <div id="scopeExtMenu" class="scope-ext-menu" hidden>
+              <div class="scope-ext-head">Axon 高级功能</div>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="xy"><span>XY 相图 / 轨迹</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="fft"><span>FFT 频谱分析</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="math"><span>虚拟通道 (Math)</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="stats"><span>数据统计 (STA)</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="trigger"><span>边沿触发 (Trigger)</span></label>
+              <div class="scope-ext-foot">
+                <button id="scopeExtAllOnBtn" type="button" class="btn btn-xs">全开</button>
+                <button id="scopeExtAllOffBtn" type="button" class="btn btn-xs">全关</button>
+              </div>
+            </div>
+          </div>
           <span class="scope-sep"></span>
           <button id="scopeRecordBtn" type="button" class="btn btn-xs btn-danger">● 录制 CSV</button>
           <span id="scopeRecordInfo" class="small muted mono"></span>

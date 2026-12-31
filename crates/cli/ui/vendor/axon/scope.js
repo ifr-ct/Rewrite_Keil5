@@ -1452,6 +1452,7 @@
       const activeSet = new Set(this.pageAllSelectedChannels(p));
       if (!list.length) {
         this.sidebarListEl.innerHTML = '<div class="sv-empty">暂无通道</div>';
+        this._sidebarValNodes = [];
         return;
       }
       this.sidebarListEl.innerHTML = list.map((path) => {
@@ -1464,19 +1465,30 @@
           <span class="sv-val" style="color:${color}" data-sv-path="${escHtml(path)}">${escHtml(this.formatChannelValue(path, val))}</span>
         </div>`;
       }).join('');
+      this._sidebarValNodes = Array.from(this.sidebarListEl.querySelectorAll('[data-sv-path]')).map((el) => ({
+        el,
+        path: el.dataset.svPath,
+        row: el.closest('[data-sv-row]'),
+        lastTxt: el.textContent,
+      }));
     }
 
     _updateSidebarValues() {
       if (!this.sidebarListEl || this.sidebarEl?.classList.contains('collapsed')) return;
-      this.sidebarListEl.querySelectorAll('[data-sv-path]').forEach((el) => {
-        const path = el.dataset.svPath;
-        const v = this.latestValues.get(path);
+      const nodes = this._sidebarValNodes;
+      if (!nodes || !nodes.length) return;
+      for (let i = 0; i < nodes.length; i += 1) {
+        const n = nodes[i];
+        const v = this.latestValues.get(n.path);
         if (v !== undefined) {
-          el.textContent = this.formatChannelValue(path, v);
-          const row = el.closest('[data-sv-row]');
-          if (row) row.title = this.formatChannelTooltip(path, v);
+          const txt = this.formatChannelValue(n.path, v);
+          if (txt !== n.lastTxt) {
+            n.lastTxt = txt;
+            n.el.textContent = txt;
+            if (n.row) n.row.title = this.formatChannelTooltip(n.path, v);
+          }
         }
-      });
+      }
     }
 
     /* ==================== Page Tabs Rendering ==================== */
@@ -2442,33 +2454,42 @@
             },
           ],
           hooks: {
-            setCursor: [(u) => {
-              const top = u.cursor.top;
-              const left = u.cursor.left;
-              const plotH = u.bbox.height / devicePixelRatio;
-              const plotW = u.bbox.width / devicePixelRatio;
-              if (top == null || top < 0 || top > plotH) {
-                yBadge.classList.add('hidden');
-              } else {
-                const yVal = u.posToVal(top, 'y');
-                if (Number.isFinite(yVal)) {
-                  yBadge.textContent = fmtVal(yVal);
-                  yBadge.style.top = `${u.bbox.top / devicePixelRatio + top}px`;
-                  yBadge.classList.remove('hidden');
+            setCursor: [(() => {
+              let lastYHidden = true, lastYText = '', lastYTop = '';
+              let lastXHidden = true, lastXText = '', lastXLeft = '', lastXTop = '';
+              return (u) => {
+                const top = u.cursor.top;
+                const left = u.cursor.left;
+                const plotH = u.bbox.height / devicePixelRatio;
+                const plotW = u.bbox.width / devicePixelRatio;
+                if (top == null || top < 0 || top > plotH) {
+                  if (!lastYHidden) { yBadge.classList.add('hidden'); lastYHidden = true; }
+                } else {
+                  const yVal = u.posToVal(top, 'y');
+                  if (Number.isFinite(yVal)) {
+                    const txt = fmtVal(yVal);
+                    const topCss = `${u.bbox.top / devicePixelRatio + top}px`;
+                    if (txt !== lastYText) { yBadge.textContent = txt; lastYText = txt; }
+                    if (topCss !== lastYTop) { yBadge.style.top = topCss; lastYTop = topCss; }
+                    if (lastYHidden) { yBadge.classList.remove('hidden'); lastYHidden = false; }
+                  }
                 }
-              }
-              if (left == null || left < 0 || left > plotW) {
-                xBadge.classList.add('hidden');
-              } else {
-                const xVal = u.posToVal(left, 'x');
-                if (Number.isFinite(xVal)) {
-                  xBadge.textContent = `${(xVal * 1000).toFixed(2)}`;
-                  xBadge.style.left = `${u.bbox.left / devicePixelRatio + left}px`;
-                  xBadge.style.top = `${u.bbox.top / devicePixelRatio + plotH + 2}px`;
-                  xBadge.classList.remove('hidden');
+                if (left == null || left < 0 || left > plotW) {
+                  if (!lastXHidden) { xBadge.classList.add('hidden'); lastXHidden = true; }
+                } else {
+                  const xVal = u.posToVal(left, 'x');
+                  if (Number.isFinite(xVal)) {
+                    const txt = `${(xVal * 1000).toFixed(2)}`;
+                    const leftCss = `${u.bbox.left / devicePixelRatio + left}px`;
+                    const topCss = `${u.bbox.top / devicePixelRatio + plotH + 2}px`;
+                    if (txt !== lastXText) { xBadge.textContent = txt; lastXText = txt; }
+                    if (leftCss !== lastXLeft) { xBadge.style.left = leftCss; lastXLeft = leftCss; }
+                    if (topCss !== lastXTop) { xBadge.style.top = topCss; lastXTop = topCss; }
+                    if (lastXHidden) { xBadge.classList.remove('hidden'); lastXHidden = false; }
+                  }
                 }
-              }
-            }],
+              };
+            })()],
           },
         };
 
@@ -3201,6 +3222,7 @@
         else if (inBottomAxis || e.shiftKey) { doX = true; doY = false; }
 
         const factor = e.deltaY < 0 ? 0.82 : 1 / 0.82;
+        const wasAuto = page.autoScroll;
 
         if (doX && rect.width > 10) {
           const [x0, x1] = this._currentXBounds();
@@ -3225,7 +3247,7 @@
           }
         }
         this.dirty = true;
-        this.renderPageTabs();
+        if (wasAuto && !page.autoScroll) this.renderPageTabs();
       }, { passive: false });
 
       u.over.addEventListener('pointerdown', (e) => {
@@ -3289,7 +3311,7 @@
               const b = Math.max(fixedT, curT);
               page.statsRange = [a, b];
             }
-            this._statsCache = this._computeStats(page, laneIdx);
+            this._statsDirty = true;
             this.dirty = true;
           };
           const onStaUp = () => {
@@ -3313,6 +3335,8 @@
         const startY = e.clientY;
         const initX = this._currentXBounds();
         const initY = this._currentLaneYBounds(laneIdx);
+        const ow = Math.max(1, u.over.clientWidth);
+        const oh = Math.max(1, u.over.clientHeight);
         let moved = false;
 
         const onMove = (ev) => {
@@ -3320,8 +3344,6 @@
           const dy = ev.clientY - startY;
           if (!moved && Math.hypot(dx, dy) < 2) return;
           moved = true;
-          const ow = Math.max(1, u.over.clientWidth);
-          const oh = Math.max(1, u.over.clientHeight);
           const shiftX = -(dx / ow) * (initX[1] - initX[0]);
           const shiftY = (dy / oh) * (initY[1] - initY[0]);
           this.viewX = [initX[0] + shiftX, initX[1] + shiftX];
@@ -3469,7 +3491,26 @@
     }
 
     /* ==================== Data Extraction & Fixed Purple Baseline ==================== */
-    _extractLaneData(buf, channels, xMin, xMax, plotWidth) {
+    _getExtractPool(laneIdx, cols, outLen) {
+      if (!this._extractPool) this._extractPool = [];
+      let slot = this._extractPool[laneIdx];
+      if (!slot || slot.cap < outLen || slot.ys.length !== cols) {
+        const cap = Math.max(outLen, slot?.cap || 0, 2048);
+        slot = {
+          cap,
+          xs: new Float64Array(cap),
+          ys: Array.from({ length: cols }, () => new Array(outLen)),
+        };
+        this._extractPool[laneIdx] = slot;
+      } else {
+        for (let c = 0; c < cols; c += 1) {
+          if (slot.ys[c].length !== outLen) slot.ys[c].length = outLen;
+        }
+      }
+      return slot;
+    }
+
+    _extractLaneData(buf, channels, xMin, xMax, plotWidth, laneIdx = 0) {
       const cols = channels.length;
       if (!buf || !buf.count || !cols) return Array.from({ length: cols + 1 }, () => []);
 
@@ -3477,18 +3518,25 @@
       const i1 = Math.min(buf.count - 1, buf.findIndexByTime(xMax) + 1);
       if (i1 < i0) return Array.from({ length: cols + 1 }, () => []);
 
+      const cap = buf.capacity;
+      const start = buf.count < cap ? 0 : buf.head;
+      const times = buf.times;
       const n = i1 - i0 + 1;
       const colArrays = channels.map((p) => buf.cols.get(p));
       if (n <= plotWidth * 2) {
-        const xs = new Array(n);
-        const ys = Array.from({ length: cols }, () => new Array(n));
+        const pool = this._getExtractPool(laneIdx, cols, n);
+        const xs = pool.xs.subarray(0, n);
+        const ys = pool.ys;
+        let p = start + i0;
+        if (p >= cap) p -= cap;
         for (let i = 0; i < n; i += 1) {
-          const p = buf.linearIndex(i0 + i);
-          xs[i] = buf.times[p];
+          xs[i] = times[p];
           for (let c = 0; c < cols; c += 1) {
             const v = colArrays[c] ? colArrays[c][p] : NaN;
             ys[c][i] = Number.isFinite(v) ? v : null;
           }
+          p += 1;
+          if (p === cap) p = 0;
         }
         return [xs, ...ys];
       }
@@ -3496,21 +3544,29 @@
       const buckets = Math.max(200, plotWidth);
       const stride = n / buckets;
       const outLen = buckets * 2;
-      const xs = new Array(outLen);
-      const ys = Array.from({ length: cols }, () => new Array(outLen));
+      const pool = this._getExtractPool(laneIdx, cols, outLen);
+      const xs = pool.xs.subarray(0, outLen);
+      const ys = pool.ys;
       for (let b = 0; b < buckets; b += 1) {
         const bStart = i0 + Math.floor(b * stride);
         const bEnd = Math.min(i1, i0 + Math.floor((b + 1) * stride) - 1);
-        xs[b * 2] = buf.times[buf.linearIndex(bStart)];
-        xs[b * 2 + 1] = buf.times[buf.linearIndex(Math.max(bStart, bEnd))];
+        let p0 = start + bStart;
+        if (p0 >= cap) p0 -= cap;
+        let p1 = start + (bEnd > bStart ? bEnd : bStart);
+        if (p1 >= cap) p1 -= cap;
+        xs[b * 2] = times[p0];
+        xs[b * 2 + 1] = times[p1];
         for (let c = 0; c < cols; c += 1) {
           const arr = colArrays[c];
           if (!arr) { ys[c][b * 2] = null; ys[c][b * 2 + 1] = null; continue; }
           let mn = Infinity, mx = -Infinity, hasGap = false;
+          let idx = p0;
           for (let j = bStart; j <= bEnd; j += 1) {
-            const v = arr[buf.linearIndex(j)];
+            const v = arr[idx];
             if (Number.isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; }
             else hasGap = true;
+            idx += 1;
+            if (idx === cap) idx = 0;
           }
           ys[c][b * 2] = Number.isFinite(mn) ? mn : null;
           ys[c][b * 2 + 1] = hasGap ? null : (Number.isFinite(mx) ? mx : null);
@@ -3586,7 +3642,7 @@
       const xs = this.xCursors;
       const ys = this.yCursors.get(laneIdx) || [];
       if (!xs.length && !ys.length) {
-        if (layer.childElementCount) layer.innerHTML = '';
+        if (layer.childElementCount) { layer.innerHTML = ''; layer._lastHtml = ''; }
         return;
       }
 
@@ -3658,7 +3714,11 @@
         }
       }
 
-      layer.innerHTML = parts.join('');
+      const html = parts.join('');
+      if (layer._lastHtml !== html) {
+        layer._lastHtml = html;
+        layer.innerHTML = html;
+      }
     }
 
     /* ==================== Region Statistics (STA) ==================== */
@@ -3720,7 +3780,8 @@
       if (!layer || !board) return;
 
       if (!page?.statsEnabled || !page.statsRange) {
-        if (layer.childElementCount) layer.innerHTML = '';
+        if (layer._bandEl) layer._bandEl.hidden = true;
+        else if (layer.childElementCount) layer.innerHTML = '';
         board.classList.add('hidden');
         return;
       }
@@ -3739,9 +3800,26 @@
         const left = Math.max(plotLeft, Math.min(plotLeft + plotW, rawX0));
         const right = Math.max(plotLeft, Math.min(plotLeft + plotW, rawX1));
         if (right - left >= 2) {
-          layer.innerHTML = `<div class="sc-sta-band" style="left:${left}px;top:${plotTop}px;width:${right - left}px;height:${plotH}px"><span class="sc-sta-tag">STA</span></div>`;
-        } else if (layer.childElementCount) {
-          layer.innerHTML = '';
+          let band = layer._bandEl;
+          if (!band || !band.isConnected) {
+            band = document.createElement('div');
+            band.className = 'sc-sta-band';
+            const tag = document.createElement('span');
+            tag.className = 'sc-sta-tag';
+            tag.textContent = 'STA';
+            band.appendChild(tag);
+            layer.innerHTML = '';
+            layer.appendChild(band);
+            layer._bandEl = band;
+          }
+          band.hidden = false;
+          const lCss = `${left}px`, tCss = `${plotTop}px`, wCss = `${right - left}px`, hCss = `${plotH}px`;
+          if (band.style.left !== lCss) band.style.left = lCss;
+          if (band.style.top !== tCss) band.style.top = tCss;
+          if (band.style.width !== wCss) band.style.width = wCss;
+          if (band.style.height !== hCss) band.style.height = hCss;
+        } else if (layer._bandEl) {
+          layer._bandEl.hidden = true;
         }
       }
 
@@ -3758,7 +3836,7 @@
       }
       const rangeTxt = `${(st.t0 * 1000).toFixed(2)} ms - ${(st.t1 * 1000).toFixed(2)} ms`;
       const f = (v) => (st.count > 0 && Number.isFinite(v) ? fmtVal(v) : 'NA');
-      board.innerHTML = `
+      const boardHtml = `
         <div class="sta-head" style="color:${st.color}"><span>${escHtml(st.chLabel)}</span><span class="sta-meta">${page.statsLive ? 'LIVE' : 'HOLD'} · ${st.count} pts</span></div>
         <div class="sta-range">Range: ${rangeTxt}</div>
         <div class="sta-grid">
@@ -3767,8 +3845,14 @@
           <span>P-P: <b>${f(st.pp)}</b></span><span>StdDev: <b>${f(st.stdDev)}</b></span>
         </div>
       `;
-      board.style.left = `${plotLeft + 8}px`;
-      board.style.top = `${plotTop + 6}px`;
+      if (board._lastHtml !== boardHtml) {
+        board._lastHtml = boardHtml;
+        board.innerHTML = boardHtml;
+      }
+      const bLeft = `${plotLeft + 8}px`;
+      const bTop = `${plotTop + 6}px`;
+      if (board.style.left !== bLeft) board.style.left = bLeft;
+      if (board.style.top !== bTop) board.style.top = bTop;
       board.classList.remove('hidden');
     }
 
@@ -3777,7 +3861,7 @@
       if (!layer) return;
       const cfg = page?.trigger;
       if (!cfg?.enabled) {
-        if (layer.childElementCount) layer.innerHTML = '';
+        if (layer.childElementCount) { layer.innerHTML = ''; layer._lastHtml = ''; }
         return;
       }
 
@@ -3808,7 +3892,11 @@
         }
       }
 
-      layer.innerHTML = parts.join('');
+      const html = parts.join('');
+      if (layer._lastHtml !== html) {
+        layer._lastHtml = html;
+        layer.innerHTML = html;
+      }
     }
 
     /* ==================== Screenshot Copy & Current-Lane CSV Export ==================== */
@@ -3909,7 +3997,9 @@
       const buf = this.activeBuffer();
       const anyCh = this.pageAllSelectedChannels(page).length > 0;
 
-      if (this.emptyEl) {
+      if (this.emptyEl && (this.lastEmptyCount !== !!buf?.count || this.lastAnyCh !== anyCh)) {
+        this.lastEmptyCount = !!buf?.count;
+        this.lastAnyCh = anyCh;
         const noSamples = !buf || buf.count === 0;
         this.emptyEl.classList.toggle('hidden', anyCh && !noSamples);
         if (!anyCh) {
@@ -3955,7 +4045,7 @@
           this.plots.forEach((u, laneIdx) => {
             const channels = this.laneChannels(page, laneIdx);
             const pw = Math.max(200, Math.floor(u.bbox.width / devicePixelRatio));
-            const data = this._extractLaneData(buf, channels, xMin, xMax, pw);
+            const data = this._extractLaneData(buf, channels, xMin, xMax, pw, laneIdx);
             const [yMin, yMax] = (!page.dynamicY && this.laneY.has(laneIdx))
               ? this.laneY.get(laneIdx)
               : this._autoYBoundsFromData(data);
@@ -3968,8 +4058,9 @@
             const el = this.laneEls[laneIdx];
             this._updateNowBaseline(u, el, latestT, xMin, xMax);
             this._renderMeasureCursors(u, el, laneIdx, buf, channels, xMin, xMax, yMin, yMax);
-            if (page.statsEnabled && page.statsLive && laneIdx === this.activeLaneIndex() && now - this.lastStatsEmitTs >= 200) {
+            if (page.statsEnabled && laneIdx === this.activeLaneIndex() && (this._statsDirty || (page.statsLive && now - this.lastStatsEmitTs >= 200))) {
               this.lastStatsEmitTs = now;
+              this._statsDirty = false;
               this._statsCache = this._computeStats(page, laneIdx);
             }
             this._renderStatsOverlay(u, el, laneIdx, page, xMin, xMax);

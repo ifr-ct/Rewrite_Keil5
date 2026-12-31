@@ -180,21 +180,19 @@ pub async fn write_ws_frame<W: AsyncWrite + Unpin>(
     opcode: u8,
     payload: &[u8],
 ) -> io::Result<()> {
-    let mut hdr = Vec::with_capacity(10);
-    hdr.push(0x80 | (opcode & 0x0F));
+    let mut frame = Vec::with_capacity(10 + payload.len());
+    frame.push(0x80 | (opcode & 0x0F));
     if payload.len() <= 125 {
-        hdr.push(payload.len() as u8);
+        frame.push(payload.len() as u8);
     } else if payload.len() <= u16::MAX as usize {
-        hdr.push(126);
-        hdr.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.push(126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     } else {
-        hdr.push(127);
-        hdr.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     }
-    writer.write_all(&hdr).await?;
-    if !payload.is_empty() {
-        writer.write_all(payload).await?;
-    }
+    frame.extend_from_slice(payload);
+    writer.write_all(&frame).await?;
     writer.flush().await
 }
 

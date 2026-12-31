@@ -18,7 +18,16 @@
   --accent-lavender: #C084FC;
   --accent-dim: rgba(175, 80, 255, 0.16);
   --accent-glow: rgba(175, 80, 255, 0.35);
+  --accent-cyan: #22D3EE;
+  --accent-cyan-soft: rgba(34, 211, 238, 0.14);
+  --accent-cyan-border: rgba(34, 211, 238, 0.38);
+  --accent-violet-border: rgba(175, 80, 255, 0.42);
+  --bg-scope: var(--bg);
+  --bg-panel-head: var(--surface-alt);
+  --border-blue-edge: var(--border);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.42);
   --status-ok: #2DD4BF;
+  --status-ok-soft: rgba(45, 212, 191, 0.16);
   --status-warn: var(--warn);
   --status-danger: var(--err);
   --status-danger-soft: rgba(244, 135, 113, 0.18);
@@ -609,17 +618,16 @@
   pointer-events: none;
   padding: 5px 8px;
   border-radius: 6px;
-  background: rgba(11, 11, 16, 0.86);
+  background: rgba(11, 11, 16, 0.94);
   border: 1px solid rgba(96, 165, 250, 0.35);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10px;
   line-height: 1.45;
   color: var(--text-primary);
-  backdrop-filter: blur(4px);
 }
 :root[data-theme="light"] .scope-sta-board {
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.96);
   border-color: rgba(37, 99, 235, 0.32);
 }
 .scope-sta-board .sta-head {
@@ -838,9 +846,8 @@
   width: 184px;
   padding: 5px;
   border-radius: 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-top-color: var(--border-blue-edge);
+  background: var(--surface, var(--bg-surface));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-menu);
   display: flex;
   flex-direction: column;
@@ -893,9 +900,8 @@
   overflow-y: auto;
   padding: 5px;
   border-radius: 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-top-color: var(--border-blue-edge);
+  background: var(--surface, var(--bg-surface));
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-menu);
   flex-direction: column;
   gap: 1px;

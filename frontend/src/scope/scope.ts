@@ -1,5 +1,6 @@
 import { $, PALETTE, STUDIO_TOKEN, api, el, logEvent, state } from "../core/state";
 import type { WatchVar } from "../core/types";
+import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
 import { getSelectedExpressionForScope } from "../editor/monaco";
 import { SCOPE_TAB_PATH, openScopeTab } from "../editor/tabs";
 
@@ -450,7 +451,147 @@ function updateConnStatus(override?: string, isError = false): void {
     st.style.color = isError ? "var(--err)" : "";
   }
   const recBtn = $("scopeRecordBtn") as HTMLButtonElement | null;
-  if (recBtn) recBtn.textContent = scopeState.recording ? "■ 停止录制" : "● 录制 CSV";
+  if (recBtn) {
+    recBtn.textContent = scopeState.recording ? "■ 停止录制" : "● 录制 CSV";
+    recBtn.disabled = !scopeState.connected && !scopeState.recording;
+    recBtn.title = scopeState.recording
+      ? "停止录制 CSV"
+      : (scopeState.connected ? "开始录制 CSV" : "请先连接数据源后再录制 CSV");
+  }
+}
+
+let scopeChannelsRatio = 0.38;
+
+function syncScopePaneLayout(): void {
+  const chPane = $("scopeChannelsPane") as HTMLElement | null;
+  const symPane = $("scopeSymbolsPane") as HTMLElement | null;
+  const splitter = $("scopePaneSplitter") as HTMLElement | null;
+  const chBtn = $("scopeChannelsToggle") as HTMLButtonElement | null;
+  const symBtn = $("scopeSymbolsToggle") as HTMLButtonElement | null;
+  if (!chPane || !symPane) return;
+
+  const cOpen = chPane.dataset.open !== "false";
+  const sOpen = symPane.dataset.open !== "false";
+
+  if (chBtn) {
+    chBtn.setAttribute("aria-expanded", String(cOpen));
+    const chev = chBtn.querySelector(".git-chevron");
+    if (chev) chev.textContent = cOpen ? "▾" : "▸";
+  }
+  if (symBtn) {
+    symBtn.setAttribute("aria-expanded", String(sOpen));
+    const chev = symBtn.querySelector(".git-chevron");
+    if (chev) chev.textContent = sOpen ? "▾" : "▸";
+  }
+
+  if (cOpen && sOpen) {
+    if (splitter) splitter.hidden = false;
+    chPane.style.flex = `${scopeChannelsRatio} 1 0`;
+    symPane.style.flex = `${(1 - scopeChannelsRatio).toFixed(4)} 1 0`;
+  } else {
+    if (splitter) splitter.hidden = true;
+    chPane.style.flex = "";
+    symPane.style.flex = "";
+  }
+}
+
+function syncScopeExtensionsUi(ax: any = scopeState.axon): void {
+  const ext = ax?.getExtensions?.() || { xy: false, fft: false, math: false, stats: false, trigger: false };
+  const menu = $("scopeExtMenu");
+  if (menu) {
+    (menu.querySelectorAll("input[data-scope-ext]") as NodeListOf<HTMLInputElement>).forEach((cb) => {
+      const key = cb.dataset.scopeExt;
+      if (key && key in ext) cb.checked = Boolean(ext[key]);
+    });
+  }
+  const enabledCount = ["xy", "fft", "math", "stats", "trigger"].filter((k) => Boolean(ext[k])).length;
+  const extBtn = $("scopeExtBtn");
+  if (extBtn) extBtn.textContent = enabledCount > 0 ? `高级功能 (${enabledCount}/5) ▾` : "高级功能 ▾";
+  ax?._syncTrigBadge?.();
+}
+
+function applyScopeExtensionChange(patch: Record<string, boolean>): void {
+  const ax = ensureAxonInstance();
+  if (!ax) return;
+  ax.setExtensions?.(patch);
+  const page = ax.activePage?.();
+  if (page) {
+    if (patch.xy === false && page.coordMode === "xy") {
+      ax.updatePageSetting?.({ coordMode: "yt" });
+    }
+    if (patch.fft === false && page.fft?.enabled) {
+      ax.updateFft?.({ enabled: false });
+    }
+    if (patch.stats === false && page.statsEnabled) {
+      ax.updatePageSetting?.({ statsEnabled: false });
+    }
+    if (patch.math === false && page.mathChannels?.length) {
+      for (const mc of [...page.mathChannels]) {
+        ax.removeMathChannel?.(mc.id);
+      }
+    }
+    if (patch.trigger === false && page.trigger?.enabled) {
+      ax.updateTrigger?.({ enabled: false });
+    }
+  }
+  syncScopeExtensionsUi(ax);
+}
+
+async function toggleDemoTelemetry(): Promise<void> {
+  if (scopeState.connected && scopeState.source === "demo") {
+    await disconnectTelemetry();
+    logEvent("已停止演示波形信号", "ok");
+    return;
+  }
+  if (scopeState.connected) {
+    await disconnectTelemetry();
+  }
+  if (scopeState.channels.length === 0) {
+    const names = ["target_rpm", "actual_rpm", "current_a", "duty_pct"];
+    scopeState.channels = names.map((name, i) => ({
+      id: `demo_${name}`,
+      name,
+      qualified_name: name,
+      address: null,
+      scalar_type: "f32",
+      type_name: "float",
+      unit: "",
+      color: nextColor(i),
+      enabled: true,
+      status: "passive",
+    }));
+    renderChannelList();
+  }
+  const channel_count = Math.max(1, scopeState.channels.filter((c) => c.enabled).length);
+  try {
+    const { json } = await api("/api/telemetry/connect", {
+      method: "POST",
+      body: JSON.stringify({ source: "demo", mode: "justfloat", channel_count }),
+    });
+    if (!json.ok) {
+      const errMsg = json.error?.message || "未知错误";
+      updateConnStatus(`演示波形启动失败: ${errMsg}`, true);
+      logEvent(`演示波形启动失败: ${errMsg}`, "error");
+      return;
+    }
+    scopeState.connected = true;
+    scopeState.source = "demo";
+    if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+    updateConnStatus("已连接 (demo)");
+    openScopeTab();
+    const ax = ensureAxonInstance();
+    if (ax) {
+      clearAxonBuffers();
+      pushSlotsToAxon();
+      ax.updatePageSetting?.({ dynamicY: true });
+    }
+    openStatusWs();
+    logEvent("已开启演示波形信号 (Demo)", "ok");
+  } catch (err) {
+    const errMsg = String(err);
+    updateConnStatus(`演示波形异常: ${errMsg}`, true);
+    logEvent(`演示波形异常: ${errMsg}`, "error");
+  }
 }
 
 function ensureAxonInstance(): any {
@@ -471,8 +612,19 @@ function ensureAxonInstance(): any {
     menuEl: $("scope-context-menu"),
     token: STUDIO_TOKEN,
     isStandalone: false,
+    onAction: (action: string, payload?: any) => {
+      if (action === "toggle-demo") {
+        $("scope-context-menu")?.classList.add("hidden");
+        void toggleDemoTelemetry();
+      } else if (action === "toast" && payload) {
+        logEvent(String(payload), "ok");
+      } else if (action === "export-scope-csv" && typeof payload?.fallback === "function") {
+        payload.fallback();
+      }
+    },
   });
   scopeState.axon.renderPageTabs?.();
+  syncScopeExtensionsUi(scopeState.axon);
   return scopeState.axon;
 }
 
@@ -542,6 +694,76 @@ function releaseAxonPlots(): void {
 }
 
 export function initScope(): void {
+  const chPane = $("scopeChannelsPane") as HTMLElement | null;
+  const symPane = $("scopeSymbolsPane") as HTMLElement | null;
+  $("scopeChannelsToggle")?.addEventListener("click", () => {
+    if (!chPane) return;
+    chPane.dataset.open = chPane.dataset.open === "false" ? "true" : "false";
+    syncScopePaneLayout();
+  });
+  $("scopeSymbolsToggle")?.addEventListener("click", () => {
+    if (!symPane) return;
+    symPane.dataset.open = symPane.dataset.open === "false" ? "true" : "false";
+    syncScopePaneLayout();
+  });
+  const scopeSplitter = $("scopePaneSplitter") as HTMLElement | null;
+  const scopePanesHost = $("scopeSidebarPanes") as HTMLElement | null;
+  if (scopeSplitter && scopePanesHost) {
+    let dragging = false;
+    scopeSplitter.addEventListener("pointerdown", (e: PointerEvent) => {
+      dragging = true;
+      scopeSplitter.classList.add("dragging");
+      scopeSplitter.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    });
+    scopeSplitter.addEventListener("pointermove", (e: PointerEvent) => {
+      if (!dragging) return;
+      const rect = scopePanesHost.getBoundingClientRect();
+      if (rect.height < 120) return;
+      const raw = (e.clientY - rect.top) / rect.height;
+      scopeChannelsRatio = Math.max(0.18, Math.min(0.82, raw));
+      syncScopePaneLayout();
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      scopeSplitter.classList.remove("dragging");
+    };
+    scopeSplitter.addEventListener("pointerup", endDrag);
+    scopeSplitter.addEventListener("pointercancel", endDrag);
+  }
+  syncScopePaneLayout();
+  updateConnStatus();
+
+  const extBtn = $("scopeExtBtn");
+  const extMenu = $("scopeExtMenu");
+  extBtn?.addEventListener("click", (e: MouseEvent) => {
+    e.stopPropagation();
+    if (!extMenu) return;
+    const willOpen = extMenu.hidden;
+    extMenu.hidden = !willOpen;
+    if (willOpen) syncScopeExtensionsUi();
+  });
+  extMenu?.addEventListener("click", (e: MouseEvent) => e.stopPropagation());
+  (extMenu?.querySelectorAll("input[data-scope-ext]") as NodeListOf<HTMLInputElement> | undefined)?.forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const key = cb.dataset.scopeExt;
+      if (key) applyScopeExtensionChange({ [key]: cb.checked });
+    });
+  });
+  $("scopeExtAllOnBtn")?.addEventListener("click", () => {
+    applyScopeExtensionChange({ xy: true, fft: true, math: true, stats: true, trigger: true });
+  });
+  $("scopeExtAllOffBtn")?.addEventListener("click", () => {
+    applyScopeExtensionChange({ xy: false, fft: false, math: false, stats: false, trigger: false });
+  });
+  document.addEventListener("click", () => {
+    if (extMenu && !extMenu.hidden) extMenu.hidden = true;
+  });
+  document.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Escape" && extMenu && !extMenu.hidden) extMenu.hidden = true;
+  });
+
   window.__mcuOnAddToScope = () => {
     void addSelectedVarToScope();
   };
@@ -549,6 +771,7 @@ export function initScope(): void {
     scopeState.tabOpen = true;
     const ax = ensureAxonInstance();
     if (!ax) return;
+    syncScopeExtensionsUi(ax);
     pushSlotsToAxon();
     ax._renderRightSidebar?.();
     ax.renderEnabled = true;
@@ -587,12 +810,17 @@ export function initScope(): void {
     if (udpBindInput && savedBind) udpBindInput.value = savedBind;
     if (udpRemoteInput && savedRemote) udpRemoteInput.value = savedRemote;
   } catch { /* ignore */ }
-  udpBindInput?.addEventListener("change", () => {
-    try { localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim()); } catch { /* ignore */ }
-  });
-  udpRemoteInput?.addEventListener("change", () => {
-    try { localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim()); } catch { /* ignore */ }
-  });
+  const saveUdpPrefs = () => {
+    try {
+      if (udpBindInput) localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim());
+      if (udpRemoteInput) localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim());
+    } catch { /* ignore */ }
+    scheduleSaveWorkspaceMemory();
+  };
+  udpBindInput?.addEventListener("input", saveUdpPrefs);
+  udpBindInput?.addEventListener("change", saveUdpPrefs);
+  udpRemoteInput?.addEventListener("input", saveUdpPrefs);
+  udpRemoteInput?.addEventListener("change", saveUdpPrefs);
 
   $("scopeSourceSelect")?.addEventListener("change", (e: Event) => {
     const val = (e.target as HTMLSelectElement).value;
@@ -655,6 +883,7 @@ export function initScope(): void {
         pushSlotsToAxon();
       }
       openStatusWs();
+      if (isUdp) scheduleSaveWorkspaceMemory();
       logEvent(`示波器已连接 (${source}${detail})`, "ok");
 
       if (scopeState.channels.some((c) => c.enabled && c.address != null)) {
@@ -760,6 +989,7 @@ export function initScope(): void {
   });
   $("scopeRecordBtn")?.addEventListener("click", async () => {
     if (!scopeState.recording) {
+      if (!scopeState.connected) return;
       const { json } = await api("/api/telemetry/record/start", { method: "POST", body: "{}" });
       if (json.ok) {
         scopeState.recording = true;
@@ -771,6 +1001,8 @@ export function initScope(): void {
         }, 200);
         updateConnStatus();
         logEvent(`开始录制 CSV: ${json.data.path}`, "ok");
+      } else {
+        logEvent(`录制 CSV 失败: ${json.error?.message || "未知错误"}`, "error");
       }
     } else {
       const { json } = await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
@@ -820,6 +1052,10 @@ export function initScope(): void {
       const sideView = document.getElementById("side-scope");
       if (sideView?.hidden || document.body.classList.contains("sidebar-hidden")) {
         sideBtn?.click();
+      }
+      if (symPane && symPane.dataset.open === "false") {
+        symPane.dataset.open = "true";
+        syncScopePaneLayout();
       }
       const search = document.getElementById("scopeSymSearch") as HTMLInputElement | null;
       search?.focus();

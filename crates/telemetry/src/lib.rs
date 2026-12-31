@@ -247,7 +247,7 @@ impl TelemetryManager {
 
         let mut resolved_udp_bind = udp_bind.clone();
         let transport = if source == "demo" {
-            serial::spawn_demo_stream(demo_hz.clamp(10, 500), rx_tx, stop_flag.clone());
+            serial::spawn_demo_stream(demo_hz.clamp(10, 1000), channel_count, rx_tx, stop_flag.clone());
             None
         } else if source == "udp" {
             let bind = udp_bind.as_deref().unwrap_or("0.0.0.0:0");
@@ -301,8 +301,9 @@ impl TelemetryManager {
 
         tokio::spawn(async move {
             let start = Instant::now();
+            let mut last_flush = Instant::now();
             let mut batch: Vec<TelemetrySamplePoint> = Vec::with_capacity(64);
-            let mut flush_tick = tokio::time::interval(Duration::from_millis(16));
+            let mut flush_tick = tokio::time::interval(Duration::from_millis(8));
             flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
@@ -348,9 +349,19 @@ impl TelemetryManager {
                             }
                         }
                         batch.extend(chunk_points);
+                        if !batch.is_empty() && (last_flush.elapsed() >= Duration::from_millis(8) || batch.len() >= 64) {
+                            last_flush = Instant::now();
+                            let _ = tx_ws.send(TelemetryWsEvent::Batch {
+                                source: source_label.clone(),
+                                samples: std::mem::take(&mut batch),
+                                dropped_chunks: dropped_chunks.load(Ordering::Relaxed),
+                                sync_errors: sync_errors.load(Ordering::Relaxed),
+                            });
+                        }
                     }
                     _ = flush_tick.tick() => {
                         if !batch.is_empty() {
+                            last_flush = Instant::now();
                             let _ = tx_ws.send(TelemetryWsEvent::Batch {
                                 source: source_label.clone(),
                                 samples: std::mem::take(&mut batch),
@@ -628,5 +639,22 @@ mod tests {
         assert_eq!(received, Some(vec![1000.0, 995.5, 42.0]));
 
         mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn demo_stream_12_channels_decodes_cleanly() {
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(16);
+        let stop = Arc::new(AtomicBool::new(false));
+        serial::spawn_demo_stream(250, 12, tx, stop.clone());
+        let mut decoder = JustFloatDecoder::new(12).unwrap();
+        let chunk = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("demo chunk arrived")
+            .expect("channel open");
+        let frames = decoder.feed(&chunk);
+        stop.store(true, Ordering::SeqCst);
+        assert!(!frames.is_empty(), "expected at least one decoded 12-ch frame");
+        assert_eq!(decoder.sync_errors, 0);
+        assert_eq!(frames[0].len(), 12);
     }
 }

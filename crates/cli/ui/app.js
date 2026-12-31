@@ -1074,7 +1074,7 @@
   }
   var origText = /* @__PURE__ */ new WeakMap();
   var origAttr = /* @__PURE__ */ new WeakMap();
-  var SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, code, pre, script, style, textarea";
+  var SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, #scope-plot, #scope-value-list, #scopeSymTree, #scopeChannelList, #scopeConnStatus, #scopeRecordInfo, #projectTree, #gitTimelineList, #svdRegList, code, pre, script, style, textarea";
   var currentLocale = "zh";
   var observer = null;
   var pendingFlush = false;
@@ -1101,9 +1101,8 @@
     if (el2.closest(SKIP_SELECTOR)) return true;
     return false;
   }
-  function translateTextNode(node, locale) {
-    const parent = node.parentElement;
-    if (shouldSkipElement(parent)) return;
+  function translateTextNode(node, locale, skipCheck = true) {
+    if (skipCheck && shouldSkipElement(node.parentElement)) return;
     const cur = node.nodeValue ?? "";
     if (!origText.has(node)) {
       origText.set(node, cur);
@@ -1118,8 +1117,8 @@
     }
   }
   var ATTRS = ["title", "aria-label", "placeholder"];
-  function translateElementAttrs(el2, locale) {
-    if (shouldSkipElement(el2)) return;
+  function translateElementAttrs(el2, locale, skipCheck = true) {
+    if (skipCheck && shouldSkipElement(el2)) return;
     let map = origAttr.get(el2);
     if (!map) {
       map = /* @__PURE__ */ new Map();
@@ -1139,15 +1138,27 @@
   function translateDom(root = document.body, locale = currentLocale) {
     if (!root) return;
     if (root instanceof Element) {
-      translateElementAttrs(root, locale);
+      if (shouldSkipElement(root)) return;
+      translateElementAttrs(root, locale, false);
     }
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node2) {
+          if (node2.nodeType === Node.ELEMENT_NODE && node2.matches(SKIP_SELECTOR)) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }
+    );
     let node;
     while (node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) {
-        translateTextNode(node, locale);
+        translateTextNode(node, locale, false);
       } else if (node.nodeType === Node.ELEMENT_NODE) {
-        translateElementAttrs(node, locale);
+        translateElementAttrs(node, locale, false);
       }
     }
   }
@@ -1185,12 +1196,37 @@
   }
   function startObserver() {
     if (observer || typeof MutationObserver === "undefined") return;
-    observer = new MutationObserver(() => {
-      if (pendingFlush) return;
+    const pendingNodes = /* @__PURE__ */ new Set();
+    observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.type === "characterData") {
+          const parent = rec.target.parentElement;
+          if (parent && !shouldSkipElement(parent)) pendingNodes.add(rec.target);
+        } else if (rec.type === "childList") {
+          if (rec.target instanceof Element && shouldSkipElement(rec.target)) continue;
+          for (const added of rec.addedNodes) {
+            if (added.nodeType === Node.ELEMENT_NODE) {
+              if (!added.matches(SKIP_SELECTOR)) pendingNodes.add(added);
+            } else if (added.nodeType === Node.TEXT_NODE) {
+              pendingNodes.add(added);
+            }
+          }
+        }
+      }
+      if (pendingNodes.size === 0 || pendingFlush) return;
       pendingFlush = true;
       queueMicrotask(() => {
         pendingFlush = false;
-        translateDom(document.body, currentLocale);
+        const batch = Array.from(pendingNodes);
+        pendingNodes.clear();
+        for (const n of batch) {
+          if (!n.isConnected) continue;
+          if (n.nodeType === Node.TEXT_NODE) {
+            translateTextNode(n, currentLocale);
+          } else if (n.nodeType === Node.ELEMENT_NODE) {
+            translateDom(n, currentLocale);
+          }
+        }
       });
     });
     observer.observe(document.body, {
@@ -2229,13 +2265,17 @@
       0,
       MAX_RECENT_PROJECTS
     );
+    const udpRemoteEl = document.getElementById("scopeUdpRemote");
+    const udpBindEl = document.getElementById("scopeUdpBind");
     const entry = {
       openFiles: state.openTabs.filter((t2) => t2.kind !== "scope").map((t2) => t2.path),
       activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
       activeTarget: state.activeTarget?.name || null,
       watch1: state.watch1.map((w) => w.path || w.name),
       watch2: state.watch2.map((w) => w.path || w.name),
-      whitelistPath: state.runConfig.whitelist_path?.trim() || null
+      whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+      scopeUdpRemote: udpRemoteEl?.value.trim() || null,
+      scopeUdpBind: udpBindEl?.value.trim() || null
     };
     cachedState = {
       lastProject: key,
@@ -2276,6 +2316,10 @@
     await flushSave();
   }
   async function restoreWorkspaceEntry(entry, deps) {
+    const remoteEl = document.getElementById("scopeUdpRemote");
+    const bindEl = document.getElementById("scopeUdpBind");
+    if (remoteEl) remoteEl.value = entry?.scopeUdpRemote ?? "";
+    if (bindEl) bindEl.value = entry?.scopeUdpBind || "0.0.0.0:0";
     if (!entry) return;
     isRestoring = true;
     try {
@@ -3205,7 +3249,137 @@
       st.style.color = isError ? "var(--err)" : "";
     }
     const recBtn = $("scopeRecordBtn");
-    if (recBtn) recBtn.textContent = scopeState.recording ? "\u25A0 \u505C\u6B62\u5F55\u5236" : "\u25CF \u5F55\u5236 CSV";
+    if (recBtn) {
+      recBtn.textContent = scopeState.recording ? "\u25A0 \u505C\u6B62\u5F55\u5236" : "\u25CF \u5F55\u5236 CSV";
+      recBtn.disabled = !scopeState.connected && !scopeState.recording;
+      recBtn.title = scopeState.recording ? "\u505C\u6B62\u5F55\u5236 CSV" : scopeState.connected ? "\u5F00\u59CB\u5F55\u5236 CSV" : "\u8BF7\u5148\u8FDE\u63A5\u6570\u636E\u6E90\u540E\u518D\u5F55\u5236 CSV";
+    }
+  }
+  var scopeChannelsRatio = 0.38;
+  function syncScopePaneLayout() {
+    const chPane = $("scopeChannelsPane");
+    const symPane = $("scopeSymbolsPane");
+    const splitter = $("scopePaneSplitter");
+    const chBtn = $("scopeChannelsToggle");
+    const symBtn = $("scopeSymbolsToggle");
+    if (!chPane || !symPane) return;
+    const cOpen = chPane.dataset.open !== "false";
+    const sOpen = symPane.dataset.open !== "false";
+    if (chBtn) {
+      chBtn.setAttribute("aria-expanded", String(cOpen));
+      const chev = chBtn.querySelector(".git-chevron");
+      if (chev) chev.textContent = cOpen ? "\u25BE" : "\u25B8";
+    }
+    if (symBtn) {
+      symBtn.setAttribute("aria-expanded", String(sOpen));
+      const chev = symBtn.querySelector(".git-chevron");
+      if (chev) chev.textContent = sOpen ? "\u25BE" : "\u25B8";
+    }
+    if (cOpen && sOpen) {
+      if (splitter) splitter.hidden = false;
+      chPane.style.flex = `${scopeChannelsRatio} 1 0`;
+      symPane.style.flex = `${(1 - scopeChannelsRatio).toFixed(4)} 1 0`;
+    } else {
+      if (splitter) splitter.hidden = true;
+      chPane.style.flex = "";
+      symPane.style.flex = "";
+    }
+  }
+  function syncScopeExtensionsUi(ax = scopeState.axon) {
+    const ext = ax?.getExtensions?.() || { xy: false, fft: false, math: false, stats: false, trigger: false };
+    const menu = $("scopeExtMenu");
+    if (menu) {
+      menu.querySelectorAll("input[data-scope-ext]").forEach((cb) => {
+        const key = cb.dataset.scopeExt;
+        if (key && key in ext) cb.checked = Boolean(ext[key]);
+      });
+    }
+    const enabledCount = ["xy", "fft", "math", "stats", "trigger"].filter((k) => Boolean(ext[k])).length;
+    const extBtn = $("scopeExtBtn");
+    if (extBtn) extBtn.textContent = enabledCount > 0 ? `\u9AD8\u7EA7\u529F\u80FD (${enabledCount}/5) \u25BE` : "\u9AD8\u7EA7\u529F\u80FD \u25BE";
+    ax?._syncTrigBadge?.();
+  }
+  function applyScopeExtensionChange(patch) {
+    const ax = ensureAxonInstance();
+    if (!ax) return;
+    ax.setExtensions?.(patch);
+    const page = ax.activePage?.();
+    if (page) {
+      if (patch.xy === false && page.coordMode === "xy") {
+        ax.updatePageSetting?.({ coordMode: "yt" });
+      }
+      if (patch.fft === false && page.fft?.enabled) {
+        ax.updateFft?.({ enabled: false });
+      }
+      if (patch.stats === false && page.statsEnabled) {
+        ax.updatePageSetting?.({ statsEnabled: false });
+      }
+      if (patch.math === false && page.mathChannels?.length) {
+        for (const mc of [...page.mathChannels]) {
+          ax.removeMathChannel?.(mc.id);
+        }
+      }
+      if (patch.trigger === false && page.trigger?.enabled) {
+        ax.updateTrigger?.({ enabled: false });
+      }
+    }
+    syncScopeExtensionsUi(ax);
+  }
+  async function toggleDemoTelemetry() {
+    if (scopeState.connected && scopeState.source === "demo") {
+      await disconnectTelemetry();
+      logEvent("\u5DF2\u505C\u6B62\u6F14\u793A\u6CE2\u5F62\u4FE1\u53F7", "ok");
+      return;
+    }
+    if (scopeState.connected) {
+      await disconnectTelemetry();
+    }
+    if (scopeState.channels.length === 0) {
+      const names = ["target_rpm", "actual_rpm", "current_a", "duty_pct"];
+      scopeState.channels = names.map((name, i) => ({
+        id: `demo_${name}`,
+        name,
+        qualified_name: name,
+        address: null,
+        scalar_type: "f32",
+        type_name: "float",
+        unit: "",
+        color: nextColor(i),
+        enabled: true,
+        status: "passive"
+      }));
+      renderChannelList();
+    }
+    const channel_count = Math.max(1, scopeState.channels.filter((c) => c.enabled).length);
+    try {
+      const { json } = await api("/api/telemetry/connect", {
+        method: "POST",
+        body: JSON.stringify({ source: "demo", mode: "justfloat", channel_count })
+      });
+      if (!json.ok) {
+        const errMsg = json.error?.message || "\u672A\u77E5\u9519\u8BEF";
+        updateConnStatus(`\u6F14\u793A\u6CE2\u5F62\u542F\u52A8\u5931\u8D25: ${errMsg}`, true);
+        logEvent(`\u6F14\u793A\u6CE2\u5F62\u542F\u52A8\u5931\u8D25: ${errMsg}`, "error");
+        return;
+      }
+      scopeState.connected = true;
+      scopeState.source = "demo";
+      if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+      updateConnStatus("\u5DF2\u8FDE\u63A5 (demo)");
+      openScopeTab();
+      const ax = ensureAxonInstance();
+      if (ax) {
+        clearAxonBuffers();
+        pushSlotsToAxon();
+        ax.updatePageSetting?.({ dynamicY: true });
+      }
+      openStatusWs();
+      logEvent("\u5DF2\u5F00\u542F\u6F14\u793A\u6CE2\u5F62\u4FE1\u53F7 (Demo)", "ok");
+    } catch (err) {
+      const errMsg = String(err);
+      updateConnStatus(`\u6F14\u793A\u6CE2\u5F62\u5F02\u5E38: ${errMsg}`, true);
+      logEvent(`\u6F14\u793A\u6CE2\u5F62\u5F02\u5E38: ${errMsg}`, "error");
+    }
   }
   function ensureAxonInstance() {
     if (scopeState.axon) return scopeState.axon;
@@ -3224,9 +3398,20 @@
       emptyEl: $("scope-empty"),
       menuEl: $("scope-context-menu"),
       token: STUDIO_TOKEN,
-      isStandalone: false
+      isStandalone: false,
+      onAction: (action, payload) => {
+        if (action === "toggle-demo") {
+          $("scope-context-menu")?.classList.add("hidden");
+          void toggleDemoTelemetry();
+        } else if (action === "toast" && payload) {
+          logEvent(String(payload), "ok");
+        } else if (action === "export-scope-csv" && typeof payload?.fallback === "function") {
+          payload.fallback();
+        }
+      }
     });
     scopeState.axon.renderPageTabs?.();
+    syncScopeExtensionsUi(scopeState.axon);
     return scopeState.axon;
   }
   async function disconnectTelemetry() {
@@ -3317,6 +3502,74 @@
     if (valueList) valueList.replaceChildren();
   }
   function initScope() {
+    const chPane = $("scopeChannelsPane");
+    const symPane = $("scopeSymbolsPane");
+    $("scopeChannelsToggle")?.addEventListener("click", () => {
+      if (!chPane) return;
+      chPane.dataset.open = chPane.dataset.open === "false" ? "true" : "false";
+      syncScopePaneLayout();
+    });
+    $("scopeSymbolsToggle")?.addEventListener("click", () => {
+      if (!symPane) return;
+      symPane.dataset.open = symPane.dataset.open === "false" ? "true" : "false";
+      syncScopePaneLayout();
+    });
+    const scopeSplitter = $("scopePaneSplitter");
+    const scopePanesHost = $("scopeSidebarPanes");
+    if (scopeSplitter && scopePanesHost) {
+      let dragging = false;
+      scopeSplitter.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        scopeSplitter.classList.add("dragging");
+        scopeSplitter.setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      });
+      scopeSplitter.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const rect = scopePanesHost.getBoundingClientRect();
+        if (rect.height < 120) return;
+        const raw = (e.clientY - rect.top) / rect.height;
+        scopeChannelsRatio = Math.max(0.18, Math.min(0.82, raw));
+        syncScopePaneLayout();
+      });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        scopeSplitter.classList.remove("dragging");
+      };
+      scopeSplitter.addEventListener("pointerup", endDrag);
+      scopeSplitter.addEventListener("pointercancel", endDrag);
+    }
+    syncScopePaneLayout();
+    updateConnStatus();
+    const extBtn = $("scopeExtBtn");
+    const extMenu = $("scopeExtMenu");
+    extBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!extMenu) return;
+      const willOpen = extMenu.hidden;
+      extMenu.hidden = !willOpen;
+      if (willOpen) syncScopeExtensionsUi();
+    });
+    extMenu?.addEventListener("click", (e) => e.stopPropagation());
+    extMenu?.querySelectorAll("input[data-scope-ext]")?.forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const key = cb.dataset.scopeExt;
+        if (key) applyScopeExtensionChange({ [key]: cb.checked });
+      });
+    });
+    $("scopeExtAllOnBtn")?.addEventListener("click", () => {
+      applyScopeExtensionChange({ xy: true, fft: true, math: true, stats: true, trigger: true });
+    });
+    $("scopeExtAllOffBtn")?.addEventListener("click", () => {
+      applyScopeExtensionChange({ xy: false, fft: false, math: false, stats: false, trigger: false });
+    });
+    document.addEventListener("click", () => {
+      if (extMenu && !extMenu.hidden) extMenu.hidden = true;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && extMenu && !extMenu.hidden) extMenu.hidden = true;
+    });
     window.__mcuOnAddToScope = () => {
       void addSelectedVarToScope();
     };
@@ -3324,6 +3577,7 @@
       scopeState.tabOpen = true;
       const ax = ensureAxonInstance();
       if (!ax) return;
+      syncScopeExtensionsUi(ax);
       pushSlotsToAxon();
       ax._renderRightSidebar?.();
       ax.renderEnabled = true;
@@ -3362,18 +3616,18 @@
       if (udpRemoteInput && savedRemote) udpRemoteInput.value = savedRemote;
     } catch {
     }
-    udpBindInput?.addEventListener("change", () => {
+    const saveUdpPrefs = () => {
       try {
-        localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim());
+        if (udpBindInput) localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim());
+        if (udpRemoteInput) localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim());
       } catch {
       }
-    });
-    udpRemoteInput?.addEventListener("change", () => {
-      try {
-        localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim());
-      } catch {
-      }
-    });
+      scheduleSaveWorkspaceMemory();
+    };
+    udpBindInput?.addEventListener("input", saveUdpPrefs);
+    udpBindInput?.addEventListener("change", saveUdpPrefs);
+    udpRemoteInput?.addEventListener("input", saveUdpPrefs);
+    udpRemoteInput?.addEventListener("change", saveUdpPrefs);
     $("scopeSourceSelect")?.addEventListener("change", (e) => {
       const val = e.target.value;
       const isUdp = val === "udp";
@@ -3432,6 +3686,7 @@
           pushSlotsToAxon();
         }
         openStatusWs();
+        if (isUdp) scheduleSaveWorkspaceMemory();
         logEvent(`\u793A\u6CE2\u5668\u5DF2\u8FDE\u63A5 (${source}${detail})`, "ok");
         if (scopeState.channels.some((c) => c.enabled && c.address != null)) {
           await syncChannelsToBackend();
@@ -3534,6 +3789,7 @@
     });
     $("scopeRecordBtn")?.addEventListener("click", async () => {
       if (!scopeState.recording) {
+        if (!scopeState.connected) return;
         const { json } = await api("/api/telemetry/record/start", { method: "POST", body: "{}" });
         if (json.ok) {
           scopeState.recording = true;
@@ -3545,6 +3801,8 @@
           }, 200);
           updateConnStatus();
           logEvent(`\u5F00\u59CB\u5F55\u5236 CSV: ${json.data.path}`, "ok");
+        } else {
+          logEvent(`\u5F55\u5236 CSV \u5931\u8D25: ${json.error?.message || "\u672A\u77E5\u9519\u8BEF"}`, "error");
         }
       } else {
         const { json } = await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
@@ -3588,6 +3846,10 @@
         const sideView = document.getElementById("side-scope");
         if (sideView?.hidden || document.body.classList.contains("sidebar-hidden")) {
           sideBtn?.click();
+        }
+        if (symPane && symPane.dataset.open === "false") {
+          symPane.dataset.open = "true";
+          syncScopePaneLayout();
         }
         const search = document.getElementById("scopeSymSearch");
         search?.focus();

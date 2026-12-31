@@ -7,6 +7,8 @@ export interface WorkspaceEntry {
   watch1: string[];
   watch2: string[];
   whitelistPath?: string | null;
+  scopeUdpRemote?: string | null;
+  scopeUdpBind?: string | null;
 }
 
 export interface GlobalWorkspaceState {
@@ -59,6 +61,8 @@ function buildSnapshot(): GlobalWorkspaceState | null {
     0,
     MAX_RECENT_PROJECTS,
   );
+  const udpRemoteEl = document.getElementById("scopeUdpRemote") as HTMLInputElement | null;
+  const udpBindEl = document.getElementById("scopeUdpBind") as HTMLInputElement | null;
   const entry: WorkspaceEntry = {
     openFiles: state.openTabs.filter((t) => t.kind !== "scope").map((t) => t.path),
     activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
@@ -66,6 +70,8 @@ function buildSnapshot(): GlobalWorkspaceState | null {
     watch1: state.watch1.map((w) => w.path || w.name),
     watch2: state.watch2.map((w) => w.path || w.name),
     whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+    scopeUdpRemote: udpRemoteEl?.value.trim() || null,
+    scopeUdpBind: udpBindEl?.value.trim() || null,
   };
   cachedState = {
     lastProject: key,
@@ -119,6 +125,10 @@ export async function restoreWorkspaceEntry(
     setActiveTab: (p: string) => void;
   },
 ): Promise<void> {
+  const remoteEl = document.getElementById("scopeUdpRemote") as HTMLInputElement | null;
+  const bindEl = document.getElementById("scopeUdpBind") as HTMLInputElement | null;
+  if (remoteEl) remoteEl.value = entry?.scopeUdpRemote ?? "";
+  if (bindEl) bindEl.value = entry?.scopeUdpBind || "0.0.0.0:0";
   if (!entry) return;
   isRestoring = true;
   try {
