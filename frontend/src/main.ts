@@ -42,8 +42,10 @@ import { initPacksEvents } from "./project/packs";
 import { initMigrateEvents } from "./project/migrate";
 import { cancelActiveBuild, consumePendingTrustBuildMode, requestBuild } from "./project/build";
 import { initTargetOptionsEvents, openTargetOptions } from "./project/options";
+import { initFileOptionsEvents } from "./project/fileOptions";
 import { initDriverSetupEvents } from "./project/driverSetup";
 import { initTerminal } from "./terminal/terminal";
+import { initScope } from "./scope/scope";
 
 function initEvents(): void {
   document.querySelectorAll<HTMLButtonElement>(".topbar [data-cmd]").forEach((button) => {
@@ -132,6 +134,7 @@ function initEvents(): void {
 
   initFindEvents();
   initTargetOptionsEvents();
+  initFileOptionsEvents();
   initDriverSetupEvents();
   initFlashEraseEvents();
   initFlashDownloadEvents();
@@ -273,6 +276,7 @@ lspClient.updateStatusBadge();
 initDialogClosedByFallback();
 initMenubar();
 initTerminal();
+initScope();
 initEvents();
 loadDoctor();
 refreshLiveStatus();

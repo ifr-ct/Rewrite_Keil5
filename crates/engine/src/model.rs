@@ -154,6 +154,10 @@ pub struct Artifact {
     pub segments: Vec<LoadableSegment>,
     pub debug_info: DebugInfoStatus,
     pub identity: Option<BoardIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axon_fingerprint: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axon_fingerprint_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

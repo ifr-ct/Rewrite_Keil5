@@ -618,6 +618,86 @@ body:not(.sidebar-hidden) .act-btn.active { box-shadow:inset 2px 0 var(--accent)
   background: var(--accent);
   transition: inline-size 0.18s ease, width 0.18s ease;
 }
+
+/* Native Oscilloscope (Stage 1.1-1.5) */
+.scope-side { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.scope-side > * { flex-shrink: 0; }
+.scope-conn-bar { flex: 0 0 auto; padding: 6px 8px; border-block-end: 1px solid var(--border); }
+.scope-pane-actions { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 4px; }
+.scope-row { display: flex; align-items: center; gap: 4px; margin-block-start: 4px; }
+.scope-row select, .scope-row input { min-inline-size: 0; }
+.scope-section-title { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); padding-block-start: 6px; border-block-start: 1px solid var(--border); }
+.scope-list { display: flex; flex-direction: column; gap: 2px; max-block-size: 200px; overflow-y: auto; }
+.scope-tree { max-block-size: 280px; }
+.git-pane-body .scope-list { max-block-size: none; overflow: visible; }
+.scope-symbols-body { overflow: hidden; gap: 4px; }
+.scope-symbols-body .scope-tree { flex: 1 1 0; min-block-size: 0; max-block-size: none; overflow-y: auto; }
+.scope-ch-row, .scope-tree-row { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 4px; border-radius: 3px; }
+.scope-ch-row:hover, .scope-tree-row:hover { background: var(--surface-alt); }
+.scope-swatch { inline-size: 8px; block-size: 8px; border-radius: 2px; flex: none; }
+.scope-ch-val { margin-inline-start: auto; color: var(--text); font-family: var(--font-mono); }
+.scope-badge { font-size: 10px; padding: 0 3px; border-radius: 2px; border: 1px solid var(--border); }
+.scope-badge.ok { color: var(--ok); border-color: var(--ok); }
+.scope-badge.warn { color: var(--warn); border-color: var(--warn); }
+.scope-badge.err { color: var(--err); border-color: var(--err); }
+.scope-workbench { flex: 1; min-block-size: 0; display: flex; flex-direction: column; background: var(--bg); }
+.scope-workbench[hidden] { display: none; }
+.scope-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; background: var(--surface-alt); border-block-end: 1px solid var(--border); position: relative; z-index: 12; flex-shrink: 0; }
+.scope-ext-wrap { position: relative; display: inline-flex; }
+.scope-ext-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 95; min-inline-size: 186px; padding: 6px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,0.42); display: flex; flex-direction: column; gap: 4px; }
+.scope-ext-menu[hidden] { display: none; }
+.scope-ext-head { font-size: 11px; font-weight: 600; color: var(--muted); padding: 2px 4px 4px; border-block-end: 1px solid var(--border); }
+.scope-ext-opt { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 4px; border-radius: 4px; cursor: pointer; user-select: none; }
+.scope-ext-opt:hover { background: var(--surface-alt); }
+.scope-ext-foot { display: flex; gap: 6px; padding-block-start: 4px; border-block-start: 1px solid var(--border); justify-content: flex-end; }
+dialog.sdk-dialog {
+  max-inline-size: min(1080px, 95vw);
+  inline-size: min(1080px, 95vw);
+  max-block-size: 88vh;
+  block-size: min(760px, 86vh);
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+dialog.sdk-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.sdk-dialog .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+.sdk-dialog-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.sdk-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; overflow: hidden; }
+@media (max-width: 900px) { .sdk-grid { grid-template-columns: 240px minmax(0, 1fr); } }
+@media (max-width: 620px) { .sdk-grid { grid-template-columns: 1fr; overflow-y: auto; } .sdk-form { max-height: 36%; } .sdk-code-pre { min-height: 300px; } }
+.sdk-form { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; padding-inline-end: 4px; }
+.sdk-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sdk-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sdk-checks { display: flex; flex-direction: column; gap: 3px; padding-block: 4px; border-block: 1px solid var(--border); }
+.sdk-checks label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.sdk-ram-head { display: flex; align-items: center; justify-content: space-between; }
+.sdk-ram-list { display: flex; flex-direction: column; gap: 4px; }
+.sdk-ram-row { display: grid; grid-template-columns: 74px 1fr 1fr auto; gap: 4px; align-items: center; }
+.sdk-ram-row input { min-width: 0; font-family: var(--font-mono); font-size: 11px; padding: 2px 4px; }
+.sdk-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 6px; overflow: hidden; }
+.sdk-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0; }
+.sdk-preview-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.sdk-tab-btn.is-active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.sdk-code-pre { flex: 1; min-height: 0; margin: 0; padding: 10px 12px; overflow: auto; font-size: 12px; line-height: 1.55; tab-size: 4; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; white-space: pre; }
+.sdk-dialog-foot { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.scope-analysis-bar { background: var(--surface); font-size: 11px; }
+.scope-sep { inline-size: 1px; block-size: 16px; background: var(--border); margin-inline: 2px; }
+.scope-lanes-host { flex: 1; min-block-size: 180px; display: flex; flex-direction: column; gap: 4px; padding: 4px; overflow: hidden; }
+.scope-lane-cell { flex: 1; min-block-size: 90px; position: relative; border: 1px solid var(--border); border-radius: 3px; background: var(--bg); overflow: hidden; }
+.scope-lane-cell .u-legend { font-size: 10px; padding: 1px 6px; position: absolute; top: 2px; left: 54px; z-index: 2; background: transparent; pointer-events: none; }
+.scope-lane-cell .u-series { margin-inline-end: 8px; }
+.scope-lane-cell .u-wrap { inline-size: 100%; block-size: 100%; }
+.scope-context-menu { position: fixed; z-index: 9999; min-inline-size: 168px; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.35); }
+.scope-context-menu[hidden] { display: none; }
+.scope-context-menu .cm-submenu { background: var(--surface); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,0.42); }
+.scope-context-menu button { text-align: left; border: none; background: transparent; color: var(--text); padding: 4px 8px; border-radius: 3px; font-size: 12px; cursor: pointer; }
+.scope-context-menu button:hover { background: var(--accent); color: #fff; }
+.scope-context-menu .cm-submenu button:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
+.scope-context-menu hr { border: none; border-block-start: 1px solid var(--border); margin: 3px 0; }
+.scope-cursor-bar { padding: 4px 10px; background: var(--surface-alt); border-block-start: 1px solid var(--border); color: var(--muted); white-space: nowrap; overflow-x: auto; }
+.editor-shell[hidden] { display: none; }
 .editor-tab small { color:var(--muted); }
 .breadcrumb-bar > .toolbar-group { flex-wrap:nowrap; }
 .breadcrumb-path { min-inline-size:0; }
@@ -2110,3 +2190,48 @@ details.git-group[open] > .git-group-summary::before {
 .migrate-badge-ok { color: var(--ok); font-weight: 600; }
 .migrate-badge-warn { color: var(--warn); font-weight: 600; }
 .migrate-badge-err { color: var(--err); font-weight: 600; }
+
+/* New File dialog row */
+.new-file-name-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  gap: 8px;
+  align-items: end;
+}
+
+/* Keil Options for File modal */
+dialog.dialog-file-options {
+  max-inline-size: min(760px, 94vw);
+  max-block-size: 88vh;
+  inline-size: 100%;
+  padding: 14px 16px;
+}
+.fopt-props-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.fopt-mem-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .fopt-props-grid, .fopt-mem-grid { grid-template-columns: 1fr; }
+}
+.fopt-tri-label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.fopt-tri-label .fopt-tri-tag {
+  margin-inline-start: auto;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}

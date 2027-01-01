@@ -326,7 +326,7 @@ for (const [src, zh, en] of PAIRS) {
 
 const origText = new WeakMap<Text, string>();
 const origAttr = new WeakMap<Element, Map<string, string>>();
-const SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, code, pre, script, style, textarea";
+const SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, #scope-plot, #scope-value-list, #scopeSymTree, #scopeChannelList, #scopeConnStatus, #scopeRecordInfo, #projectTree, #gitTimelineList, #svdRegList, code, pre, script, style, textarea";
 
 let currentLocale: Locale = "zh";
 let observer: MutationObserver | null = null;
@@ -363,9 +363,8 @@ function shouldSkipElement(el: Element | null): boolean {
   return false;
 }
 
-function translateTextNode(node: Text, locale: Locale): void {
-  const parent = node.parentElement;
-  if (shouldSkipElement(parent)) return;
+function translateTextNode(node: Text, locale: Locale, skipCheck = true): void {
+  if (skipCheck && shouldSkipElement(node.parentElement)) return;
   const cur = node.nodeValue ?? "";
   if (!origText.has(node)) {
     origText.set(node, cur);
@@ -383,8 +382,8 @@ function translateTextNode(node: Text, locale: Locale): void {
 
 const ATTRS = ["title", "aria-label", "placeholder"] as const;
 
-function translateElementAttrs(el: Element, locale: Locale): void {
-  if (shouldSkipElement(el)) return;
+function translateElementAttrs(el: Element, locale: Locale, skipCheck = true): void {
+  if (skipCheck && shouldSkipElement(el)) return;
   let map = origAttr.get(el);
   if (!map) {
     map = new Map();
@@ -405,15 +404,27 @@ function translateElementAttrs(el: Element, locale: Locale): void {
 export function translateDom(root: ParentNode = document.body, locale: Locale = currentLocale): void {
   if (!root) return;
   if (root instanceof Element) {
-    translateElementAttrs(root, locale);
+    if (shouldSkipElement(root)) return;
+    translateElementAttrs(root, locale, false);
   }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const walker = document.createTreeWalker(
+    root,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === Node.ELEMENT_NODE && (node as Element).matches(SKIP_SELECTOR)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    },
+  );
   let node: Node | null;
   while ((node = walker.nextNode())) {
     if (node.nodeType === Node.TEXT_NODE) {
-      translateTextNode(node as Text, locale);
+      translateTextNode(node as Text, locale, false);
     } else if (node.nodeType === Node.ELEMENT_NODE) {
-      translateElementAttrs(node as Element, locale);
+      translateElementAttrs(node as Element, locale, false);
     }
   }
 }
@@ -451,12 +462,37 @@ export function toggleLocale(): void {
 
 function startObserver(): void {
   if (observer || typeof MutationObserver === "undefined") return;
-  observer = new MutationObserver(() => {
-    if (pendingFlush) return;
+  const pendingNodes = new Set<Node>();
+  observer = new MutationObserver((records) => {
+    for (const rec of records) {
+      if (rec.type === "characterData") {
+        const parent = rec.target.parentElement;
+        if (parent && !shouldSkipElement(parent)) pendingNodes.add(rec.target);
+      } else if (rec.type === "childList") {
+        if (rec.target instanceof Element && shouldSkipElement(rec.target)) continue;
+        for (const added of rec.addedNodes) {
+          if (added.nodeType === Node.ELEMENT_NODE) {
+            if (!(added as Element).matches(SKIP_SELECTOR)) pendingNodes.add(added);
+          } else if (added.nodeType === Node.TEXT_NODE) {
+            pendingNodes.add(added);
+          }
+        }
+      }
+    }
+    if (pendingNodes.size === 0 || pendingFlush) return;
     pendingFlush = true;
     queueMicrotask(() => {
       pendingFlush = false;
-      translateDom(document.body, currentLocale);
+      const batch = Array.from(pendingNodes);
+      pendingNodes.clear();
+      for (const n of batch) {
+        if (!n.isConnected) continue;
+        if (n.nodeType === Node.TEXT_NODE) {
+          translateTextNode(n as Text, currentLocale);
+        } else if (n.nodeType === Node.ELEMENT_NODE) {
+          translateDom(n as Element, currentLocale);
+        }
+      }
     });
   });
   observer.observe(document.body, {

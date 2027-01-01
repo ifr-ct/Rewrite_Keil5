@@ -11,7 +11,7 @@ import {
   navHistory,
   openEditorFile,
   promptGoToLine,
-  saveActiveFile,
+  saveAllDirtyFilesCommand,
   saveAllDirtyTabs,
   triggerGotoDefinition,
 } from "../editor/tabs";
@@ -27,6 +27,7 @@ import {
   openAddGroupDialog,
   openFlashEraseDialog,
   openNativeDialog,
+  openNewFileDialog,
   showFlashPlan,
 } from "../project/project";
 import { openCreateBranchDialog } from "../project/git";
@@ -43,21 +44,13 @@ export function registerAllCommands(): void {
   const cmds = [
     // File
     {
-      id: "file.new", category: "File", title: "New File…",
-      run: () => {
-        const name = window.prompt("输入新建文件名（相对于工程根目录，例如 Core/Src/foo.c）:");
-        if (!name?.trim() || !state.project?.base_dir) return;
-        const full = `${state.project.base_dir}\\${name.trim().replace(/\//g, "\\")}`;
-        api("/api/project/file/create", { method: "POST", body: JSON.stringify({ path: full }) }).then(({ json }) => {
-          if (json.ok) { openEditorFile(json.data.path, 1, null, true); indexCppProject(true); }
-          else logEvent(`Create failed: ${json.error?.message || "error"}`, "error");
-        });
-      },
+      id: "file.new", category: "File", title: "New File…", shortcut: "Ctrl+N",
+      run: () => openNewFileDialog(),
     },
     { id: "file.open", category: "File", title: "Open Project…", run: () => openNativeDialog("project") },
     { id: "file.openProject", category: "File", title: "Open Project…", run: () => openNativeDialog("project") },
     { id: "file.openFile", category: "File", title: "Open File…", shortcut: "Ctrl+O", run: () => openNativeDialog("file") },
-    { id: "file.save", category: "File", title: "Save", shortcut: "Ctrl+S", run: () => saveActiveFile() },
+    { id: "file.save", category: "File", title: "Save All Modified", shortcut: "Ctrl+S", run: () => saveAllDirtyFilesCommand() },
     { id: "file.saveAll", category: "File", title: "Save All", run: () => saveAllDirtyTabs() },
     { id: "file.closeTab", category: "File", title: "Close Current Tab", run: () => closeActiveTab() },
     { id: "file.closeAllTabs", category: "File", title: "Close All Tabs", run: () => closeAllTabs() },
@@ -278,6 +271,7 @@ export function registerAllCommands(): void {
   commandRegistry.registerKeybinding({ key: "h", code: "KeyH", ctrl: true, command: "edit.replace", when: notInMonaco });
   commandRegistry.registerKeybinding({ key: "F3", command: "edit.findNext" });
   commandRegistry.registerKeybinding({ key: "F3", shift: true, command: "edit.findPrev" });
+  commandRegistry.registerKeybinding({ key: "n", code: "KeyN", ctrl: true, command: "file.new" });
   commandRegistry.registerKeybinding({ key: "o", code: "KeyO", ctrl: true, command: "file.openFile" });
   commandRegistry.registerKeybinding({ key: "s", code: "KeyS", ctrl: true, command: "file.save" });
   commandRegistry.registerKeybinding({ key: "j", code: "KeyJ", ctrl: true, command: "view.togglePanel" });

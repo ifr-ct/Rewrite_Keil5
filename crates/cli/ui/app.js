@@ -88,6 +88,8 @@
     activeTarget: null,
     targetOptions: null,
     elfPath: "",
+    compiledBuildId: null,
+    compiledElfPath: "",
     activeSession: null,
     whitelist: { rules: [] },
     openTabs: [],
@@ -1072,7 +1074,7 @@
   }
   var origText = /* @__PURE__ */ new WeakMap();
   var origAttr = /* @__PURE__ */ new WeakMap();
-  var SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, code, pre, script, style, textarea";
+  var SKIP_SELECTOR = "#rawBuildLog, #eventLog, #findResultsBox, #traceItmConsole, .monaco-editor, .xterm, #scope-plot, #scope-value-list, #scopeSymTree, #scopeChannelList, #scopeConnStatus, #scopeRecordInfo, #projectTree, #gitTimelineList, #svdRegList, code, pre, script, style, textarea";
   var currentLocale = "zh";
   var observer = null;
   var pendingFlush = false;
@@ -1099,9 +1101,8 @@
     if (el2.closest(SKIP_SELECTOR)) return true;
     return false;
   }
-  function translateTextNode(node, locale) {
-    const parent = node.parentElement;
-    if (shouldSkipElement(parent)) return;
+  function translateTextNode(node, locale, skipCheck = true) {
+    if (skipCheck && shouldSkipElement(node.parentElement)) return;
     const cur = node.nodeValue ?? "";
     if (!origText.has(node)) {
       origText.set(node, cur);
@@ -1116,8 +1117,8 @@
     }
   }
   var ATTRS = ["title", "aria-label", "placeholder"];
-  function translateElementAttrs(el2, locale) {
-    if (shouldSkipElement(el2)) return;
+  function translateElementAttrs(el2, locale, skipCheck = true) {
+    if (skipCheck && shouldSkipElement(el2)) return;
     let map = origAttr.get(el2);
     if (!map) {
       map = /* @__PURE__ */ new Map();
@@ -1137,15 +1138,27 @@
   function translateDom(root = document.body, locale = currentLocale) {
     if (!root) return;
     if (root instanceof Element) {
-      translateElementAttrs(root, locale);
+      if (shouldSkipElement(root)) return;
+      translateElementAttrs(root, locale, false);
     }
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      {
+        acceptNode(node2) {
+          if (node2.nodeType === Node.ELEMENT_NODE && node2.matches(SKIP_SELECTOR)) {
+            return NodeFilter.FILTER_REJECT;
+          }
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      }
+    );
     let node;
     while (node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) {
-        translateTextNode(node, locale);
+        translateTextNode(node, locale, false);
       } else if (node.nodeType === Node.ELEMENT_NODE) {
-        translateElementAttrs(node, locale);
+        translateElementAttrs(node, locale, false);
       }
     }
   }
@@ -1183,12 +1196,37 @@
   }
   function startObserver() {
     if (observer || typeof MutationObserver === "undefined") return;
-    observer = new MutationObserver(() => {
-      if (pendingFlush) return;
+    const pendingNodes = /* @__PURE__ */ new Set();
+    observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.type === "characterData") {
+          const parent = rec.target.parentElement;
+          if (parent && !shouldSkipElement(parent)) pendingNodes.add(rec.target);
+        } else if (rec.type === "childList") {
+          if (rec.target instanceof Element && shouldSkipElement(rec.target)) continue;
+          for (const added of rec.addedNodes) {
+            if (added.nodeType === Node.ELEMENT_NODE) {
+              if (!added.matches(SKIP_SELECTOR)) pendingNodes.add(added);
+            } else if (added.nodeType === Node.TEXT_NODE) {
+              pendingNodes.add(added);
+            }
+          }
+        }
+      }
+      if (pendingNodes.size === 0 || pendingFlush) return;
       pendingFlush = true;
       queueMicrotask(() => {
         pendingFlush = false;
-        translateDom(document.body, currentLocale);
+        const batch = Array.from(pendingNodes);
+        pendingNodes.clear();
+        for (const n of batch) {
+          if (!n.isConnected) continue;
+          if (n.nodeType === Node.TEXT_NODE) {
+            translateTextNode(n, currentLocale);
+          } else if (n.nodeType === Node.ELEMENT_NODE) {
+            translateDom(n, currentLocale);
+          }
+        }
       });
     });
     observer.observe(document.body, {
@@ -1684,6 +1722,288 @@
       out.push({ uri: window.monaco.Uri.file(displayPath(p).replace(/\\/g, "/")), range: lspRangeToMonaco(M, rng) });
     }
     return out;
+  }
+
+  // src/project/fileOptions.ts
+  var activeCtx = null;
+  function triLabel(val) {
+    if (val === 1) return "\u542F\u7528";
+    if (val === 0) return "\u7981\u7528";
+    return "\u9ED8\u8BA4";
+  }
+  function setTriState(id, rawVal, fallback = 2) {
+    const chk = document.getElementById(id);
+    if (!chk) return;
+    const v = rawVal === 0 || rawVal === 1 || rawVal === 2 ? rawVal : fallback;
+    chk.dataset.tristate = String(v);
+    chk.checked = v === 1;
+    chk.indeterminate = v === 2;
+    const label = chk.closest("label");
+    const tag = label?.querySelector(".fopt-tri-tag");
+    if (tag) tag.textContent = triLabel(v);
+    chk.title = `\u5F53\u524D\uFF1A${triLabel(v)}\uFF08\u70B9\u51FB\u5728 \u9ED8\u8BA4 / \u542F\u7528 / \u7981\u7528 \u95F4\u5207\u6362\uFF09`;
+  }
+  function getTriState(id, fallback = 2) {
+    const chk = document.getElementById(id);
+    if (!chk) return fallback;
+    const v = Number(chk.dataset.tristate);
+    return v === 0 || v === 1 || v === 2 ? v : fallback;
+  }
+  var PROP_TRI_IDS = [
+    ["fopt_include_build", "include_in_build", 2],
+    ["fopt_always_build", "always_build", 2],
+    ["fopt_gen_asm", "generate_assembly_file", 2],
+    ["fopt_asm_src", "assemble_assembly_file", 2],
+    ["fopt_compr_img", "compr_img", 1]
+  ];
+  var CCPP_TRI_IDS = [
+    ["fopt_c_otime", "optimize_for_time"],
+    ["fopt_c_one_elf", "one_elf_section_per_func"],
+    ["fopt_c_c99", "c99_mode"],
+    ["fopt_c_gnu", "gnu_extensions"],
+    ["fopt_c_strict", "strict_ansi"],
+    ["fopt_c_enum_int", "enum_is_int"],
+    ["fopt_c_plain_ch", "plain_char_is_signed"],
+    ["fopt_c_split_ls", "split_ldm_stm"],
+    ["fopt_c_ropi", "ropi"],
+    ["fopt_c_rwpi", "rwpi"],
+    ["fopt_c_thumb", "thumb_mode"],
+    ["fopt_c_xo", "execute_only"]
+  ];
+  function fillRegionSelect(selectId, regions, selectedVal) {
+    const sel = $(selectId);
+    if (!sel) return;
+    sel.replaceChildren(el("option", { value: "0", text: "<default>" }));
+    for (const r of regions || []) {
+      sel.appendChild(el("option", { value: String(r.value), text: r.label }));
+    }
+    sel.value = String(selectedVal ?? 0);
+  }
+  function syncComprImgEnabled() {
+    const ft = $("fopt_file_type")?.value;
+    const chk = $("fopt_compr_img");
+    if (chk) chk.disabled = ft !== "9";
+  }
+  function updateFileCCppPreview() {
+    const pre = $("fopt_c_preview");
+    if (!pre) return;
+    const flags = [];
+    const optim = Number($("fopt_c_optim").value);
+    if (optim > 0) {
+      flags.push(["", "-O0", "-O1", "-O2", "-O3", "-Obalanced", "-Oz", "-Ofast"][optim] || "");
+    }
+    const c99 = getTriState("fopt_c_c99");
+    if (c99 === 1) flags.push(activeCtx?.useAc6 ? "-std=c99" : "--c99");
+    else if (c99 === 0) flags.push("(no-c99)");
+    const oneElf = getTriState("fopt_c_one_elf");
+    if (oneElf === 1) flags.push(activeCtx?.useAc6 ? "-ffunction-sections" : "--split_sections");
+    if (getTriState("fopt_c_otime") === 1) flags.push("-Otime");
+    if (getTriState("fopt_c_gnu") === 1) flags.push("--gnu");
+    const defs = $("fopt_c_defines").value.split(/[,;\s]+/).filter(Boolean);
+    for (const d of defs) flags.push(`-D${d}`);
+    const undefs = $("fopt_c_undefines").value.split(/[,;\s]+/).filter(Boolean);
+    for (const u of undefs) flags.push(`-U${u}`);
+    const incs = $("fopt_c_includes").value.split(";").map((s) => s.trim()).filter(Boolean);
+    for (const inc of incs) flags.push(`-I${inc}`);
+    const misc = $("fopt_c_misc").value.trim();
+    if (misc) flags.push(misc);
+    pre.textContent = flags.filter(Boolean).join(" ") || "(\u7EE7\u627F Target \u8BBE\u7F6E)";
+  }
+  function fillFileOptionsForm(opts, useAc6, romRegions, ramRegions) {
+    $("file-options-title").textContent = `Options for File '${opts.file_name || opts.file_path}'`;
+    $("foptGroupBadge").textContent = `Group: ${opts.group_name}`;
+    $("fopt_path").value = opts.file_path || "";
+    $("fopt_file_type").value = String(opts.file_type || "1");
+    $("fopt_size").value = opts.exists_on_disk && opts.size_bytes != null ? `${opts.size_bytes} Bytes (${fmtBytes(opts.size_bytes)})` : "\u6587\u4EF6\u4E0D\u5B58\u5728";
+    $("fopt_mtime").value = opts.exists_on_disk && opts.last_modified_ms != null ? new Date(opts.last_modified_ms).toLocaleString() : "\u2014";
+    $("fopt_stop_exit").value = String(opts.properties?.stop_on_exit_code ?? 11);
+    $("fopt_custom_arg").value = opts.properties?.custom_argument || "";
+    for (const [id, key, fb] of PROP_TRI_IDS) {
+      setTriState(id, opts.properties?.[key], fb);
+    }
+    syncComprImgEnabled();
+    fillRegionSelect("fopt_mem_code", romRegions, opts.properties?.code_const_region ?? 0);
+    fillRegionSelect("fopt_mem_zi", ramRegions, opts.properties?.zi_region ?? 0);
+    fillRegionSelect("fopt_mem_other", ramRegions, opts.properties?.other_data_region ?? 0);
+    const c = opts.c_cpp || {};
+    $("fopt_c_defines").value = c.defines || "";
+    $("fopt_c_undefines").value = c.undefines || "";
+    $("fopt_c_optim").value = String(c.optim ?? 0);
+    $("fopt_c_warnings").value = String(c.warnings ?? 0);
+    $("fopt_c_v6lang").value = String(c.ac6_c_lang ?? 0);
+    $("fopt_c_v6langp").value = String(c.ac6_cpp_lang ?? 0);
+    const ac6Row = document.getElementById("foptAc6LangRow");
+    if (ac6Row) ac6Row.hidden = !useAc6 && !c.ac6_c_lang && !c.ac6_cpp_lang;
+    for (const [id, key] of CCPP_TRI_IDS) {
+      setTriState(id, c[key], 2);
+    }
+    $("fopt_c_includes").value = c.include_paths || "";
+    $("fopt_c_misc").value = c.misc_controls || "";
+    $("foptStatusMsg").textContent = "";
+    updateFileCCppPreview();
+  }
+  function readFileOptionsForm() {
+    const base = activeCtx?.initial || {};
+    const properties = {
+      ...base.properties || {},
+      stop_on_exit_code: Number($("fopt_stop_exit").value),
+      custom_argument: $("fopt_custom_arg").value,
+      code_const_region: Number($("fopt_mem_code").value) || 0,
+      zi_region: Number($("fopt_mem_zi").value) || 0,
+      other_data_region: Number($("fopt_mem_other").value) || 0
+    };
+    for (const [id, key, fb] of PROP_TRI_IDS) {
+      properties[key] = getTriState(id, fb);
+    }
+    const c_cpp = {
+      ...base.c_cpp || {},
+      optim: Number($("fopt_c_optim").value) || 0,
+      warnings: Number($("fopt_c_warnings").value) || 0,
+      ac6_c_lang: Number($("fopt_c_v6lang").value) || 0,
+      ac6_cpp_lang: Number($("fopt_c_v6langp").value) || 0,
+      defines: $("fopt_c_defines").value,
+      undefines: $("fopt_c_undefines").value,
+      include_paths: $("fopt_c_includes").value,
+      misc_controls: $("fopt_c_misc").value
+    };
+    for (const [id, key] of CCPP_TRI_IDS) {
+      c_cpp[key] = getTriState(id, 2);
+    }
+    return {
+      ...base,
+      file_path: $("fopt_path").value.trim(),
+      file_type: $("fopt_file_type").value,
+      properties,
+      c_cpp
+    };
+  }
+  async function openFileOptionsDialog(f) {
+    if (!state.project?.project_path || !state.activeTarget) {
+      logEvent("\u8BF7\u5148\u6253\u5F00 Keil .uvprojx \u5DE5\u7A0B\u3002", "error");
+      return;
+    }
+    const { json } = await api("/api/project/file-options/load", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: state.project.project_path,
+        target: state.activeTarget.name,
+        group_name: f.group,
+        file_path: f.resolved_path || f.path
+      })
+    });
+    if (!json.ok || !json.data?.options) {
+      logEvent(`\u52A0\u8F7D\u6587\u4EF6\u7F16\u8BD1\u9009\u9879\u5931\u8D25: ${json.error?.message || "error"}`, "error");
+      return;
+    }
+    activeCtx = {
+      projectPath: state.project.project_path,
+      targetName: state.activeTarget.name,
+      groupName: f.group,
+      oldFilePath: json.data.options.file_path || f.path,
+      useAc6: Boolean(json.data.use_ac6),
+      initial: json.data.options
+    };
+    fillFileOptionsForm(
+      json.data.options,
+      Boolean(json.data.use_ac6),
+      json.data.rom_regions || [],
+      json.data.ram_regions || []
+    );
+    $("fopt-tab-props")?.click();
+    $("fileOptionsDialog").showModal();
+  }
+  async function saveFileOptions() {
+    if (!activeCtx) return;
+    const updated = readFileOptionsForm();
+    $("foptStatusMsg").textContent = "\u4FDD\u5B58\u4E2D\u2026";
+    markTabSaving(activeCtx.projectPath);
+    try {
+      const { json } = await api("/api/project/file-options/save", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: activeCtx.projectPath,
+          target: activeCtx.targetName,
+          group_name: activeCtx.groupName,
+          old_file_path: activeCtx.oldFilePath,
+          options: updated
+        })
+      });
+      if (!json.ok) {
+        $("foptStatusMsg").textContent = `\u4FDD\u5B58\u5931\u8D25: ${json.error?.message || "error"}`;
+        return;
+      }
+      markProjectConfigSaved();
+      if (json.data?.project) {
+        state.project = json.data.project;
+        state.activeTarget = (state.project.targets || []).find((t2) => t2.name === activeCtx.targetName) || state.project.targets?.[0] || null;
+        renderProjectTree();
+      }
+      $("fileOptionsDialog").close();
+      logEvent(`\u5DF2\u4FDD\u5B58\u6587\u4EF6\u7F16\u8BD1\u9009\u9879: ${updated.file_name || updated.file_path}`, "ok");
+    } finally {
+      unmarkTabSaving(activeCtx.projectPath);
+    }
+  }
+  function resetFileOptionsToDefaults() {
+    if (!activeCtx) return;
+    $("fopt_stop_exit").value = "11";
+    $("fopt_custom_arg").value = "";
+    $("fopt_mem_code").value = "0";
+    $("fopt_mem_zi").value = "0";
+    $("fopt_mem_other").value = "0";
+    for (const [id, , fb] of PROP_TRI_IDS) {
+      setTriState(id, fb, fb);
+    }
+    $("fopt_c_defines").value = "";
+    $("fopt_c_undefines").value = "";
+    $("fopt_c_optim").value = "0";
+    $("fopt_c_warnings").value = "0";
+    $("fopt_c_v6lang").value = "0";
+    $("fopt_c_v6langp").value = "0";
+    for (const [id] of CCPP_TRI_IDS) {
+      setTriState(id, 2, 2);
+    }
+    $("fopt_c_includes").value = "";
+    $("fopt_c_misc").value = "";
+    $("foptStatusMsg").textContent = "\u5DF2\u91CD\u7F6E\u4E3A\u7EE7\u627F Target \u9ED8\u8BA4\u503C\uFF08\u70B9\u51FB OK \u4FDD\u5B58\u751F\u6548\uFF09\u3002";
+    updateFileCCppPreview();
+  }
+  function initFileOptionsEvents() {
+    const dlg = $("fileOptionsDialog");
+    if (!dlg) return;
+    $("foptCancelBtn").addEventListener("click", () => dlg.close());
+    $("foptOkBtn").addEventListener("click", () => {
+      void saveFileOptions();
+    });
+    $("foptDefaultsBtn").addEventListener("click", resetFileOptionsToDefaults);
+    $("fopt_file_type").addEventListener("change", syncComprImgEnabled);
+    for (const [id] of [...PROP_TRI_IDS.map(([i]) => [i]), ...CCPP_TRI_IDS.map(([i]) => [i])]) {
+      const chk = document.getElementById(id);
+      if (!chk) continue;
+      chk.addEventListener("click", (e) => {
+        e.preventDefault();
+        const cur = getTriState(id);
+        const next = cur === 2 ? 1 : cur === 1 ? 0 : 2;
+        setTriState(id, next);
+        updateFileCCppPreview();
+      });
+    }
+    for (const id of [
+      "fopt_c_defines",
+      "fopt_c_undefines",
+      "fopt_c_optim",
+      "fopt_c_warnings",
+      "fopt_c_v6lang",
+      "fopt_c_v6langp",
+      "fopt_c_includes",
+      "fopt_c_misc"
+    ]) {
+      const node = document.getElementById(id);
+      if (node) {
+        node.addEventListener("input", updateFileCCppPreview);
+        node.addEventListener("change", updateFileCCppPreview);
+      }
+    }
   }
 
   // src/project/driverSetup.ts
@@ -2227,13 +2547,17 @@
       0,
       MAX_RECENT_PROJECTS
     );
+    const udpRemoteEl = document.getElementById("scopeUdpRemote");
+    const udpBindEl = document.getElementById("scopeUdpBind");
     const entry = {
-      openFiles: state.openTabs.map((t2) => t2.path),
-      activeFile: state.activeTabPath || null,
+      openFiles: state.openTabs.filter((t2) => t2.kind !== "scope").map((t2) => t2.path),
+      activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
       activeTarget: state.activeTarget?.name || null,
       watch1: state.watch1.map((w) => w.path || w.name),
       watch2: state.watch2.map((w) => w.path || w.name),
-      whitelistPath: state.runConfig.whitelist_path?.trim() || null
+      whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+      scopeUdpRemote: udpRemoteEl?.value.trim() || null,
+      scopeUdpBind: udpBindEl?.value.trim() || null
     };
     cachedState = {
       lastProject: key,
@@ -2274,6 +2598,10 @@
     await flushSave();
   }
   async function restoreWorkspaceEntry(entry, deps) {
+    const remoteEl = document.getElementById("scopeUdpRemote");
+    const bindEl = document.getElementById("scopeUdpBind");
+    if (remoteEl) remoteEl.value = entry?.scopeUdpRemote ?? "";
+    if (bindEl) bindEl.value = entry?.scopeUdpBind || "0.0.0.0:0";
     if (!entry) return;
     isRestoring = true;
     try {
@@ -2805,6 +3133,1281 @@
     }
   }
 
+  // src/scope/scope.ts
+  var scopeState = {
+    connected: false,
+    source: "serial",
+    tabOpen: false,
+    recording: false,
+    recordStartedMs: 0,
+    recordTimer: 0,
+    generation: 1,
+    channels: [],
+    droppedChunks: 0,
+    syncErrors: 0,
+    ws: null,
+    axon: null,
+    elfPath: "",
+    axonFingerprint: null,
+    symOffset: 0,
+    symHasMore: false,
+    symChecked: /* @__PURE__ */ new Map(),
+    symItems: []
+  };
+  function currentElfPath() {
+    return scopeState.elfPath || state.elfPath || state.activeTarget?.artifact_candidates?.[0] || "";
+  }
+  function nextColor(idx) {
+    return PALETTE[idx % PALETTE.length];
+  }
+  function pushSlotsToAxon() {
+    if (!scopeState.axon) return;
+    const activeNames = scopeState.channels.filter((c) => c.enabled).map((c) => c.name);
+    scopeState.axon.setSlots(activeNames, scopeState.generation);
+  }
+  async function syncChannelsToBackend() {
+    const { json } = await api("/api/telemetry/channels", {
+      method: "POST",
+      body: JSON.stringify({
+        channels: scopeState.channels.map((c) => ({
+          id: c.id,
+          name: c.name,
+          qualified_name: c.qualified_name,
+          source_file: c.source_file || void 0,
+          address: c.address ?? void 0,
+          scalar_type: c.scalar_type || void 0,
+          type_name: c.type_name || void 0,
+          unit: c.unit || "",
+          color: c.color,
+          enabled: c.enabled,
+          status: c.status,
+          note: c.note || void 0
+        }))
+      })
+    });
+    if (json.ok) {
+      if (typeof json.data?.generation === "number") {
+        scopeState.generation = json.data.generation;
+      }
+      pushSlotsToAxon();
+    }
+  }
+  function addResolvedChannel(v) {
+    const qName = v.qualified_name || v.name;
+    const existing = scopeState.channels.find((c) => c.qualified_name === qName);
+    if (existing) {
+      existing.enabled = true;
+      logEvent(`\u793A\u6CE2\u5668\u5DF2\u5B58\u5728\u901A\u9053 '${qName}'\uFF0C\u5DF2\u9AD8\u4EAE\u5B9A\u4F4D\u3002`, "info");
+      renderChannelList();
+      pushSlotsToAxon();
+      return false;
+    }
+    scopeState.channels.push({
+      id: qName,
+      name: v.name,
+      qualified_name: qName,
+      source_file: v.source_file || null,
+      address: v.address ?? null,
+      scalar_type: v.scalar_type || null,
+      type_name: v.type_name || null,
+      unit: v.unit || "",
+      color: nextColor(scopeState.channels.length),
+      enabled: true,
+      status: v.status || (v.address != null ? "bound" : "passive")
+    });
+    void syncChannelsToBackend();
+    renderChannelList();
+    return true;
+  }
+  async function addSelectedVarToScope() {
+    const expr = getSelectedExpressionForScope();
+    if (!expr) {
+      logEvent("\u8BF7\u5148\u5728\u7F16\u8F91\u5668\u4E2D\u9009\u4E2D\u6216\u5B9A\u4F4D\u53D8\u91CF\u540D\u518D\u6DFB\u52A0\u5230\u793A\u6CE2\u5668\u3002", "error");
+      return;
+    }
+    const elf = currentElfPath();
+    if (!elf) {
+      addResolvedChannel({ name: expr, qualified_name: expr, status: "passive" });
+      logEvent(`\u65E0 ELF\uFF1A\u5DF2\u6309\u88AB\u52A8\u901A\u9053\u6DFB\u52A0 '${expr}'`, "info");
+      return;
+    }
+    const activeTab = state.openTabs.find((t2) => t2.path === state.activeTabPath && t2.kind !== "scope");
+    const { status, json } = await api("/api/symbols/resolve", {
+      method: "POST",
+      body: JSON.stringify({
+        elf_path: elf,
+        query: expr,
+        source_file: activeTab?.path || void 0
+      })
+    });
+    if (status === 409 && json.error?.details?.candidates?.length) {
+      showDisambigDialog(json.error.details.candidates, activeTab?.path || null);
+      return;
+    }
+    if (!json.ok || !json.data) {
+      logEvent(`\u6DFB\u52A0\u5230\u793A\u6CE2\u5668\u5931\u8D25 (${expr}): ${json.error?.message || "\u672A\u627E\u5230"}`, "error");
+      return;
+    }
+    const d = json.data;
+    addResolvedChannel({
+      name: d.name,
+      qualified_name: d.qualified_name,
+      source_file: d.compilation_unit || activeTab?.path || null,
+      address: d.address ?? null,
+      scalar_type: d.scalar_type || null,
+      type_name: d.type_name || null,
+      status: d.address != null ? "bound" : "missing"
+    });
+    logEvent(`\u5DF2\u6DFB\u52A0\u5230\u793A\u6CE2\u5668: ${d.qualified_name}`, "ok");
+  }
+  function addWatchVarToScope(w) {
+    const qName = w.path || w.name;
+    addResolvedChannel({
+      name: w.name,
+      qualified_name: qName,
+      address: w.address ?? null,
+      scalar_type: w.scalar_type || null,
+      type_name: w.type_name || null,
+      status: w.address != null ? "bound" : "passive"
+    });
+    logEvent(`\u5DF2\u4ECE Watch \u6DFB\u52A0\u5230\u793A\u6CE2\u5668: ${qName}`, "ok");
+  }
+  function showDisambigDialog(candidates, sourceFile) {
+    const dlg = $("scopeDisambigDialog");
+    const list = $("scopeDisambigList");
+    if (!dlg || !list) return;
+    list.replaceChildren();
+    for (const c of candidates) {
+      const addr = c.address != null ? `0x${c.address.toString(16).toUpperCase()}` : "none";
+      list.appendChild(
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          style: "text-align:left;justify-content:flex-start",
+          text: `${c.qualified_name}  [${c.scalar_type || c.type_name || "?"} @ ${addr}]`,
+          onclick: () => {
+            addResolvedChannel({
+              name: c.name || c.qualified_name,
+              qualified_name: c.qualified_name,
+              source_file: c.compilation_unit || sourceFile,
+              address: c.address ?? null,
+              scalar_type: c.scalar_type || null,
+              type_name: c.type_name || null,
+              status: c.address != null ? "bound" : "missing"
+            });
+            dlg.close();
+          }
+        })
+      );
+    }
+    dlg.showModal();
+  }
+  async function rebindScopeChannelsForElf(elfPath) {
+    if (!elfPath) return;
+    scopeState.elfPath = elfPath;
+    const info = $("scopeElfInfo");
+    if (info) info.textContent = elfPath.split(/[\\/]/).pop() || elfPath;
+    if (scopeState.channels.length === 0) return;
+    const { json } = await api("/api/telemetry/channels/rebind", {
+      method: "POST",
+      body: JSON.stringify({ elf_path: elfPath })
+    });
+    if (!json.ok) return;
+    scopeState.axonFingerprint = json.data?.axon_fingerprint ?? null;
+    const fpText = scopeState.axonFingerprint != null ? ` \xB7 FP=0x${scopeState.axonFingerprint.toString(16).toUpperCase().padStart(8, "0")}` : "";
+    if (info) info.textContent = `${elfPath.split(/[\\/]/).pop() || elfPath}${fpText}`;
+    scopeState.channels = json.data?.channels || [];
+    renderChannelList();
+    pushSlotsToAxon();
+  }
+  async function loadScopeSymbols(reset = true) {
+    const elf = currentElfPath();
+    const info = $("scopeElfInfo");
+    if (!elf) {
+      if (info) info.textContent = "\u672A\u9009\u62E9\u56FA\u4EF6\uFF08\u53EF\u70B9\u53F3\u4E0A\u52A0\u8F7D AXF\uFF09";
+      return;
+    }
+    if (reset) {
+      scopeState.symOffset = 0;
+      scopeState.symItems = [];
+    }
+    const filter = $("scopeSymSearch")?.value.trim() || "";
+    const { json } = await api("/api/symbols", {
+      method: "POST",
+      body: JSON.stringify({
+        elf_path: elf,
+        filter,
+        ram_only: true,
+        scalar32_only: false,
+        offset: scopeState.symOffset,
+        limit: 100
+      })
+    });
+    if (!json.ok) {
+      if (info) info.textContent = `\u89E3\u6790\u5931\u8D25: ${json.error?.message || "error"}`;
+      return;
+    }
+    const d = json.data;
+    scopeState.axonFingerprint = d.artifact?.axon_fingerprint ?? null;
+    const fpText = scopeState.axonFingerprint != null ? ` \xB7 FP=0x${scopeState.axonFingerprint.toString(16).toUpperCase().padStart(8, "0")}` : "";
+    if (info) {
+      info.textContent = `${elf.split(/[\\/]/).pop() || elf} (${d.matched}/${d.total})${fpText}`;
+    }
+    scopeState.symItems = reset ? d.variables || [] : scopeState.symItems.concat(d.variables || []);
+    scopeState.symOffset = scopeState.symItems.length;
+    scopeState.symHasMore = Boolean(d.has_more);
+    const moreBtn = $("scopeSymLoadMoreBtn");
+    if (moreBtn) moreBtn.hidden = !scopeState.symHasMore;
+    renderSymTree();
+  }
+  function renderSymTreeRow(container, item, depth, prefix) {
+    const key = item.path || item.qualified_name || item.name;
+    const row = el("div", { class: "scope-tree-row", style: `padding-inline-start:${4 + depth * 12}px` });
+    const isComposite = Boolean(item.has_children && item.type_id != null && item.address != null);
+    const expandedBox = el("div", { hidden: true });
+    if (isComposite) {
+      const expBtn = el("button", {
+        type: "button",
+        class: "btn btn-xs",
+        text: "\u25B8",
+        style: "padding:0 3px",
+        onclick: async () => {
+          if (!expandedBox.hidden) {
+            expandedBox.hidden = true;
+            expBtn.textContent = "\u25B8";
+            return;
+          }
+          expandedBox.hidden = false;
+          expBtn.textContent = "\u25BE";
+          if (expandedBox.childElementCount === 0) {
+            const { json } = await api("/api/symbols/members", {
+              method: "POST",
+              body: JSON.stringify({
+                elf_path: currentElfPath(),
+                type_id: item.type_id,
+                base_address: item.address,
+                prefix: key,
+                deref: false
+              })
+            });
+            if (json.ok && Array.isArray(json.data?.members)) {
+              for (const m of json.data.members) {
+                renderSymTreeRow(expandedBox, m, depth + 1, key);
+              }
+            }
+          }
+        }
+      });
+      row.appendChild(expBtn);
+    } else {
+      const chk = el("input", {
+        type: "checkbox",
+        onchange: (e) => {
+          if (e.target.checked) {
+            scopeState.symChecked.set(key, {
+              name: item.path || item.name,
+              qualified_name: key,
+              source_file: item.compilation_unit || null,
+              address: item.address ?? null,
+              scalar_type: item.scalar_type || null,
+              type_name: item.type_name || null
+            });
+          } else {
+            scopeState.symChecked.delete(key);
+          }
+        }
+      });
+      chk.checked = scopeState.symChecked.has(key);
+      row.appendChild(chk);
+    }
+    const typeLabel = item.scalar_type || item.type_name || (prefix ? "" : "struct");
+    row.appendChild(el("span", { text: item.name, title: key }));
+    row.appendChild(el("span", { class: "muted small", style: "margin-inline-start:auto", text: String(typeLabel) }));
+    container.appendChild(row);
+    if (isComposite) container.appendChild(expandedBox);
+  }
+  function renderSymTree() {
+    const tree = $("scopeSymTree");
+    if (!tree) return;
+    tree.replaceChildren();
+    for (const item of scopeState.symItems) {
+      renderSymTreeRow(tree, item, 0, "");
+    }
+  }
+  function renderChannelList() {
+    const list = $("scopeChannelList");
+    if (!list) return;
+    list.replaceChildren();
+    scopeState.channels.forEach((ch, idx) => {
+      const badgeCls = ch.status === "bound" ? "ok" : ch.status === "missing" ? "err" : ch.status === "type_changed" ? "warn" : "";
+      const badgeText = ch.status === "bound" ? "OK" : ch.status === "missing" ? "\u7F3A" : ch.status === "type_changed" ? "\u6539" : "\u88AB";
+      const chk = el("input", {
+        type: "checkbox",
+        onchange: (e) => {
+          ch.enabled = e.target.checked;
+          void syncChannelsToBackend();
+        }
+      });
+      chk.checked = ch.enabled;
+      list.appendChild(
+        el("div", { class: "scope-ch-row", title: ch.note || ch.qualified_name }, [
+          el("span", { class: "muted mono", text: `${idx}` }),
+          el("span", { class: "scope-swatch", style: `background:${ch.color}` }),
+          chk,
+          el("span", {
+            text: ch.name.includes("::") ? ch.name.split("::").pop() : ch.name,
+            style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1"
+          }),
+          el("span", { class: `scope-badge ${badgeCls}`, text: badgeText }),
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "\xD7",
+            onclick: () => {
+              scopeState.channels.splice(idx, 1);
+              void syncChannelsToBackend();
+              renderChannelList();
+            }
+          })
+        ])
+      );
+    });
+  }
+  async function refreshSerialPorts() {
+    const sel = $("scopePortSelect");
+    if (!sel) return;
+    const { json } = await api("/api/telemetry/ports");
+    sel.replaceChildren();
+    const ports = json.ok ? json.data?.ports || [] : [];
+    if (!ports.length) {
+      sel.appendChild(el("option", { value: "", text: "(\u65E0\u53EF\u7528\u4E32\u53E3)" }));
+      return;
+    }
+    for (const p of ports) {
+      sel.appendChild(el("option", { value: p.name, text: `${p.name} - ${p.description}` }));
+    }
+  }
+  function openStatusWs() {
+    if (scopeState.ws) {
+      try {
+        scopeState.ws.close();
+      } catch {
+      }
+      scopeState.ws = null;
+    }
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/telemetry/ws?token=${encodeURIComponent(STUDIO_TOKEN)}`);
+    ws.binaryType = "arraybuffer";
+    scopeState.ws = ws;
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        if (scopeState.tabOpen && scopeState.axon) {
+          scopeState.axon._parsePackets(new Uint8Array(ev.data));
+        }
+        return;
+      }
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.type === "stats") {
+          scopeState.droppedChunks = msg.dropped_chunks || 0;
+          scopeState.syncErrors = msg.sync_errors || 0;
+          updateConnStatus();
+        } else if (msg.type === "status" && msg.status) {
+          scopeState.connected = Boolean(msg.status.connected);
+          scopeState.recording = Boolean(msg.status.recording);
+          if (typeof msg.status.generation === "number") scopeState.generation = msg.status.generation;
+          updateConnStatus();
+        } else if (msg.type === "blackbox_triggered") {
+          logEvent(`\u6545\u969C\u9ED1\u5323\u5B50\u5DF2\u89E6\u53D1\u5E76\u4FDD\u5B58: ${msg.path}`, "ok");
+        } else if (msg.type === "disconnected") {
+          scopeState.connected = false;
+          updateConnStatus(msg.reason || "\u5DF2\u65AD\u5F00");
+          logEvent(`\u793A\u6CE2\u5668\u6570\u636E\u4E2D\u65AD: ${msg.reason || "disconnected"}`, "error");
+        }
+      } catch {
+      }
+    };
+  }
+  function updateConnStatus(override, isError = false) {
+    const st = $("scopeConnStatus");
+    const btn = $("scopeConnectBtn");
+    if (btn) btn.textContent = scopeState.connected ? "\u65AD\u5F00" : "\u8FDE\u63A5";
+    if (st) {
+      const label = override || (scopeState.connected ? `\u5DF2\u8FDE\u63A5 (${scopeState.source})` : "\u672A\u8FDE\u63A5");
+      st.textContent = isError ? label : `${label} \xB7 \u4E22\u5E27 ${scopeState.droppedChunks} \xB7 \u540C\u6B65\u9519 ${scopeState.syncErrors}`;
+      st.style.color = isError ? "var(--err)" : "";
+    }
+    const recBtn = $("scopeRecordBtn");
+    if (recBtn) {
+      recBtn.textContent = scopeState.recording ? "\u25A0 \u505C\u6B62\u5F55\u5236" : "\u25CF \u5F55\u5236 CSV";
+      recBtn.disabled = !scopeState.connected && !scopeState.recording;
+      recBtn.title = scopeState.recording ? "\u505C\u6B62\u5F55\u5236 CSV" : scopeState.connected ? "\u5F00\u59CB\u5F55\u5236 CSV" : "\u8BF7\u5148\u8FDE\u63A5\u6570\u636E\u6E90\u540E\u518D\u5F55\u5236 CSV";
+    }
+  }
+  var scopeChannelsRatio = 0.38;
+  function syncScopePaneLayout() {
+    const chPane = $("scopeChannelsPane");
+    const symPane = $("scopeSymbolsPane");
+    const splitter = $("scopePaneSplitter");
+    const chBtn = $("scopeChannelsToggle");
+    const symBtn = $("scopeSymbolsToggle");
+    if (!chPane || !symPane) return;
+    const cOpen = chPane.dataset.open !== "false";
+    const sOpen = symPane.dataset.open !== "false";
+    if (chBtn) {
+      chBtn.setAttribute("aria-expanded", String(cOpen));
+      const chev = chBtn.querySelector(".git-chevron");
+      if (chev) chev.textContent = cOpen ? "\u25BE" : "\u25B8";
+    }
+    if (symBtn) {
+      symBtn.setAttribute("aria-expanded", String(sOpen));
+      const chev = symBtn.querySelector(".git-chevron");
+      if (chev) chev.textContent = sOpen ? "\u25BE" : "\u25B8";
+    }
+    if (cOpen && sOpen) {
+      if (splitter) splitter.hidden = false;
+      chPane.style.flex = `${scopeChannelsRatio} 1 0`;
+      symPane.style.flex = `${(1 - scopeChannelsRatio).toFixed(4)} 1 0`;
+    } else {
+      if (splitter) splitter.hidden = true;
+      chPane.style.flex = "";
+      symPane.style.flex = "";
+    }
+  }
+  function syncScopeExtensionsUi(ax = scopeState.axon) {
+    const ext = ax?.getExtensions?.() || { xy: false, fft: false, math: false, stats: false, trigger: false };
+    const menu = $("scopeExtMenu");
+    if (menu) {
+      menu.querySelectorAll("input[data-scope-ext]").forEach((cb) => {
+        const key = cb.dataset.scopeExt;
+        if (key && key in ext) cb.checked = Boolean(ext[key]);
+      });
+    }
+    const enabledCount = ["xy", "fft", "math", "stats", "trigger"].filter((k) => Boolean(ext[k])).length;
+    const extBtn = $("scopeExtBtn");
+    if (extBtn) extBtn.textContent = enabledCount > 0 ? `\u9AD8\u7EA7\u529F\u80FD (${enabledCount}/5) \u25BE` : "\u9AD8\u7EA7\u529F\u80FD \u25BE";
+    ax?._syncTrigBadge?.();
+  }
+  function applyScopeExtensionChange(patch) {
+    const ax = ensureAxonInstance();
+    if (!ax) return;
+    ax.setExtensions?.(patch);
+    const page = ax.activePage?.();
+    if (page) {
+      if (patch.xy === false && page.coordMode === "xy") {
+        ax.updatePageSetting?.({ coordMode: "yt" });
+      }
+      if (patch.fft === false && page.fft?.enabled) {
+        ax.updateFft?.({ enabled: false });
+      }
+      if (patch.stats === false && page.statsEnabled) {
+        ax.updatePageSetting?.({ statsEnabled: false });
+      }
+      if (patch.math === false && page.mathChannels?.length) {
+        for (const mc of [...page.mathChannels]) {
+          ax.removeMathChannel?.(mc.id);
+        }
+      }
+      if (patch.trigger === false && page.trigger?.enabled) {
+        ax.updateTrigger?.({ enabled: false });
+      }
+    }
+    syncScopeExtensionsUi(ax);
+  }
+  async function toggleDemoTelemetry() {
+    if (scopeState.connected && scopeState.source === "demo") {
+      await disconnectTelemetry();
+      logEvent("\u5DF2\u505C\u6B62\u6F14\u793A\u6CE2\u5F62\u4FE1\u53F7", "ok");
+      return;
+    }
+    if (scopeState.connected) {
+      await disconnectTelemetry();
+    }
+    if (scopeState.channels.length === 0) {
+      const names = ["target_rpm", "actual_rpm", "current_a", "duty_pct"];
+      scopeState.channels = names.map((name, i) => ({
+        id: `demo_${name}`,
+        name,
+        qualified_name: name,
+        address: null,
+        scalar_type: "f32",
+        type_name: "float",
+        unit: "",
+        color: nextColor(i),
+        enabled: true,
+        status: "passive"
+      }));
+      renderChannelList();
+    }
+    const channel_count = Math.max(1, scopeState.channels.filter((c) => c.enabled).length);
+    try {
+      const { json } = await api("/api/telemetry/connect", {
+        method: "POST",
+        body: JSON.stringify({ source: "demo", mode: "justfloat", channel_count })
+      });
+      if (!json.ok) {
+        const errMsg = json.error?.message || "\u672A\u77E5\u9519\u8BEF";
+        updateConnStatus(`\u6F14\u793A\u6CE2\u5F62\u542F\u52A8\u5931\u8D25: ${errMsg}`, true);
+        logEvent(`\u6F14\u793A\u6CE2\u5F62\u542F\u52A8\u5931\u8D25: ${errMsg}`, "error");
+        return;
+      }
+      scopeState.connected = true;
+      scopeState.source = "demo";
+      if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+      updateConnStatus("\u5DF2\u8FDE\u63A5 (demo)");
+      openScopeTab();
+      const ax = ensureAxonInstance();
+      if (ax) {
+        clearAxonBuffers();
+        pushSlotsToAxon();
+        ax.updatePageSetting?.({ dynamicY: true });
+      }
+      openStatusWs();
+      logEvent("\u5DF2\u5F00\u542F\u6F14\u793A\u6CE2\u5F62\u4FE1\u53F7 (Demo)", "ok");
+    } catch (err) {
+      const errMsg = String(err);
+      updateConnStatus(`\u6F14\u793A\u6CE2\u5F62\u5F02\u5E38: ${errMsg}`, true);
+      logEvent(`\u6F14\u793A\u6CE2\u5F62\u5F02\u5E38: ${errMsg}`, "error");
+    }
+  }
+  function ensureAxonInstance() {
+    if (scopeState.axon) return scopeState.axon;
+    if (typeof window.AxonScopeManager !== "function") {
+      logEvent("AxonScopeManager \u672A\u52A0\u8F7D\u3002", "error");
+      return null;
+    }
+    scopeState.axon = new window.AxonScopeManager({
+      host: $("scope-plot"),
+      tabsHost: $("scope-page-tabs"),
+      sidebarEl: $("scope-value-sidebar"),
+      sidebarListEl: $("scope-value-list"),
+      sidebarToggleBtn: $("scopeSidebarToggleBtn"),
+      recToggleBtn: null,
+      trigBadgeBtn: $("scopeTrigBadgeBtn"),
+      emptyEl: $("scope-empty"),
+      menuEl: $("scope-context-menu"),
+      token: STUDIO_TOKEN,
+      isStandalone: false,
+      onAction: (action, payload) => {
+        if (action === "toggle-demo") {
+          $("scope-context-menu")?.classList.add("hidden");
+          void toggleDemoTelemetry();
+        } else if (action === "toast" && payload) {
+          logEvent(String(payload), "ok");
+        } else if (action === "export-scope-csv" && typeof payload?.fallback === "function") {
+          payload.fallback();
+        }
+      }
+    });
+    scopeState.axon.renderPageTabs?.();
+    syncScopeExtensionsUi(scopeState.axon);
+    return scopeState.axon;
+  }
+  async function disconnectTelemetry() {
+    if (scopeState.recording) {
+      await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
+      scopeState.recording = false;
+      if (scopeState.recordTimer) {
+        window.clearInterval(scopeState.recordTimer);
+        scopeState.recordTimer = 0;
+      }
+      const ri = $("scopeRecordInfo");
+      if (ri) ri.textContent = "";
+    }
+    if (scopeState.connected) {
+      await api("/api/telemetry/disconnect", { method: "POST", body: "{}" });
+      scopeState.connected = false;
+    }
+    if (scopeState.ws) {
+      try {
+        scopeState.ws.close();
+      } catch {
+      }
+      scopeState.ws = null;
+    }
+    updateConnStatus();
+  }
+  function clearAxonBuffers() {
+    const ax = scopeState.axon;
+    if (!ax) return;
+    if (ax.buffers && typeof ax.buffers.entries === "function") {
+      for (const [pageId, b] of ax.buffers.entries()) {
+        try {
+          const page = Array.isArray(ax.pages) ? ax.pages.find((p) => p.id === pageId) : null;
+          const paths = typeof ax.allChannelPaths === "function" && page ? ax.allChannelPaths(page) : ax.slots || [];
+          b?.clear?.();
+          b?.ensureChannels?.(paths);
+        } catch {
+        }
+      }
+    }
+    try {
+      ax.latestValues?.clear?.();
+    } catch {
+    }
+    try {
+      ax.triggerRuntime?.clear?.();
+    } catch {
+    }
+    try {
+      ax._mathRuntime?.clear?.();
+    } catch {
+    }
+    ax.viewX = null;
+    try {
+      ax.laneY?.clear?.();
+    } catch {
+    }
+    ax.dirty = true;
+  }
+  function releaseAxonPlots() {
+    const ax = scopeState.axon;
+    if (!ax) return;
+    ax.renderEnabled = false;
+    ax.stageFocused = false;
+    try {
+      ax.stopStream?.();
+    } catch {
+    }
+    if (ax.rafId) {
+      window.cancelAnimationFrame(ax.rafId);
+      ax.rafId = 0;
+    }
+    if (Array.isArray(ax.plots)) {
+      for (const u of ax.plots) {
+        try {
+          u?.destroy?.();
+        } catch {
+        }
+      }
+      ax.plots = [];
+    }
+    ax.laneEls = [];
+    if (ax.fftPlot) {
+      try {
+        ax.fftPlot.destroy();
+      } catch {
+      }
+      ax.fftPlot = null;
+    }
+    clearAxonBuffers();
+    const plotHost = document.getElementById("scope-plot");
+    if (plotHost) plotHost.replaceChildren();
+    const valueList = document.getElementById("scope-value-list");
+    if (valueList) valueList.replaceChildren();
+  }
+  function initScope() {
+    const chPane = $("scopeChannelsPane");
+    const symPane = $("scopeSymbolsPane");
+    $("scopeChannelsToggle")?.addEventListener("click", () => {
+      if (!chPane) return;
+      chPane.dataset.open = chPane.dataset.open === "false" ? "true" : "false";
+      syncScopePaneLayout();
+    });
+    $("scopeSymbolsToggle")?.addEventListener("click", () => {
+      if (!symPane) return;
+      symPane.dataset.open = symPane.dataset.open === "false" ? "true" : "false";
+      syncScopePaneLayout();
+    });
+    const scopeSplitter = $("scopePaneSplitter");
+    const scopePanesHost = $("scopeSidebarPanes");
+    if (scopeSplitter && scopePanesHost) {
+      let dragging = false;
+      scopeSplitter.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        scopeSplitter.classList.add("dragging");
+        scopeSplitter.setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      });
+      scopeSplitter.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        const rect = scopePanesHost.getBoundingClientRect();
+        if (rect.height < 120) return;
+        const raw = (e.clientY - rect.top) / rect.height;
+        scopeChannelsRatio = Math.max(0.18, Math.min(0.82, raw));
+        syncScopePaneLayout();
+      });
+      const endDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        scopeSplitter.classList.remove("dragging");
+      };
+      scopeSplitter.addEventListener("pointerup", endDrag);
+      scopeSplitter.addEventListener("pointercancel", endDrag);
+    }
+    syncScopePaneLayout();
+    updateConnStatus();
+    const extBtn = $("scopeExtBtn");
+    const extMenu = $("scopeExtMenu");
+    extBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!extMenu) return;
+      const willOpen = extMenu.hidden;
+      extMenu.hidden = !willOpen;
+      if (willOpen) syncScopeExtensionsUi();
+    });
+    extMenu?.addEventListener("click", (e) => e.stopPropagation());
+    extMenu?.querySelectorAll("input[data-scope-ext]")?.forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const key = cb.dataset.scopeExt;
+        if (key) applyScopeExtensionChange({ [key]: cb.checked });
+      });
+    });
+    $("scopeExtAllOnBtn")?.addEventListener("click", () => {
+      applyScopeExtensionChange({ xy: true, fft: true, math: true, stats: true, trigger: true });
+    });
+    $("scopeExtAllOffBtn")?.addEventListener("click", () => {
+      applyScopeExtensionChange({ xy: false, fft: false, math: false, stats: false, trigger: false });
+    });
+    document.addEventListener("click", () => {
+      if (extMenu && !extMenu.hidden) extMenu.hidden = true;
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && extMenu && !extMenu.hidden) extMenu.hidden = true;
+    });
+    window.__mcuOnAddToScope = () => {
+      void addSelectedVarToScope();
+    };
+    window.__mcuOnScopeTabShown = () => {
+      scopeState.tabOpen = true;
+      const ax = ensureAxonInstance();
+      if (!ax) return;
+      syncScopeExtensionsUi(ax);
+      pushSlotsToAxon();
+      ax._renderRightSidebar?.();
+      ax.renderEnabled = true;
+      ax.stageFocused = true;
+      ax.dirty = true;
+      if (!ax.plots?.length) ax._rebuildPlots?.();
+      ax._resizePlotsToHost?.();
+      if (!ax.rafId && typeof ax._tick === "function") {
+        ax.rafId = window.requestAnimationFrame(ax._tick);
+      }
+    };
+    window.__mcuOnScopeTabHidden = () => {
+      if (!scopeState.axon) return;
+      scopeState.axon.renderEnabled = false;
+      scopeState.axon.stageFocused = false;
+    };
+    window.__mcuOnScopeTabClosed = () => {
+      scopeState.tabOpen = false;
+      releaseAxonPlots();
+      void disconnectTelemetry();
+    };
+    window.__mcuOnScopeThemeChange = () => {
+      scopeState.axon?.refreshTheme?.();
+    };
+    $("scopeOpenWorkbenchBtn")?.addEventListener("click", () => {
+      openScopeTab();
+      ensureAxonInstance();
+      void loadScopeSymbols(true);
+    });
+    const udpBindInput = $("scopeUdpBind");
+    const udpRemoteInput = $("scopeUdpRemote");
+    try {
+      const savedBind = localStorage.getItem("mcu-scope-udp-bind");
+      const savedRemote = localStorage.getItem("mcu-scope-udp-remote");
+      if (udpBindInput && savedBind) udpBindInput.value = savedBind;
+      if (udpRemoteInput && savedRemote) udpRemoteInput.value = savedRemote;
+    } catch {
+    }
+    const saveUdpPrefs = () => {
+      try {
+        if (udpBindInput) localStorage.setItem("mcu-scope-udp-bind", udpBindInput.value.trim());
+        if (udpRemoteInput) localStorage.setItem("mcu-scope-udp-remote", udpRemoteInput.value.trim());
+      } catch {
+      }
+      scheduleSaveWorkspaceMemory();
+    };
+    udpBindInput?.addEventListener("input", saveUdpPrefs);
+    udpBindInput?.addEventListener("change", saveUdpPrefs);
+    udpRemoteInput?.addEventListener("input", saveUdpPrefs);
+    udpRemoteInput?.addEventListener("change", saveUdpPrefs);
+    $("scopeSourceSelect")?.addEventListener("change", (e) => {
+      const val = e.target.value;
+      const isUdp = val === "udp";
+      const serialRow = $("scopeSerialRow");
+      const udpRow = $("scopeUdpRow");
+      if (serialRow) serialRow.hidden = isUdp;
+      if (udpRow) udpRow.hidden = !isUdp;
+      if (scopeState.connected) {
+        void disconnectTelemetry();
+      }
+      if (!isUdp) void refreshSerialPorts();
+    });
+    void refreshSerialPorts();
+    $("scopeRefreshPortsBtn")?.addEventListener("click", () => void refreshSerialPorts());
+    $("scopeConnectBtn")?.addEventListener("click", async () => {
+      if (scopeState.connected) {
+        await disconnectTelemetry();
+        return;
+      }
+      const connectBtn = $("scopeConnectBtn");
+      const sel = $("scopeSourceSelect").value;
+      const isUdp = sel === "udp";
+      const source = isUdp ? "udp" : "serial";
+      const mode = "axon_active";
+      const port = !isUdp ? $("scopePortSelect").value || void 0 : void 0;
+      const baud = Number($("scopeBaudSelect").value) || 921600;
+      const udp_bind = isUdp ? $("scopeUdpBind")?.value.trim() || "0.0.0.0:0" : void 0;
+      const udp_remote = isUdp ? $("scopeUdpRemote")?.value.trim() || void 0 : void 0;
+      const channel_count = Math.max(1, scopeState.channels.filter((c) => c.enabled).length);
+      scopeState.source = source;
+      if (connectBtn) {
+        connectBtn.disabled = true;
+        connectBtn.textContent = "\u8FDE\u63A5\u4E2D\u2026";
+      }
+      updateConnStatus("\u6B63\u5728\u8FDE\u63A5\u2026");
+      try {
+        const { json } = await api("/api/telemetry/connect", {
+          method: "POST",
+          body: JSON.stringify({ source, port, baud, mode, channel_count, udp_bind, udp_remote })
+        });
+        if (!json.ok) {
+          const errMsg = json.error?.message || "\u672A\u77E5\u9519\u8BEF";
+          updateConnStatus(`\u8FDE\u63A5\u5931\u8D25: ${errMsg}`, true);
+          logEvent(`\u793A\u6CE2\u5668\u8FDE\u63A5\u5931\u8D25: ${errMsg}`, "error");
+          return;
+        }
+        scopeState.connected = true;
+        if (typeof json.data?.generation === "number") scopeState.generation = json.data.generation;
+        const realBind = json.data?.udp_bind || udp_bind;
+        const detail = isUdp ? ` ${realBind}${udp_remote ? ` -> ${udp_remote}` : ""}` : port ? ` ${port}` : "";
+        updateConnStatus(`\u5DF2\u8FDE\u63A5 (${source}${detail})`);
+        openScopeTab();
+        const ax = ensureAxonInstance();
+        if (ax) {
+          clearAxonBuffers();
+          pushSlotsToAxon();
+        }
+        openStatusWs();
+        if (isUdp) scheduleSaveWorkspaceMemory();
+        logEvent(`\u793A\u6CE2\u5668\u5DF2\u8FDE\u63A5 (${source}${detail})`, "ok");
+        if (scopeState.channels.some((c) => c.enabled && c.address != null)) {
+          await syncChannelsToBackend();
+          const { json: pushJson } = await api("/api/telemetry/config/push", {
+            method: "POST",
+            body: JSON.stringify({
+              elf_path: currentElfPath() || void 0,
+              fingerprint: scopeState.axonFingerprint ?? void 0
+            })
+          });
+          if (pushJson.ok) {
+            if (typeof pushJson.data?.generation === "number") {
+              scopeState.generation = pushJson.data.generation;
+              pushSlotsToAxon();
+            }
+            const fpHex = `0x${(pushJson.data?.fingerprint ?? 0).toString(16).toUpperCase().padStart(8, "0")}`;
+            updateConnStatus(`\u5DF2\u4E0B\u53D1 ${pushJson.data.channel_count} \u901A\u9053 \xB7 FP=${fpHex}`);
+            logEvent(`\u5DF2\u81EA\u52A8\u4E0B\u53D1 Axon \u914D\u7F6E\u5E27 (${pushJson.data.bytes_sent}B, FP=${fpHex})`, "ok");
+          } else {
+            const msg = pushJson.error?.message || "error";
+            updateConnStatus(`\u914D\u7F6E\u4E0B\u53D1\u5931\u8D25: ${msg}`, true);
+            logEvent(`\u8FDE\u63A5\u5DF2\u5EFA\u7ACB\uFF0C\u4F46\u81EA\u52A8\u4E0B\u53D1\u914D\u7F6E\u5931\u8D25: ${msg}`, "error");
+          }
+        }
+      } catch (err) {
+        const errMsg = String(err);
+        updateConnStatus(`\u8FDE\u63A5\u5F02\u5E38: ${errMsg}`, true);
+        logEvent(`\u793A\u6CE2\u5668\u8FDE\u63A5\u5F02\u5E38: ${errMsg}`, "error");
+      } finally {
+        if (connectBtn) {
+          connectBtn.disabled = false;
+          connectBtn.textContent = scopeState.connected ? "\u65AD\u5F00" : "\u8FDE\u63A5";
+        }
+      }
+    });
+    $("scopePushConfigBtn")?.addEventListener("click", async () => {
+      await syncChannelsToBackend();
+      const { json } = await api("/api/telemetry/config/push", {
+        method: "POST",
+        body: JSON.stringify({
+          elf_path: currentElfPath() || void 0,
+          fingerprint: scopeState.axonFingerprint ?? void 0
+        })
+      });
+      if (json.ok) {
+        if (typeof json.data?.generation === "number") {
+          scopeState.generation = json.data.generation;
+          pushSlotsToAxon();
+        }
+        const fpHex = `0x${(json.data?.fingerprint ?? 0).toString(16).toUpperCase().padStart(8, "0")}`;
+        updateConnStatus(`\u5DF2\u4E0B\u53D1 ${json.data.channel_count} \u901A\u9053 \xB7 FP=${fpHex} (${json.data.bytes_sent}B)`);
+        logEvent(`\u5DF2\u4E0B\u53D1 Axon \u914D\u7F6E\u5E27 (${json.data.bytes_sent}B, FP=${fpHex})`, "ok");
+      } else {
+        const msg = json.error?.message || "error";
+        updateConnStatus(`\u4E0B\u53D1\u5931\u8D25: ${msg}`, true);
+        logEvent(`\u4E0B\u53D1 Axon \u914D\u7F6E\u5931\u8D25: ${msg}`, "error");
+      }
+    });
+    $("scopeClearChBtn")?.addEventListener("click", () => {
+      scopeState.channels = [];
+      void syncChannelsToBackend();
+      renderChannelList();
+    });
+    $("scopeLoadElfBtn")?.addEventListener("click", async () => {
+      const { json } = await api("/api/dialog/open", {
+        method: "POST",
+        body: JSON.stringify({ kind: "elf", initial_dir: state.project?.base_dir || void 0 })
+      });
+      if (json.ok && !json.data?.cancelled && json.data?.path) {
+        scopeState.elfPath = json.data.path;
+        await loadScopeSymbols(true);
+        await rebindScopeChannelsForElf(json.data.path);
+      }
+    });
+    $("scopeSymSearchBtn")?.addEventListener("click", () => void loadScopeSymbols(true));
+    $("scopeSymSearch")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") void loadScopeSymbols(true);
+    });
+    $("scopeSymLoadMoreBtn")?.addEventListener("click", () => void loadScopeSymbols(false));
+    $("scopeAddCheckedBtn")?.addEventListener("click", () => {
+      let added = 0;
+      for (const v of scopeState.symChecked.values()) {
+        if (addResolvedChannel(v)) added++;
+      }
+      scopeState.symChecked.clear();
+      renderSymTree();
+      logEvent(`\u5DF2\u6279\u91CF\u6DFB\u52A0 ${added} \u4E2A\u53D8\u91CF\u5230\u793A\u6CE2\u5668`, "ok");
+    });
+    $("scopePauseBtn")?.addEventListener("click", () => {
+      scopeState.axon?.toggleFreeze?.();
+    });
+    $("scopeAutoYBtn")?.addEventListener("click", () => {
+      scopeState.axon?.autoFitYOnce?.();
+    });
+    $("scopeResetViewBtn")?.addEventListener("click", () => {
+      scopeState.axon?.resetActiveView?.();
+    });
+    $("scopeTrigBadgeBtn")?.addEventListener("click", () => {
+      scopeState.axon?.armTrigger?.();
+    });
+    $("scopeRecordBtn")?.addEventListener("click", async () => {
+      if (!scopeState.recording) {
+        if (!scopeState.connected) return;
+        const { json } = await api("/api/telemetry/record/start", { method: "POST", body: "{}" });
+        if (json.ok) {
+          scopeState.recording = true;
+          scopeState.recordStartedMs = Date.now();
+          if (scopeState.recordTimer) window.clearInterval(scopeState.recordTimer);
+          scopeState.recordTimer = window.setInterval(() => {
+            const ri = $("scopeRecordInfo");
+            if (ri) ri.textContent = `REC ${((Date.now() - scopeState.recordStartedMs) / 1e3).toFixed(1)}s`;
+          }, 200);
+          updateConnStatus();
+          logEvent(`\u5F00\u59CB\u5F55\u5236 CSV: ${json.data.path}`, "ok");
+        } else {
+          logEvent(`\u5F55\u5236 CSV \u5931\u8D25: ${json.error?.message || "\u672A\u77E5\u9519\u8BEF"}`, "error");
+        }
+      } else {
+        const { json } = await api("/api/telemetry/record/stop", { method: "POST", body: "{}" });
+        scopeState.recording = false;
+        if (scopeState.recordTimer) {
+          window.clearInterval(scopeState.recordTimer);
+          scopeState.recordTimer = 0;
+        }
+        $("scopeRecordInfo").textContent = "";
+        updateConnStatus();
+        if (json.ok && json.data?.path) {
+          logEvent(`\u5F55\u5236\u5B8C\u6210: ${json.data.path} (${json.data.samples} \u5E27)`, "ok");
+        }
+      }
+    });
+    $("scopeBlackboxArmBtn")?.addEventListener("click", async () => {
+      const { json } = await api("/api/telemetry/blackbox/arm", {
+        method: "POST",
+        body: JSON.stringify({ channel_index: 0, slope: "rising", threshold: 500 })
+      });
+      if (json.ok) logEvent("\u6545\u969C\u9ED1\u5323\u5B50\u5DF2\u5E03\u9632", "ok");
+    });
+    $("scopeBlackboxDumpBtn")?.addEventListener("click", async () => {
+      const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
+      if (json.ok) logEvent(`\u9ED1\u5323\u5B50\u5DF2\u5BFC\u51FA: ${json.data.path}`, "ok");
+    });
+    let sdkInstallDir = "";
+    let sdkRamRegions = [];
+    let sdkPreviewFiles = {};
+    let sdkActiveFile = "examples/axon_example_freertos.c";
+    let sdkPreviewTimer = 0;
+    const fmtHex32 = (n) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+    const parseHexOrDec = (raw) => {
+      const s = raw.trim();
+      if (!s) return null;
+      const v = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
+      return Number.isFinite(v) && v >= 0 && v <= 4294967295 ? v : null;
+    };
+    const collectSdkOptions = () => ({
+      port: $("scopeSdkPort")?.value || "bare_metal",
+      header: ($("scopeSdkHeader")?.value || "AA55").trim(),
+      max_channels: Number($("scopeSdkMaxCh")?.value) || 12,
+      frame_timeout_ms: Number($("scopeSdkTimeout")?.value) || 500,
+      rx_ring_size: Number($("scopeSdkRing")?.value) || 256,
+      ram_regions: sdkRamRegions,
+      include_justfloat: Boolean($("scopeSdkJustFloat")?.checked),
+      enable_cmd_reset: Boolean($("scopeSdkCmdReset")?.checked),
+      allow_zero_fingerprint: Boolean($("scopeSdkZeroFp")?.checked),
+      strict_alignment: Boolean($("scopeSdkStrictAlign")?.checked)
+    });
+    const renderSdkPreview = () => {
+      const pre = $("scopeSdkPreviewCode");
+      if (pre) pre.textContent = sdkPreviewFiles[sdkActiveFile] || "// \u6682\u65E0\u9884\u89C8\u5185\u5BB9";
+      document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+        const f = btn.dataset.sdkFile || "";
+        btn.classList.toggle("is-active", f === sdkActiveFile);
+      });
+    };
+    const refreshSdkPreview = async () => {
+      const st = $("scopeSdkStatus");
+      const { json } = await api("/api/telemetry/sdk/preview", {
+        method: "POST",
+        body: JSON.stringify({ options: collectSdkOptions() })
+      });
+      if (json.ok && json.data?.files) {
+        sdkPreviewFiles = json.data.files;
+        renderSdkPreview();
+        if (st && st.dataset.err === "1") {
+          st.textContent = "\u4EC5\u5199\u5165 Middlewares/AxonTelemetry/\uFF0C\u4E0D\u4FEE\u6539 main.c \u6216\u4E2D\u65AD\u6587\u4EF6\u3002";
+          st.style.color = "";
+          st.dataset.err = "0";
+        }
+      } else if (st) {
+        st.textContent = `\u53C2\u6570\u9519\u8BEF: ${json.error?.message || "\u65E0\u6548\u53C2\u6570"}`;
+        st.style.color = "var(--err)";
+        st.dataset.err = "1";
+      }
+    };
+    const scheduleSdkPreview = () => {
+      if (sdkPreviewTimer) window.clearTimeout(sdkPreviewTimer);
+      sdkPreviewTimer = window.setTimeout(() => void refreshSdkPreview(), 180);
+    };
+    const renderSdkRamRows = () => {
+      const host = $("scopeSdkRamList");
+      if (!host) return;
+      host.replaceChildren();
+      sdkRamRegions.forEach((reg, idx) => {
+        const nameInput = el("input", { type: "text", value: reg.name, title: "\u533A\u57DF\u540D" });
+        const startInput = el("input", { type: "text", value: fmtHex32(reg.start), title: "\u8D77\u59CB\u5730\u5740 (\u5305\u542B)" });
+        const endInput = el("input", { type: "text", value: fmtHex32(reg.end), title: "\u7ED3\u675F\u5730\u5740 (\u4E0D\u5305\u542B)" });
+        nameInput.addEventListener("input", () => {
+          reg.name = nameInput.value;
+          scheduleSdkPreview();
+        });
+        startInput.addEventListener("change", () => {
+          const v = parseHexOrDec(startInput.value);
+          if (v !== null) {
+            reg.start = v;
+            scheduleSdkPreview();
+          }
+        });
+        endInput.addEventListener("change", () => {
+          const v = parseHexOrDec(endInput.value);
+          if (v !== null) {
+            reg.end = v;
+            scheduleSdkPreview();
+          }
+        });
+        const delBtn = el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "\xD7",
+          title: "\u5220\u9664\u533A\u57DF",
+          onclick: () => {
+            if (sdkRamRegions.length <= 1) return;
+            sdkRamRegions.splice(idx, 1);
+            renderSdkRamRows();
+            scheduleSdkPreview();
+          }
+        });
+        host.appendChild(el("div", { class: "sdk-ram-row" }, [nameInput, startInput, endInput, delBtn]));
+      });
+    };
+    $("scopeSdkBtn")?.addEventListener("click", async () => {
+      const dlg = $("scopeSdkDialog");
+      if (!dlg) return;
+      if (!dlg.open) dlg.showModal();
+      const info = $("scopeSdkDetectInfo");
+      const st = $("scopeSdkStatus");
+      if (info) info.textContent = "\u6B63\u5728\u63A2\u6D4B\u5F53\u524D\u5DE5\u7A0B\u4E0E\u677F\u7EA7\u4FE1\u606F\u2026";
+      if (st) {
+        st.textContent = "\u4EC5\u5199\u5165 Middlewares/AxonTelemetry/\uFF0C\u4E0D\u4FEE\u6539 main.c \u6216\u4E2D\u65AD\u6587\u4EF6\u3002";
+        st.style.color = "";
+        st.dataset.err = "0";
+      }
+      const { json } = await api("/api/telemetry/sdk/detect", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project?.project_path || void 0,
+          target_name: state.activeTarget?.name || void 0,
+          elf_path: currentElfPath() || void 0
+        })
+      });
+      if (!json.ok) {
+        if (info) info.textContent = `\u63A2\u6D4B\u5931\u8D25: ${json.error?.message || "\u672A\u77E5\u9519\u8BEF"}`;
+        return;
+      }
+      const d = json.data;
+      sdkInstallDir = d.install_dir || "";
+      const opts = d.options;
+      $("scopeSdkPort").value = opts.port || "bare_metal";
+      $("scopeSdkHeader").value = opts.header || "AA55";
+      $("scopeSdkMaxCh").value = String(opts.max_channels ?? 12);
+      $("scopeSdkTimeout").value = String(opts.frame_timeout_ms ?? 500);
+      $("scopeSdkRing").value = String(opts.rx_ring_size ?? 256);
+      $("scopeSdkJustFloat").checked = Boolean(opts.include_justfloat);
+      $("scopeSdkCmdReset").checked = Boolean(opts.enable_cmd_reset);
+      $("scopeSdkZeroFp").checked = Boolean(opts.allow_zero_fingerprint);
+      $("scopeSdkStrictAlign").checked = Boolean(opts.strict_alignment);
+      sdkRamRegions = Array.isArray(opts.ram_regions) ? opts.ram_regions : [];
+      renderSdkRamRows();
+      sdkActiveFile = opts.port === "freertos" ? "examples/axon_example_freertos.c" : "examples/axon_example_baremetal.c";
+      if (info) {
+        const chip = d.device ? `\u82AF\u7247: ${d.device}` : "\u672A\u7ED1\u5B9A\u82AF\u7247";
+        const installed = d.already_installed ? " \xB7 \u5DF2\u5B89\u88C5(\u53EF\u8986\u76D6\u5347\u7EA7)" : "";
+        info.textContent = `${chip} \xB7 ${d.detection_reason}${installed}${sdkInstallDir ? ` \xB7 \u76EE\u6807: ${sdkInstallDir}` : ""}`;
+      }
+      await refreshSdkPreview();
+    });
+    [
+      "scopeSdkPort",
+      "scopeSdkHeader",
+      "scopeSdkMaxCh",
+      "scopeSdkTimeout",
+      "scopeSdkRing",
+      "scopeSdkJustFloat",
+      "scopeSdkCmdReset",
+      "scopeSdkZeroFp",
+      "scopeSdkStrictAlign"
+    ].forEach((id) => {
+      $(id)?.addEventListener("change", scheduleSdkPreview);
+      $(id)?.addEventListener("input", scheduleSdkPreview);
+    });
+    $("scopeSdkAddRamBtn")?.addEventListener("click", () => {
+      sdkRamRegions.push({ name: `RAM_${sdkRamRegions.length}`, start: 603979776, end: 604504064 });
+      renderSdkRamRows();
+      scheduleSdkPreview();
+    });
+    document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sdkActiveFile = btn.dataset.sdkFile || "axon_config.h";
+        renderSdkPreview();
+      });
+    });
+    $("scopeSdkCopyBtn")?.addEventListener("click", async () => {
+      const txt = sdkPreviewFiles[sdkActiveFile] || "";
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        const st = $("scopeSdkStatus");
+        if (st) {
+          st.textContent = `\u5DF2\u590D\u5236 ${sdkActiveFile}`;
+          st.style.color = "var(--ok)";
+        }
+      } catch {
+        logEvent("\u526A\u8D34\u677F\u4E0D\u53EF\u7528\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u590D\u5236\u3002", "error");
+      }
+    });
+    const closeSdkDlg = () => $("scopeSdkDialog")?.close();
+    $("scopeSdkCloseBtn")?.addEventListener("click", closeSdkDlg);
+    $("scopeSdkCloseTopBtn")?.addEventListener("click", closeSdkDlg);
+    $("scopeSdkInstallBtn")?.addEventListener("click", async () => {
+      const projPath = state.project?.project_path || "";
+      const st = $("scopeSdkStatus");
+      const btn = $("scopeSdkInstallBtn");
+      if (btn) btn.disabled = true;
+      if (projPath) markTabSaving(projPath);
+      try {
+        const { json } = await api("/api/telemetry/sdk/install", {
+          method: "POST",
+          body: JSON.stringify({
+            project_path: projPath || void 0,
+            target_name: state.activeTarget?.name || void 0,
+            install_dir: sdkInstallDir || void 0,
+            options: collectSdkOptions(),
+            register_in_project: true
+          })
+        });
+        if (!json.ok) {
+          const msg2 = json.error?.message || "\u5B89\u88C5\u5931\u8D25";
+          if (st) {
+            st.textContent = msg2;
+            st.style.color = "var(--err)";
+            st.dataset.err = "1";
+          }
+          logEvent(`Axon SDK \u6DFB\u52A0\u5931\u8D25: ${msg2}`, "error");
+          return;
+        }
+        markProjectConfigSaved();
+        const d = json.data;
+        const msg = `\u5DF2\u5199\u5165 ${d.files_written?.length || 0} \u4E2A\u6587\u4EF6\u5230 ${d.install_dir}` + (d.uvprojx_updated ? " \xB7 \u5DF2\u6CE8\u518C .uvprojx (AxonTelemetry \u7EC4 + AlwaysBuild + IncludePath)" : "");
+        if (st) {
+          st.textContent = msg;
+          st.style.color = "var(--ok)";
+          st.dataset.err = "0";
+        }
+        logEvent(msg, "ok");
+        if (projPath && d.uvprojx_updated) {
+          await inspectProject(projPath, state.activeTarget?.name);
+        }
+      } finally {
+        if (projPath) unmarkTabSaving(projPath);
+        if (btn) btn.disabled = false;
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (!scopeState.tabOpen || state.activeTabPath !== SCOPE_TAB_PATH) return;
+      const wb = document.getElementById("scopeWorkbench");
+      if (!wb || wb.hidden) return;
+      if (document.querySelector("dialog[open]")) return;
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tgt = e.target;
+      if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT" || tgt.isContentEditable)) {
+        return;
+      }
+      const ax = scopeState.axon;
+      if (e.key === "/") {
+        e.preventDefault();
+        const sideBtn = document.querySelector('[data-side="side-scope"]');
+        const sideView = document.getElementById("side-scope");
+        if (sideView?.hidden || document.body.classList.contains("sidebar-hidden")) {
+          sideBtn?.click();
+        }
+        if (symPane && symPane.dataset.open === "false") {
+          symPane.dataset.open = "true";
+          syncScopePaneLayout();
+        }
+        const search = document.getElementById("scopeSymSearch");
+        search?.focus();
+        search?.select();
+        return;
+      }
+      if (!ax) return;
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        ax.toggleFreeze?.();
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === "r") {
+        e.preventDefault();
+        ax.resetActiveView?.();
+      } else if (k === "a") {
+        e.preventDefault();
+        ax.autoFitYOnce?.();
+      } else if (k === "d") {
+        e.preventDefault();
+        const p = ax.activePage?.();
+        if (p) ax.updatePageSetting?.({ dynamicY: !p.dynamicY });
+      } else if (k === "c") {
+        e.preventDefault();
+        ax.clearActivePage?.();
+      } else if (k === "t") {
+        e.preventDefault();
+        const p = ax.activePage?.();
+        if (p?.trigger?.enabled) ax.armTrigger?.();
+      }
+    });
+  }
+
   // src/debug/live.ts
   async function refreshLiveStatus() {
     const { json } = await api("/api/live/status");
@@ -2812,9 +4415,11 @@
     if (!active) {
       userPausedPolling = false;
       setDebugMode(false, null);
+      syncFirmwareMatchUi();
       return;
     }
     setDebugMode(true, active);
+    syncFirmwareMatchUi();
     if (active.elf_path && !state.elfPath) {
       state.elfPath = active.elf_path;
       await loadSymbols();
@@ -2865,6 +4470,8 @@
     }
     const { artifact, total, matched, variables } = json.data;
     state.symbolsCache = variables || [];
+    state.compiledBuildId = artifact?.build_id || null;
+    state.compiledElfPath = reqElf;
     const nextSha = String(artifact?.elf_sha256 || "");
     if (nextSha && lastWatchElfSha256 && nextSha !== lastWatchElfSha256) {
       lastWatchElfSha256 = nextSha;
@@ -2872,6 +4479,7 @@
     } else if (nextSha) {
       lastWatchElfSha256 = nextSha;
     }
+    rebindWatchVarsFromSymbols();
     $("symCount").textContent = `\u5339\u914D ${matched} / ${total}`;
     const dl = $("symbolDatalist");
     dl.replaceChildren();
@@ -2882,6 +4490,7 @@
       el("div", { class: "mono", text: `Identity: ${id}` }),
       el("div", { class: "mono muted", text: `SHA-256: ${(artifact.elf_sha256 || "").slice(0, 16)}\u2026` })
     );
+    syncFirmwareMatchUi();
     const tbody = $("symTableBody");
     tbody.replaceChildren();
     for (const v of state.symbolsCache) {
@@ -3548,7 +5157,14 @@
       nameChildren.push(makeWatchTypeIcon(w));
       nameChildren.push(el("span", { class: "keil-tree-label mono", text: w.name }));
       const tLabel = formatWatchTypeLabel(w);
-      const actionCell = row.depth === 0 ? el("td", {}, [
+      const actionCell = row.depth === 0 ? el("td", { style: "white-space:nowrap" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "\u{1F4C8}",
+          title: "\u6DFB\u52A0\u5230\u793A\u6CE2\u5668",
+          onclick: () => addWatchVarToScope(w)
+        }),
         el("button", {
           type: "button",
           class: "btn btn-xs",
@@ -3584,10 +5200,108 @@
   var userPausedPolling = false;
   var lastPollQuality = "valid";
   var memAddrUserEdited = false;
+  function getFirmwareMatchState() {
+    if (!state.activeSession) return "idle";
+    const compiled = state.compiledBuildId || "";
+    const running = state.activeSession.artifact_build_id || "";
+    if (compiled && running && compiled !== running) return "mismatch";
+    if (!state.activeSession.identity_source) return "unverified";
+    return "matched";
+  }
+  function syncFirmwareMatchUi() {
+    const fwState = getFirmwareMatchState();
+    const compiledShort = state.compiledBuildId ? state.compiledBuildId.slice(0, 12) : "\u672A\u77E5";
+    const runningShort = state.activeSession?.artifact_build_id ? String(state.activeSession.artifact_build_id).slice(0, 12) : "\u672A\u77E5";
+    const meta = document.getElementById("elfMeta");
+    if (meta) {
+      let badge = document.getElementById("firmwareMatchBadge");
+      if (!badge) {
+        badge = el("div", { id: "firmwareMatchBadge", class: "small" });
+        meta.appendChild(badge);
+      }
+      if (fwState === "mismatch") {
+        badge.textContent = `\u26A0 \u56FA\u4EF6\u5C1A\u672A\u5339\u914D\uFF1A\u5DF2\u7F16\u8BD1\u5019\u9009 (${compiledShort}) \u2260 \u8BBE\u5907\u8FD0\u884C (${runningShort})\uFF0C\u8BF7\u5148\u70E7\u5F55\u540E\u518D\u8C03\u53C2`;
+        badge.style.color = "var(--warn)";
+      } else if (fwState === "unverified") {
+        badge.textContent = "\u2139 \u672A\u8BFB\u53D6\u5230\u8BBE\u5907\u56FA\u4EF6\u6807\u8BC6\uFF1A\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B\uFF0C\u7981\u6B62\u57FA\u4E8E\u5730\u5740\u4E3B\u52A8\u5199\u5165";
+        badge.style.color = "var(--warn)";
+      } else if (fwState === "matched") {
+        badge.textContent = `\u2713 \u56FA\u4EF6\u5DF2\u5339\u914D (${runningShort})`;
+        badge.style.color = "var(--ok)";
+      } else if (state.compiledBuildId) {
+        badge.textContent = `\u5019\u9009\u56FA\u4EF6: ${compiledShort}\uFF08\u672A\u8FDE\u63A5\u8BBE\u5907\uFF09`;
+        badge.style.color = "var(--muted)";
+      } else {
+        badge.textContent = "";
+      }
+    }
+    const dbgBadge = document.getElementById("dbgModeBadge");
+    if (dbgBadge && state.activeSession) {
+      dbgBadge.title = fwState === "mismatch" ? "\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\uFF0C\u5DF2\u7981\u7528\u4E3B\u52A8\u8C03\u53C2" : fwState === "unverified" ? "\u672A\u8BFB\u53D6\u5230\u8BBE\u5907\u56FA\u4EF6\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B" : `\u56FA\u4EF6\u5DF2\u5339\u914D (${runningShort})`;
+    }
+  }
+  function unbindWatchChannels(preserveSelection = true) {
+    stopPolling(false);
+    state.samples = [];
+    lastPollQuality = "valid";
+    if (!preserveSelection) {
+      state.watch1 = [];
+      state.watch2 = [];
+      renderWatchTables();
+      return;
+    }
+    const clearNode = (nodes) => {
+      for (const w of nodes) {
+        w.address = null;
+        w.type_id = null;
+        w.type_name = null;
+        w.has_children = false;
+        w.expanded = false;
+        w.loading = false;
+        w.children = [];
+        w.latestVal = null;
+        w.rawBits = null;
+        w.rawHex = null;
+        w.quality = null;
+        w.error_text = null;
+      }
+    };
+    clearNode(state.watch1);
+    clearNode(state.watch2);
+    renderWatchTables();
+  }
+  function rebindWatchVarsFromSymbols() {
+    let changed = false;
+    const matchList = (nodes) => {
+      for (const w of nodes) {
+        if (w.address !== null && w.address !== void 0) continue;
+        const targetName = (w.path || w.name || "").trim();
+        const sym = state.symbolsCache.find(
+          (s) => s.qualified_name === targetName || s.name === w.name || s.name === targetName
+        );
+        if (sym) {
+          if (applyResolvedSymbolToWatch(w, sym)) changed = true;
+          if (w.error_text) {
+            w.error_text = null;
+            changed = true;
+          }
+        } else if (w.error_text !== "\u672A\u5728\u5F53\u524D\u56FA\u4EF6\u7B26\u53F7\u4E2D\u5339\u914D") {
+          w.error_text = "\u672A\u5728\u5F53\u524D\u56FA\u4EF6\u7B26\u53F7\u4E2D\u5339\u914D";
+          changed = true;
+        }
+      }
+    };
+    matchList(state.watch1);
+    matchList(state.watch2);
+    if (changed) renderWatchTables();
+  }
   async function pollOnce() {
     if (pollInFlight) return;
-    const targets = allPollTargets();
-    if (!state.activeSession || !targets.length) return;
+    const targets = allPollTargets().filter(
+      (t2) => t2.node.address !== null && t2.node.address !== void 0
+    );
+    const reqSessionId = state.activeSession?.session_id;
+    if (!reqSessionId || !targets.length) return;
     const vars = targets.map((t2) => t2.key);
     const byAddr = /* @__PURE__ */ new Map();
     const byName = /* @__PURE__ */ new Map();
@@ -3605,8 +5319,9 @@
     try {
       const { json } = await api("/api/live/poll", {
         method: "POST",
-        body: JSON.stringify({ session_id: state.activeSession?.session_id, vars })
+        body: JSON.stringify({ session_id: reqSessionId, vars })
       });
+      if (!state.activeSession || state.activeSession.session_id !== reqSessionId) return;
       if (!json.ok) {
         logEvent(`Poll error: ${json.error?.message || "unknown"}`, "error");
         stopPolling();
@@ -3701,6 +5416,7 @@
     }
     stopPolling(false);
     setDebugMode(false, null);
+    syncFirmwareMatchUi();
     return true;
   }
   function renderTuneCards() {
@@ -3711,7 +5427,11 @@
       wrap.appendChild(el("div", { class: "meta-box muted small", text: "\u7EAF\u53EA\u8BFB\u4F1A\u8BDD\uFF08\u672A\u52A0\u8F7D\u767D\u540D\u5355\uFF09\u3002" }));
       return;
     }
-    const writeBlocked = Boolean(state.activeSession) && !isDebugStateKnown();
+    syncFirmwareMatchUi();
+    const fwState = getFirmwareMatchState();
+    const fwBlocked = fwState === "mismatch" || fwState === "unverified";
+    const writeBlocked = Boolean(state.activeSession) && !isDebugStateKnown() || fwBlocked;
+    const writeBlockedReason = fwBlocked ? "\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\u6216\u672A\u9A8C\u8BC1\u8BBE\u5907\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B" : "\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u6682\u4E0D\u53EF\u5199\u5165";
     for (const rule of rules) {
       const wv = allWatchVars().find((w) => w.name === rule.symbol);
       const cur = wv && typeof wv.latestVal === "number" ? wv.latestVal : rule.min;
@@ -3727,7 +5447,7 @@
         type: "button",
         class: "btn btn-xs btn-primary",
         text: "\u5199\u5165\u2026",
-        title: writeBlocked ? "\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u6682\u4E0D\u53EF\u5199\u5165" : void 0,
+        title: writeBlocked ? writeBlockedReason : void 0,
         onclick: () => openTuneConfirm(rule, Number(num.value), wv)
       });
       writeBtn.disabled = writeBlocked;
@@ -3741,6 +5461,11 @@
   function openTuneConfirm(rule, newValue, wv) {
     if (!isDebugStateKnown()) {
       logEvent("\u5F53\u524D\u76EE\u6807\u72B6\u6001\u672A\u77E5\uFF0C\u5DF2\u7981\u6B62\u70ED\u8C03\u53C2\u5199\u5165\u3002", "error");
+      return;
+    }
+    const fwState = getFirmwareMatchState();
+    if (fwState === "mismatch" || fwState === "unverified") {
+      logEvent("\u56FA\u4EF6\u5C1A\u672A\u5339\u914D\u6216\u672A\u9A8C\u8BC1\u8BBE\u5907\u6807\u8BC6\uFF0C\u4EC5\u5141\u8BB8\u88AB\u52A8\u89C2\u6D4B\uFF0C\u5DF2\u7981\u6B62\u5199\u5165\u3002", "error");
       return;
     }
     const opMode = $("tuneOpModeInput")?.value.trim() || void 0;
@@ -4935,12 +6660,15 @@
   function clearStaleArtifactState(statusText) {
     invalidatePendingSymbolLoads();
     state.elfPath = "";
+    state.compiledBuildId = null;
+    state.compiledElfPath = "";
     if (state.activeTarget) state.activeTarget.artifact_candidates = [];
     state.symbolsCache = [];
     $("symTableBody")?.replaceChildren();
     $("elfMeta")?.replaceChildren();
     $("symbolDatalist")?.replaceChildren();
     if ($("symCount")) $("symCount").textContent = statusText;
+    syncFirmwareMatchUi();
   }
   function applyBuildRecordResult(rec, buildMode, projectKey, targetName) {
     if (projectKey && !isBuildContextActive(projectKey, targetName || "")) {
@@ -4957,6 +6685,7 @@
       state.elfPath = rec.artifact.elf_path;
       if (state.activeTarget) state.activeTarget.artifact_candidates = [rec.artifact.elf_path];
       loadSymbols();
+      void rebindScopeChannelsForElf(rec.artifact.elf_path);
     } else {
       clearStaleArtifactState(rec?.succeeded ? "\u672A\u751F\u6210 ELF/AXF" : "\u6784\u5EFA\u5931\u8D25\uFF1A\u5DF2\u6E05\u9664\u65E7 ELF \u5F15\u7528");
     }
@@ -5078,11 +6807,11 @@ Target: ${d.target_or_preset || ""}
       logEvent(`Build error: ${json.error?.message || "failed"}`, "error");
       return;
     }
-    const activeCtx = () => isBuildContextActive(buildProjectKey, buildTargetName);
+    const activeCtx2 = () => isBuildContextActive(buildProjectKey, buildTargetName);
     const sameProject = () => normalizePathKey(state.project?.project_path || "") === buildProjectKey;
     if (json.data?.completed && json.data?.record) {
       const rec = json.data.record;
-      if (activeCtx()) {
+      if (activeCtx2()) {
         state.lastBuildLog = rec.raw_log || "";
         setOutputText(header + autoSaveLine + state.lastBuildLog);
         renderDiagnostics(rec.diagnostics);
@@ -5091,7 +6820,7 @@ Target: ${d.target_or_preset || ""}
         $("buildOutputStatus").textContent = rec.succeeded ? "OK" : "ERR";
       }
       applyBuildRecordResult(rec, buildMode, buildProjectKey, buildTargetName);
-      if (activeCtx()) {
+      if (activeCtx2()) {
         refreshMemoryUsage();
       }
       return;
@@ -5124,13 +6853,13 @@ Target: ${d.target_or_preset || ""}
         return;
       }
       const data = stJson.data;
-      if (data.live_log && activeCtx()) setOutputText(startBanner + data.live_log);
+      if (data.live_log && activeCtx2()) setOutputText(startBanner + data.live_log);
       if (!data.running) {
         clearBuildTimers();
         activeBuildJobId = null;
         setBuildingUi(false);
         if (data.cancelled) {
-          if (activeCtx()) {
+          if (activeCtx2()) {
             appendOutputLine(`
 *** Build CANCELLED by user ***`);
             $("buildOutputStatus").textContent = "Cancelled";
@@ -5140,7 +6869,7 @@ Target: ${d.target_or_preset || ""}
         } else if (data.record) {
           const rec = data.record;
           const sec = (rec.duration_ms / 1e3).toFixed(2);
-          if (activeCtx()) {
+          if (activeCtx2()) {
             state.lastBuildLog = rec.raw_log || data.live_log || "";
             setOutputText(startBanner + state.lastBuildLog);
             renderDiagnostics(rec.diagnostics);
@@ -5152,11 +6881,11 @@ Target: ${d.target_or_preset || ""}
           }
           logEvent(`Build ${rec.succeeded ? "SUCCEEDED" : "FAILED"} (${sec}s)`, rec.succeeded ? "ok" : "error");
           applyBuildRecordResult(rec, buildMode, buildProjectKey, buildTargetName);
-          if (activeCtx()) {
+          if (activeCtx2()) {
             refreshMemoryUsage();
           }
         } else {
-          if (activeCtx()) {
+          if (activeCtx2()) {
             appendOutputLine(`
 *** Build ERROR: ${data.error?.message || "unknown"} ***`);
             $("buildOutputStatus").textContent = "Failed";
@@ -5456,8 +7185,8 @@ Target: ${d.target_or_preset || ""}
   }
   function computeSwimlanes(commits) {
     const active = [];
-    let nextColor = 0;
-    const pickColor = () => LANE_COLORS[nextColor++ % LANE_COLORS.length];
+    let nextColor2 = 0;
+    const pickColor = () => LANE_COLORS[nextColor2++ % LANE_COLORS.length];
     const rows = [];
     let globalMax = 1;
     for (const c of commits) {
@@ -6248,20 +7977,46 @@ ${c.author} \xB7 ${c.relative_time}`,
   }
   var pendingTreeAction = null;
   var expandedGroups = /* @__PURE__ */ new Set();
+  function setTreeActionError(msg) {
+    const errEl = document.getElementById("treeActionError");
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
+  }
+  async function withUvprojxSaving(fn) {
+    const projPath = state.project?.project_path || "";
+    if (projPath) markTabSaving(projPath);
+    try {
+      const res = await fn();
+      markProjectConfigSaved();
+      return res;
+    } finally {
+      if (projPath) unmarkTabSaving(projPath);
+    }
+  }
   function openTreeModal(title, bodyNodes, okLabel, danger, onConfirm) {
     const dlg = $("treeActionDialog");
     if (!dlg) return;
     $("tree-action-title").textContent = title;
     const body = $("treeActionBody");
     body.replaceChildren(...bodyNodes);
+    setTreeActionError(null);
     const okBtn = $("treeActionOkBtn");
     okBtn.textContent = okLabel;
+    okBtn.disabled = false;
     okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
     const cancelBtn = $("treeActionCancelBtn");
     if (danger) cancelBtn.setAttribute("autofocus", "");
     else cancelBtn.removeAttribute("autofocus");
     pendingTreeAction = onConfirm;
     dlg.showModal();
+    const focusEl = body.querySelector("[autofocus]");
+    if (focusEl && !danger) window.setTimeout(() => focusEl.focus(), 0);
   }
   function showTreeContextMenu(anchorEl, x, y, items) {
     const menu = $("treeContextMenu");
@@ -6323,14 +8078,15 @@ ${c.author} \xB7 ${c.relative_time}`,
     const input = el("input", { type: "text", class: "mono", placeholder: "\u4F8B\u5982 Drivers \u6216 BSP", autofocus: "" });
     openTreeModal("\u65B0\u5EFA Group", [el("label", {}, ["Group \u540D\u79F0", input])], "\u521B\u5EFA", false, async () => {
       const group_name = input.value.trim();
-      if (!group_name) return;
-      const { json } = await api("/api/project/tree/group/add", {
+      if (!group_name) return "\u8BF7\u8F93\u5165 Group \u540D\u79F0\u3002";
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/add", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Add group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Add group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.add(group_name);
       applyUpdatedProject(json.data?.project);
@@ -6342,13 +8098,14 @@ ${c.author} \xB7 ${c.relative_time}`,
     openTreeModal(`\u91CD\u547D\u540D Group: ${oldName}`, [el("label", {}, ["\u65B0 Group \u540D\u79F0", input])], "\u91CD\u547D\u540D", false, async () => {
       const new_name = input.value.trim();
       if (!new_name || new_name === oldName) return;
-      const { json } = await api("/api/project/tree/group/rename", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/rename", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, old_name: oldName, new_name })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Rename group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Rename group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.delete(oldName);
       expandedGroups.add(new_name);
@@ -6362,13 +8119,14 @@ ${c.author} \xB7 ${c.relative_time}`,
       text: fileCount > 0 ? `\u786E\u5B9A\u4ECE .uvprojx \u5220\u9664 Group "${groupName}"\uFF1F\u5176\u4E2D ${fileCount} \u4E2A\u6587\u4EF6\u5F15\u7528\u5C06\u4E00\u5E76\u79FB\u9664\uFF08\u4E0D\u4F1A\u5220\u9664\u78C1\u76D8\u6587\u4EF6\uFF09\u3002` : `\u786E\u5B9A\u4ECE .uvprojx \u5220\u9664\u7A7A Group "${groupName}"\uFF1F`
     });
     openTreeModal("\u5220\u9664 Group", [note], "\u786E\u8BA4\u5220\u9664", true, async () => {
-      const { json } = await api("/api/project/tree/group/delete", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/delete", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name: groupName })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Delete group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Delete group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.delete(groupName);
       applyUpdatedProject(json.data?.project);
@@ -6382,31 +8140,108 @@ ${c.author} \xB7 ${c.relative_time}`,
     for (const f of t2.files || []) if (f.group) names.add(f.group);
     return Array.from(names);
   }
-  function openAddFileDialog(defaultGroup, createOnDisk = true) {
-    if (!isKeilProject() || !state.activeTarget) {
+  function inferGroupDefaultDir(groupName) {
+    const files = (state.activeTarget?.files || []).filter((f) => f.group === groupName && f.path);
+    for (const f of files) {
+      const p = String(f.path).replace(/\//g, "\\");
+      const idx = p.lastIndexOf("\\");
+      if (idx > 0) return p.slice(0, idx);
+    }
+    return ".";
+  }
+  function combineNewFilePath(dirRaw, nameRaw, extRaw, useExt) {
+    const name = nameRaw.trim().replace(/\//g, "\\");
+    if (!name) return "";
+    const isAbs = /^[a-zA-Z]:\\/.test(name) || name.startsWith("\\\\");
+    if (isAbs) return name;
+    const baseIdx = name.lastIndexOf("\\");
+    const filePart = baseIdx >= 0 ? name.slice(baseIdx + 1) : name;
+    const hasExplicitExt = filePart.includes(".") && !filePart.startsWith(".");
+    let finalName = name;
+    if (useExt && !hasExplicitExt) {
+      let ext = extRaw.trim();
+      if (ext && !ext.startsWith(".")) ext = `.${ext}`;
+      finalName = `${name}${ext}`;
+    }
+    const dir = dirRaw.trim().replace(/\//g, "\\").replace(/[\\]+$/, "");
+    if (baseIdx >= 0 || !dir || dir === ".") return finalName;
+    return `${dir}\\${finalName}`;
+  }
+  function openNewFileDialog() {
+    if (!state.project?.base_dir) {
+      logEvent("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u5DE5\u7A0B\u3002", "error");
+      return;
+    }
+    openAddFileDialog(void 0, true, true);
+  }
+  function openAddFileDialog(defaultGroup, createOnDisk = true, allowStandalone = false) {
+    const keil = isKeilProject() && Boolean(state.activeTarget);
+    if (!keil && !allowStandalone) {
       logEvent("\u4EC5\u652F\u6301\u5411 Keil .uvprojx \u5DE5\u7A0B\u6DFB\u52A0\u6587\u4EF6\u3002", "error");
       return;
     }
-    const groups = getAllGroupNames();
-    if (!groups.length) {
+    const groups = keil ? getAllGroupNames() : [];
+    if (keil && !groups.length && !allowStandalone) {
       logEvent("\u5DE5\u7A0B\u6682\u65E0 Group\uFF0C\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A Group\u3002", "error");
       openAddGroupDialog();
       return;
     }
     const gSel = el("select", {});
-    for (const g of groups) {
-      const opt = el("option", { value: g, text: g });
-      if (defaultGroup === g) opt.selected = true;
-      gSel.appendChild(opt);
+    if (keil) {
+      for (const g of groups) {
+        const opt = el("option", { value: g, text: g });
+        if (defaultGroup === g) opt.selected = true;
+        gSel.appendChild(opt);
+      }
+      if (allowStandalone) {
+        gSel.appendChild(el("option", { value: "", text: "\u4EC5\u521B\u5EFA\u78C1\u76D8\u6587\u4EF6\uFF08\u4E0D\u52A0\u5165\u5DE5\u7A0B\u6811\uFF09" }));
+        if (!groups.length) gSel.value = "";
+      }
     }
-    const pathInput = el("input", {
+    let dirEditedManually = false;
+    const dirInput = el("input", {
       type: "text",
       class: "mono",
-      placeholder: "\u76F8\u5BF9\u4E8E .uvprojx \u76EE\u5F55\uFF0C\u5982 ..\\Core\\Src\\foo.c \u6216 .\\bar.h",
+      value: keil && gSel.value ? inferGroupDefaultDir(gSel.value) : ".",
+      placeholder: "\u76F8\u5BF9\u4E8E\u5DE5\u7A0B\u76EE\u5F55\uFF0C\u5982 ..\\App \u6216 ."
+    });
+    dirInput.addEventListener("input", () => {
+      dirEditedManually = true;
+      updatePreview();
+    });
+    const nameInput = el("input", {
+      type: "text",
+      class: "mono",
+      placeholder: createOnDisk ? "\u4F8B\u5982 motor_ctrl \u6216 readme.txt" : "\u9009\u62E9\u6216\u8F93\u5165\u5DF2\u6709\u6587\u4EF6\u8DEF\u5F84",
       autofocus: ""
     });
+    const extInput = el("input", {
+      type: "text",
+      class: "mono",
+      list: "newFileExtList",
+      value: ".c",
+      placeholder: "\u7559\u7A7A\u6216\u81EA\u5B9A\u4E49"
+    });
+    const previewEl = el("div", { class: "small muted mono", text: "\u8DEF\u5F84\u9884\u89C8: \u2014" });
     const createChk = el("input", { type: "checkbox" });
     createChk.checked = createOnDisk;
+    const extLabel = el("label", {}, ["\u540E\u7F00 (\u53EF\u81EA\u5B9A\u4E49)", extInput]);
+    extLabel.hidden = !createOnDisk;
+    const updatePreview = () => {
+      const useExt = createChk.checked && !extLabel.hidden;
+      const combined = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, useExt);
+      previewEl.textContent = combined ? `\u8DEF\u5F84\u9884\u89C8: ${combined}` : "\u8DEF\u5F84\u9884\u89C8: \u2014";
+    };
+    gSel.addEventListener("change", () => {
+      if (!dirEditedManually) dirInput.value = gSel.value ? inferGroupDefaultDir(gSel.value) : ".";
+      updatePreview();
+    });
+    nameInput.addEventListener("input", updatePreview);
+    extInput.addEventListener("input", updatePreview);
+    createChk.addEventListener("change", () => {
+      extLabel.hidden = !createChk.checked;
+      updatePreview();
+    });
     const browseBtn = el("button", {
       type: "button",
       class: "btn btn-xs",
@@ -6417,45 +8252,77 @@ ${c.author} \xB7 ${c.relative_time}`,
           body: JSON.stringify({ kind: "file", initial_dir: state.project?.base_dir || void 0 })
         });
         if (json.ok && !json.data?.cancelled && json.data?.path) {
-          pathInput.value = json.data.path;
+          nameInput.value = json.data.path;
           createChk.checked = false;
+          extLabel.hidden = true;
+          updatePreview();
         }
       }
     });
+    const nodes = [];
+    if (keil) nodes.push(el("label", {}, ["\u6240\u5C5E Group", gSel]));
+    nodes.push(
+      el("label", {}, ["\u76EE\u6807\u76EE\u5F55", dirInput]),
+      el("div", { class: "new-file-name-row" }, [
+        el("label", {}, ["\u6587\u4EF6\u540D", nameInput]),
+        extLabel
+      ]),
+      previewEl,
+      el("div", { class: "opt-row-inline" }, [
+        el("label", { class: "inline-check small" }, [createChk, "\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA\u7A7A\u6587\u4EF6"]),
+        browseBtn
+      ])
+    );
     openTreeModal(
-      createOnDisk ? "\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6\u5230\u5DE5\u7A0B" : "\u6DFB\u52A0\u5DF2\u6709\u6587\u4EF6\u5230\u5DE5\u7A0B",
-      [
-        el("label", {}, ["\u6240\u5C5E Group", gSel]),
-        el("label", {}, ["\u6587\u4EF6\u8DEF\u5F84", pathInput]),
-        el("div", { class: "opt-row-inline" }, [
-          el("label", { class: "inline-check small" }, [createChk, "\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA"]),
-          browseBtn
-        ])
-      ],
-      "\u6DFB\u52A0",
+      createOnDisk ? "\u65B0\u5EFA\u6587\u4EF6" : "\u6DFB\u52A0\u5DF2\u6709\u6587\u4EF6\u5230\u5DE5\u7A0B",
+      nodes,
+      createOnDisk ? "\u521B\u5EFA\u5E76\u6253\u5F00" : "\u6DFB\u52A0",
       false,
       async () => {
-        const file_path = pathInput.value.trim();
-        const group_name = gSel.value;
-        if (!file_path || !group_name) return;
-        const { json } = await api("/api/project/tree/file/add", {
-          method: "POST",
-          body: JSON.stringify({
-            project_path: state.project.project_path,
-            target: state.activeTarget.name,
-            group_name,
-            file_path,
-            create_on_disk: createChk.checked
-          })
-        });
-        if (!json.ok) {
-          logEvent(`Add file failed: ${json.error?.message || "error"}`, "error");
+        const file_path = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, createChk.checked && !extLabel.hidden);
+        if (!file_path) return "\u8BF7\u8F93\u5165\u6587\u4EF6\u540D\u3002";
+        const group_name = keil ? gSel.value : "";
+        if (keil && group_name) {
+          const { json: json2 } = await withUvprojxSaving(() => api("/api/project/tree/file/add", {
+            method: "POST",
+            body: JSON.stringify({
+              project_path: state.project.project_path,
+              target: state.activeTarget.name,
+              group_name,
+              file_path,
+              create_on_disk: createChk.checked,
+              content: ""
+            })
+          }));
+          if (!json2.ok) {
+            const msg = json2.error?.message || "\u6DFB\u52A0\u6587\u4EF6\u5931\u8D25";
+            logEvent(`Add file failed: ${msg}`, "error");
+            return msg;
+          }
+          expandedGroups.add(group_name);
+          applyUpdatedProject(json2.data?.project);
+          logEvent(`Created file '${file_path}' in '${group_name}'`, "ok");
+          if (json2.data?.added_path) {
+            await openEditorFile(json2.data.added_path, 1, null, true);
+            getMonacoEditor()?.focus();
+          }
           return;
         }
-        expandedGroups.add(group_name);
-        applyUpdatedProject(json.data?.project);
-        logEvent(`Added file '${file_path}' to '${group_name}'`, "ok");
-        if (json.data?.added_path) await openEditorFile(json.data.added_path, 1, null, true);
+        const isAbs = /^[a-zA-Z]:[\\/]/.test(file_path) || file_path.startsWith("\\\\");
+        const fullPath = isAbs ? file_path : `${state.project.base_dir}\\${file_path.replace(/\//g, "\\")}`;
+        const { json } = await api("/api/project/file/create", {
+          method: "POST",
+          body: JSON.stringify({ path: fullPath, content: "" })
+        });
+        if (!json.ok) {
+          const msg = json.error?.message || "\u521B\u5EFA\u6587\u4EF6\u5931\u8D25";
+          logEvent(`Create failed: ${msg}`, "error");
+          return msg;
+        }
+        logEvent(`Created empty file '${json.data.path}'`, "ok");
+        await openEditorFile(json.data.path, 1, null, true);
+        getMonacoEditor()?.focus();
+        indexCppProject(true);
       }
     );
   }
@@ -6475,7 +8342,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       async () => {
         const new_name = nameInput.value.trim();
         if (!new_name || new_name === baseName) return;
-        const { json } = await api("/api/project/tree/file/rename", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/rename", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -6485,10 +8352,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             new_name,
             rename_on_disk: diskChk.checked
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Rename file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Rename file failed: ${msg}`, "error");
+          return msg;
         }
         const oldKey = normalizePathKey(json.data?.old_path || f.resolved_path);
         const tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === oldKey);
@@ -6527,7 +8395,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       false,
       async () => {
         const to_group = sel.value;
-        const { json } = await api("/api/project/tree/file/move", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/move", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -6536,10 +8404,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             to_group,
             file_path: f.resolved_path || f.path
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Move file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Move file failed: ${msg}`, "error");
+          return msg;
         }
         expandedGroups.add(to_group);
         applyUpdatedProject(json.data?.project);
@@ -6559,7 +8428,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       "\u786E\u8BA4\u79FB\u9664",
       true,
       async () => {
-        const { json } = await api("/api/project/tree/file/remove", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/remove", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -6568,10 +8437,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             file_path: f.resolved_path || f.path,
             delete_from_disk: diskChk.checked
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Remove file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Remove file failed: ${msg}`, "error");
+          return msg;
         }
         if (diskChk.checked && json.data?.removed_path) {
           const key = normalizePathKey(json.data.removed_path);
@@ -6590,7 +8460,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     );
   }
   async function toggleFileExcluded(f) {
-    const { json } = await api("/api/project/tree/file/toggle_exclude", {
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/toggle_exclude", {
       method: "POST",
       body: JSON.stringify({
         project_path: state.project.project_path,
@@ -6599,7 +8469,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         file_path: f.resolved_path || f.path,
         excluded: !f.excluded
       })
-    });
+    }));
     if (!json.ok) {
       logEvent(`Toggle exclude failed: ${json.error?.message || "error"}`, "error");
       return;
@@ -6611,12 +8481,34 @@ ${c.author} \xB7 ${c.relative_time}`,
     $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
     $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(void 0, true));
     const dlg = $("treeActionDialog");
-    dlg?.addEventListener("close", async () => {
-      const val = dlg.returnValue;
-      dlg.returnValue = "";
+    const form = document.getElementById("treeActionForm");
+    form?.addEventListener("submit", async (e) => {
+      const submitter = e.submitter;
+      if (submitter?.value === "cancel") return;
+      e.preventDefault();
       const fn = pendingTreeAction;
+      if (!fn || !dlg) return;
+      const okBtn = $("treeActionOkBtn");
+      okBtn.disabled = true;
+      setTreeActionError(null);
+      try {
+        const errMsg = await fn();
+        if (errMsg) {
+          setTreeActionError(errMsg);
+          return;
+        }
+        pendingTreeAction = null;
+        dlg.close("ok");
+      } catch (err) {
+        setTreeActionError(String(err));
+      } finally {
+        okBtn.disabled = false;
+      }
+    });
+    dlg?.addEventListener("close", () => {
+      dlg.returnValue = "";
       pendingTreeAction = null;
-      if (val === "ok" && fn) await fn();
+      setTreeActionError(null);
     });
   }
   var inspectProjectInFlight = false;
@@ -6640,16 +8532,20 @@ ${c.author} \xB7 ${c.relative_time}`,
     state.lastBuildLog = "";
     state.symbolsCache = [];
     state.lastDiagnostics = [];
+    state.compiledBuildId = null;
+    state.compiledElfPath = "";
     applyDiagnosticsToAllModels();
     const firstArtifact = state.activeTarget?.artifact_candidates?.[0] || "";
     state.elfPath = firstArtifact;
     if (firstArtifact) {
       loadSymbols();
+      void rebindScopeChannelsForElf(firstArtifact);
     } else {
       $("symTableBody").replaceChildren();
       $("elfMeta").replaceChildren();
       $("symbolDatalist").replaceChildren();
       $("symCount").textContent = "\u5C1A\u672A\u52A0\u8F7D ELF/AXF";
+      syncFirmwareMatchUi();
     }
   }
   async function switchActiveTarget(nextTargetName) {
@@ -6679,6 +8575,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       }
       state.activeTarget = nextTarget;
       if (tSel && nextTarget) tSel.value = nextTarget.name;
+      unbindWatchChannels(true);
       syncTargetArtifactState();
       renderProjectTree();
       renderPacks();
@@ -6795,15 +8692,16 @@ ${c.author} \xB7 ${c.relative_time}`,
         if (!confirmNewlyDirtyTabs(confirmedDirtyContent, "\u5728\u65AD\u5F00\u4F1A\u8BDD/\u505C\u6B62\u6784\u5EFA\u671F\u95F4\uFF0C")) return;
         resetBuildOutputForSwitch();
         state.elfPath = "";
+        state.compiledBuildId = null;
+        state.compiledElfPath = "";
         state.symbolsCache = [];
         state.openTabs.forEach(disposeTabModel);
         state.openTabs = [];
         state.activeTabPath = null;
-        state.watch1 = [];
-        state.watch2 = [];
+        unbindWatchChannels(false);
         renderEditorTabs();
         syncEditorView(null);
-        renderWatchTables();
+        syncFirmwareMatchUi();
       } else if (isSameProjectTargetSwitch && state.activeSession) {
         if (!confirmedDebugClose && !window.confirm("\u5F53\u524D\u6709\u6D3B\u52A8\u8C03\u8BD5\u4F1A\u8BDD\uFF0C\u5207\u6362 Target \u5C06\u65AD\u5F00\u5F53\u524D\u8C03\u8BD5\u8FDE\u63A5\uFF0C\u786E\u5B9A\u7EE7\u7EED\uFF1F")) {
           return;
@@ -6976,6 +8874,7 @@ ${c.author} \xB7 ${c.relative_time}`,
             } },
             { label: "\u91CD\u547D\u540D\u2026", run: () => openRenameFileDialog(f) },
             { label: "\u79FB\u52A8\u5230\u5176\u4ED6 Group\u2026", run: () => openMoveFileDialog(f) },
+            { label: "\u7F16\u8F91\u7F16\u8BD1\u9009\u9879 (Options for File)\u2026", run: () => void openFileOptionsDialog(f) },
             { label: f.excluded ? "\u6062\u590D\u53C2\u4E0E\u7F16\u8BD1" : "\u6392\u9664\u7F16\u8BD1 (Exclude)", run: () => toggleFileExcluded(f) },
             { label: "", sep: true, run: () => {
             } },
@@ -7126,7 +9025,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     $("flashPlanDialog").showModal();
   }
   var flashingInFlight = false;
-  async function executeFlashDownload() {
+  async function executeFlashDownload(skipConfirm = false) {
     if (flashingInFlight) return;
     if (!state.targetOptions && state.project?.project_path?.toLowerCase().endsWith(".uvprojx")) {
       await loadActiveTargetOptionsSilent();
@@ -7141,6 +9040,12 @@ ${c.author} \xB7 ${c.relative_time}`,
       const project_path = state.project.project_path;
       const target = state.activeTarget?.name || void 0;
       const probe_serial = eff.probe_serial || void 0;
+      if (!skipConfirm && !window.confirm(`\u786E\u8BA4\u901A\u8FC7 Keil UV4 \u70E7\u5F55\u76EE\u6807\uFF1F
+\u5DE5\u7A0B: ${project_path}
+Target: ${target || "default"}`)) {
+        logEvent("UV4 flash cancelled by user.", "info");
+        return;
+      }
       flashingInFlight = true;
       if (dlBtn) dlBtn.disabled = true;
       try {
@@ -7204,6 +9109,13 @@ ${c.author} \xB7 ${c.relative_time}`,
       speed_khz: eff.flash_clock_khz || 5e3,
       confirm: true
     };
+    if (!skipConfirm && !window.confirm(`\u786E\u8BA4\u70E7\u5F55\u56FA\u4EF6\u5230\u8BBE\u5907\uFF1F
+\u56FA\u4EF6: ${eff.elf_path}
+\u82AF\u7247: ${eff.chip}
+\u63A2\u9488: ${eff.probe_serial}`)) {
+      logEvent("Flash download cancelled by user.", "info");
+      return;
+    }
     flashingInFlight = true;
     if (dlBtn) dlBtn.disabled = true;
     try {
@@ -7348,7 +9260,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     planDlg?.addEventListener("close", () => {
       const val = planDlg.returnValue;
       planDlg.returnValue = "";
-      if (val === "open_download") executeFlashDownload();
+      if (val === "open_download") executeFlashDownload(true);
     });
   }
   async function openFlashEraseDialog() {
@@ -7551,7 +9463,9 @@ ${c.author} \xB7 ${c.relative_time}`,
   }
   async function checkExternalChanges() {
     if (checkingExternal) return;
-    const tabCandidates = state.openTabs.filter((t2) => !savingPaths.has(normalizePathKey(t2.path)));
+    const tabCandidates = state.openTabs.filter(
+      (t2) => t2.kind !== "scope" && !savingPaths.has(normalizePathKey(t2.path))
+    );
     const projectPath = state.project?.project_path?.trim() || "";
     if (!tabCandidates.length && !projectPath) return;
     const paths = tabCandidates.map((t2) => t2.path);
@@ -7701,12 +9615,60 @@ ${c.author} \xB7 ${c.relative_time}`,
     monacoEditor2.focus();
     $("cursorStatus").textContent = `Ln ${line}, Col ${col}`;
   }
+  var SCOPE_TAB_PATH = "__studio_scope__";
+  function openScopeTab() {
+    const monacoEditor2 = getMonacoEditor();
+    const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
+    if (cur && cur.kind !== "scope" && monacoEditor2 && !cur.diffMode && monacoEditor2.getModel() === cur.model) {
+      cur.viewState = monacoEditor2.saveViewState();
+    }
+    let tab = state.openTabs.find((t2) => t2.path === SCOPE_TAB_PATH);
+    if (!tab) {
+      tab = {
+        path: SCOPE_TAB_PATH,
+        name: "\u793A\u6CE2\u5668 (Scope)",
+        kind: "scope",
+        content: "",
+        originalContent: "",
+        eol: "\n",
+        mtimeMs: null,
+        dirty: false,
+        model: null,
+        viewState: null,
+        changeDisposable: null
+      };
+      state.openTabs.push(tab);
+    }
+    state.activeTabPath = SCOPE_TAB_PATH;
+    renderEditorTabs();
+    syncEditorView(null);
+  }
   function syncEditorView(jumpLine) {
     const host = $("monacoContainer");
     const diffHost = document.getElementById("monacoDiffContainer");
     const empty = $("editorEmptyState");
+    const shell = document.querySelector(".editor-shell");
+    const scopeWb = document.getElementById("scopeWorkbench");
     const monacoEditor2 = getMonacoEditor();
     const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
+    if (tab?.kind === "scope") {
+      closeConflictDiffEditor();
+      if (host) host.hidden = true;
+      if (diffHost) diffHost.hidden = true;
+      if (empty) empty.hidden = true;
+      if (shell) shell.hidden = true;
+      if (scopeWb) scopeWb.hidden = false;
+      const bcIcon2 = $("breadcrumbIcon");
+      if (bcIcon2) bcIcon2.hidden = true;
+      $("breadcrumbPath").textContent = "\u539F\u751F\u793A\u6CE2\u5668 \xB7 \u5FEB\u6377\u952E: / \u641C\u7D22 | Space \u51BB\u7ED3 | R \u590D\u4F4D | A AutoY | D \u52A8\u6001Y | C \u6E05\u7A7A | T \u89E6\u53D1\u5F85\u673A";
+      $("editorDirtyHint").textContent = "";
+      syncConflictBannerForActiveTab();
+      window.__mcuOnScopeTabShown?.();
+      return;
+    }
+    if (scopeWb) scopeWb.hidden = true;
+    if (shell) shell.hidden = false;
+    window.__mcuOnScopeTabHidden?.();
     if (!tab) {
       closeConflictDiffEditor();
       if (host) host.hidden = true;
@@ -7765,13 +9727,13 @@ ${c.author} \xB7 ${c.relative_time}`,
       const tabLabel = t2.externalConflict ? `\u26A0 ${t2.name}` : t2.externalDeleted ? `${t2.name} (\u5DF2\u5220\u9664)` : t2.dirty ? `\u25CF ${t2.name}` : t2.name;
       const item = el("div", {
         class: tabClasses,
-        title: displayPath(t2.path),
+        title: t2.kind === "scope" ? "\u539F\u751F\u793A\u6CE2\u5668\uFF08\u5173\u95ED\u6807\u7B7E\u4E0D\u4F1A\u4E2D\u65AD\u540E\u53F0\u5F55\u5236\uFF09" : displayPath(t2.path),
         role: "tab",
         "aria-selected": active ? "true" : "false",
         onclick: () => {
           if (state.activeTabPath !== t2.path) {
             const cur = state.openTabs.find((x) => x.path === state.activeTabPath);
-            if (cur) {
+            if (cur && cur.kind !== "scope") {
               if (monacoEditor2 && !cur.diffMode && monacoEditor2.getModel() === cur.model) {
                 cur.viewState = monacoEditor2.saveViewState();
               }
@@ -7784,9 +9746,9 @@ ${c.author} \xB7 ${c.relative_time}`,
           }
         }
       }, [
-        createFileIcon(t2.name),
+        t2.kind === "scope" ? el("span", { text: "\u{1F4C8}", "aria-hidden": "true" }) : createFileIcon(t2.name),
         el("span", { text: tabLabel }),
-        duplicate ? el("small", { text: displayPath(t2.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
+        duplicate && t2.kind !== "scope" ? el("small", { text: displayPath(t2.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
         el("button", {
           type: "button",
           class: "tab-close",
@@ -7794,8 +9756,9 @@ ${c.author} \xB7 ${c.relative_time}`,
           "aria-label": `\u5173\u95ED ${t2.name}`,
           onclick: (e) => {
             e.stopPropagation();
-            if (t2.dirty && !window.confirm(`"${t2.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
-            disposeTabModel(t2);
+            if (t2.kind !== "scope" && t2.dirty && !window.confirm(`"${t2.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
+            if (t2.kind === "scope") window.__mcuOnScopeTabClosed?.();
+            else disposeTabModel(t2);
             state.openTabs = state.openTabs.filter((x) => x.path !== t2.path);
             if (state.activeTabPath === t2.path) {
               state.activeTabPath = state.openTabs.at(-1)?.path || null;
@@ -7970,7 +9933,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     }
   }
   async function saveTab(tab, force = false) {
-    if (!tab) return false;
+    if (!tab || tab.kind === "scope") return false;
     const savedContent = tab.content;
     const diskContent = tab.eol === "\r\n" ? savedContent.replace(/\n/g, "\r\n") : savedContent;
     markTabSaving(tab.path);
@@ -8020,23 +9983,29 @@ ${c.author} \xB7 ${c.relative_time}`,
       unmarkTabSaving(tab.path);
     }
   }
-  async function saveActiveFile() {
-    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
-    if (!tab) return;
-    if (await saveTab(tab)) {
-      renderEditorTabs();
-      $("editorDirtyHint").textContent = tab.dirty ? "\u672A\u4FDD\u5B58 (Ctrl+S)" : "\u5DF2\u4FDD\u5B58";
-    }
-  }
   async function saveAllDirtyTabs(filter) {
     const dirtyTabs = state.openTabs.filter((t2) => t2.dirty && (!filter || filter(t2)));
     const savedNames = [];
     const failedNames = [];
+    let firstConflictTab = null;
     for (const t2 of dirtyTabs) {
-      if (await saveTab(t2)) savedNames.push(t2.name);
-      else failedNames.push(t2.name);
+      if (await saveTab(t2)) {
+        savedNames.push(t2.name);
+      } else {
+        failedNames.push(t2.name);
+        if (!firstConflictTab && (t2.externalConflict || t2.externalDeleted)) {
+          firstConflictTab = t2;
+        }
+      }
     }
-    if (dirtyTabs.length) {
+    if (firstConflictTab) {
+      const active = state.openTabs.find((t2) => t2.path === state.activeTabPath);
+      if (!active?.externalConflict && !active?.externalDeleted) {
+        state.activeTabPath = firstConflictTab.path;
+      }
+      renderEditorTabs();
+      syncEditorView(null);
+    } else if (dirtyTabs.length) {
       renderEditorTabs();
       if (state.activeTabPath) {
         const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
@@ -8044,6 +10013,20 @@ ${c.author} \xB7 ${c.relative_time}`,
       }
     }
     return { savedNames, failedNames };
+  }
+  async function saveAllDirtyFilesCommand() {
+    const dirty = state.openTabs.filter((t2) => t2.kind !== "scope" && t2.dirty);
+    if (dirty.length === 0) {
+      $("editorDirtyHint").textContent = "\u65E0\u672A\u4FDD\u5B58\u66F4\u6539";
+      return;
+    }
+    const { savedNames, failedNames } = await saveAllDirtyTabs((t2) => t2.kind !== "scope");
+    if (failedNames.length > 0) {
+      $("editorDirtyHint").textContent = "\u5B58\u5728\u5916\u90E8\u4FEE\u6539\u51B2\u7A81\u6216\u4FDD\u5B58\u5931\u8D25";
+      logEvent(`\u90E8\u5206\u6587\u4EF6\u672A\u4FDD\u5B58\u6216\u5B58\u5728\u5916\u90E8\u4FEE\u6539\u51B2\u7A81: ${failedNames.join(", ")}`, "error");
+    } else {
+      $("editorDirtyHint").textContent = savedNames.length > 1 ? `\u5DF2\u4FDD\u5B58 ${savedNames.length} \u4E2A\u6587\u4EF6` : "\u5DF2\u4FDD\u5B58";
+    }
   }
   function promptGoToLine() {
     if (!state.activeTabPath) return;
@@ -8055,8 +10038,9 @@ ${c.author} \xB7 ${c.relative_time}`,
   function closeActiveTab() {
     const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
     if (!cur) return;
-    if (cur.dirty && !window.confirm(`"${cur.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
-    disposeTabModel(cur);
+    if (cur.kind !== "scope" && cur.dirty && !window.confirm(`"${cur.name}" \u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u786E\u5B9A\u5173\u95ED\uFF1F`)) return;
+    if (cur.kind === "scope") window.__mcuOnScopeTabClosed?.();
+    else disposeTabModel(cur);
     state.openTabs = state.openTabs.filter((x) => x.path !== cur.path);
     state.activeTabPath = state.openTabs.at(-1)?.path || null;
     renderEditorTabs();
@@ -8064,8 +10048,11 @@ ${c.author} \xB7 ${c.relative_time}`,
     scheduleSaveWorkspaceMemory();
   }
   function closeAllTabs() {
-    if (state.openTabs.some((t2) => t2.dirty) && !window.confirm("\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u786E\u5B9A\u5168\u90E8\u5173\u95ED\uFF1F")) return;
-    state.openTabs.forEach(disposeTabModel);
+    if (state.openTabs.some((t2) => t2.kind !== "scope" && t2.dirty) && !window.confirm("\u6709\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u786E\u5B9A\u5168\u90E8\u5173\u95ED\uFF1F")) return;
+    state.openTabs.forEach((t2) => {
+      if (t2.kind === "scope") window.__mcuOnScopeTabClosed?.();
+      else disposeTabModel(t2);
+    });
     state.openTabs = [];
     state.activeTabPath = null;
     renderEditorTabs();
@@ -8095,6 +10082,27 @@ ${c.author} \xB7 ${c.relative_time}`,
     const raw = (model.getValueInRange(sel) || "").trim();
     if (!raw || /[\r\n]/.test(raw)) return null;
     return raw;
+  }
+  function getSelectedExpressionForScope() {
+    if (!monacoEditor) return null;
+    const model = monacoEditor.getModel();
+    const sel = monacoEditor.getSelection();
+    if (!model || !sel) return null;
+    if (!sel.isEmpty()) {
+      const raw = (model.getValueInRange(sel) || "").trim();
+      if (raw && !/[\r\n]/.test(raw)) return raw;
+    }
+    const pos = monacoEditor.getPosition();
+    if (!pos) return null;
+    const line = model.getLineContent(pos.lineNumber) || "";
+    const col = pos.column - 1;
+    const isIdentChar = (c) => /[A-Za-z0-9_.\[\]]/.test(c);
+    let l = col;
+    let r = col;
+    while (l > 0 && isIdentChar(line[l - 1])) l--;
+    while (r < line.length && isIdentChar(line[r])) r++;
+    const expr = line.slice(l, r).replace(/^\.+|\.+$/g, "").trim();
+    return expr || null;
   }
   var MAX_PREVIEW_MODELS = 24;
   var previewModelQueue = [];
@@ -8714,6 +10722,7 @@ ${c.value}
         return true;
       }
     });
+    monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyN, () => commandRegistry.execute("file.new"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyS, () => commandRegistry.execute("file.save"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyMod.Alt | M.KeyCode.KeyF, () => commandRegistry.execute("edit.findInFiles"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyP, () => commandRegistry.execute("tools.quickOpen"));
@@ -9397,6 +11406,7 @@ ${c.value}
         });
         if (target === "side-git") loadGitStatus();
         if (target === "side-svd") loadSvdTree();
+        if (target === "side-scope") void loadScopeSymbols(true);
       });
     });
   }
@@ -9518,6 +11528,7 @@ ${c.value}
       syncMonacoTheme();
       syncTerminalThemes();
       syncFileIconColorScheme();
+      window.__mcuOnScopeThemeChange?.();
     });
     window.matchMedia?.("(prefers-color-scheme: light)").addEventListener?.("change", () => {
       syncMonacoTheme();
@@ -10107,22 +12118,13 @@ ${c.value}
         id: "file.new",
         category: "File",
         title: "New File\u2026",
-        run: () => {
-          const name = window.prompt("\u8F93\u5165\u65B0\u5EFA\u6587\u4EF6\u540D\uFF08\u76F8\u5BF9\u4E8E\u5DE5\u7A0B\u6839\u76EE\u5F55\uFF0C\u4F8B\u5982 Core/Src/foo.c\uFF09:");
-          if (!name?.trim() || !state.project?.base_dir) return;
-          const full = `${state.project.base_dir}\\${name.trim().replace(/\//g, "\\")}`;
-          api("/api/project/file/create", { method: "POST", body: JSON.stringify({ path: full }) }).then(({ json }) => {
-            if (json.ok) {
-              openEditorFile(json.data.path, 1, null, true);
-              indexCppProject(true);
-            } else logEvent(`Create failed: ${json.error?.message || "error"}`, "error");
-          });
-        }
+        shortcut: "Ctrl+N",
+        run: () => openNewFileDialog()
       },
       { id: "file.open", category: "File", title: "Open Project\u2026", run: () => openNativeDialog("project") },
       { id: "file.openProject", category: "File", title: "Open Project\u2026", run: () => openNativeDialog("project") },
       { id: "file.openFile", category: "File", title: "Open File\u2026", shortcut: "Ctrl+O", run: () => openNativeDialog("file") },
-      { id: "file.save", category: "File", title: "Save", shortcut: "Ctrl+S", run: () => saveActiveFile() },
+      { id: "file.save", category: "File", title: "Save All Modified", shortcut: "Ctrl+S", run: () => saveAllDirtyFilesCommand() },
       { id: "file.saveAll", category: "File", title: "Save All", run: () => saveAllDirtyTabs() },
       { id: "file.closeTab", category: "File", title: "Close Current Tab", run: () => closeActiveTab() },
       { id: "file.closeAllTabs", category: "File", title: "Close All Tabs", run: () => closeAllTabs() },
@@ -10394,6 +12396,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     commandRegistry.registerKeybinding({ key: "h", code: "KeyH", ctrl: true, command: "edit.replace", when: notInMonaco });
     commandRegistry.registerKeybinding({ key: "F3", command: "edit.findNext" });
     commandRegistry.registerKeybinding({ key: "F3", shift: true, command: "edit.findPrev" });
+    commandRegistry.registerKeybinding({ key: "n", code: "KeyN", ctrl: true, command: "file.new" });
     commandRegistry.registerKeybinding({ key: "o", code: "KeyO", ctrl: true, command: "file.openFile" });
     commandRegistry.registerKeybinding({ key: "s", code: "KeyS", ctrl: true, command: "file.save" });
     commandRegistry.registerKeybinding({ key: "j", code: "KeyJ", ctrl: true, command: "view.togglePanel" });
@@ -10619,6 +12622,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     $("findBtn").addEventListener("click", () => openFindInFilesDialog());
     initFindEvents();
     initTargetOptionsEvents();
+    initFileOptionsEvents();
     initDriverSetupEvents();
     initFlashEraseEvents();
     initFlashDownloadEvents();
@@ -10754,6 +12758,7 @@ Connected: ${lspClient.ready}`);
   initDialogClosedByFallback();
   initMenubar();
   initTerminal();
+  initScope();
   initEvents();
   loadDoctor();
   refreshLiveStatus();

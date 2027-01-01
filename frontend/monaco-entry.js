@@ -143,4 +143,15 @@ for (const [id, title, order, channel] of [
   });
 }
 
+// Register "Add to Oscilloscope" (works offline without debug session).
+CommandsRegistry.registerCommand("mcu.addToScope", () => {
+  window.__mcuOnAddToScope?.();
+});
+MenuRegistry.appendMenuItem(MenuId.EditorContext, {
+  command: { id: "mcu.addToScope", title: "添加到示波器 (Oscilloscope)" },
+  group: "1_debug",
+  order: 2,
+  when: ContextKeyExpr.deserialize("editorHasSelection"),
+});
+
 window.monaco = monaco;

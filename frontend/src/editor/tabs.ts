@@ -61,12 +61,62 @@ export function jumpToLine(lineNo: number, colStart?: number | null, matchLen?: 
   $("cursorStatus").textContent = `Ln ${line}, Col ${col}`;
 }
 
+export const SCOPE_TAB_PATH = "__studio_scope__";
+
+export function openScopeTab(): void {
+  const monacoEditor = getMonacoEditor();
+  const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
+  if (cur && cur.kind !== "scope" && monacoEditor && !cur.diffMode && monacoEditor.getModel() === cur.model) {
+    cur.viewState = monacoEditor.saveViewState();
+  }
+  let tab = state.openTabs.find((t) => t.path === SCOPE_TAB_PATH);
+  if (!tab) {
+    tab = {
+      path: SCOPE_TAB_PATH,
+      name: "示波器 (Scope)",
+      kind: "scope",
+      content: "",
+      originalContent: "",
+      eol: "\n",
+      mtimeMs: null,
+      dirty: false,
+      model: null,
+      viewState: null,
+      changeDisposable: null,
+    };
+    state.openTabs.push(tab);
+  }
+  state.activeTabPath = SCOPE_TAB_PATH;
+  renderEditorTabs();
+  syncEditorView(null);
+}
+
 export function syncEditorView(jumpLine?: number | null): void {
   const host = $("monacoContainer");
   const diffHost = document.getElementById("monacoDiffContainer");
   const empty = $("editorEmptyState");
+  const shell = document.querySelector<HTMLElement>(".editor-shell");
+  const scopeWb = document.getElementById("scopeWorkbench");
   const monacoEditor = getMonacoEditor();
   const tab = state.openTabs.find((t) => t.path === state.activeTabPath);
+  if (tab?.kind === "scope") {
+    closeConflictDiffEditor();
+    if (host) host.hidden = true;
+    if (diffHost) diffHost.hidden = true;
+    if (empty) empty.hidden = true;
+    if (shell) shell.hidden = true;
+    if (scopeWb) scopeWb.hidden = false;
+    const bcIcon = $("breadcrumbIcon");
+    if (bcIcon) bcIcon.hidden = true;
+    $("breadcrumbPath").textContent = "原生示波器 · 快捷键: / 搜索 | Space 冻结 | R 复位 | A AutoY | D 动态Y | C 清空 | T 触发待机";
+    $("editorDirtyHint").textContent = "";
+    syncConflictBannerForActiveTab();
+    window.__mcuOnScopeTabShown?.();
+    return;
+  }
+  if (scopeWb) scopeWb.hidden = true;
+  if (shell) shell.hidden = false;
+  window.__mcuOnScopeTabHidden?.();
   if (!tab) {
     closeConflictDiffEditor();
     if (host) host.hidden = true;
@@ -138,13 +188,13 @@ export function renderEditorTabs(): void {
           : t.name;
     const item = el("div", {
       class: tabClasses,
-      title: displayPath(t.path),
+      title: t.kind === "scope" ? "原生示波器（关闭标签不会中断后台录制）" : displayPath(t.path),
       role: "tab",
       "aria-selected": active ? "true" : "false",
       onclick: () => {
         if (state.activeTabPath !== t.path) {
           const cur = state.openTabs.find((x) => x.path === state.activeTabPath);
-          if (cur) {
+          if (cur && cur.kind !== "scope") {
             if (monacoEditor && !cur.diffMode && monacoEditor.getModel() === cur.model) {
               cur.viewState = monacoEditor.saveViewState();
             }
@@ -157,9 +207,9 @@ export function renderEditorTabs(): void {
         }
       },
     }, [
-      createFileIcon(t.name),
+      t.kind === "scope" ? el("span", { text: "📈", "aria-hidden": "true" }) : createFileIcon(t.name),
       el("span", { text: tabLabel }),
-      duplicate ? el("small", { text: displayPath(t.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
+      duplicate && t.kind !== "scope" ? el("small", { text: displayPath(t.path).split(/[\\/]/).slice(-3, -1).join("/") }) : null,
       el("button", {
         type: "button",
         class: "tab-close",
@@ -167,8 +217,9 @@ export function renderEditorTabs(): void {
         "aria-label": `关闭 ${t.name}`,
         onclick: (e: Event) => {
           e.stopPropagation();
-          if (t.dirty && !window.confirm(`"${t.name}" 有未保存修改，确定关闭？`)) return;
-          disposeTabModel(t);
+          if (t.kind !== "scope" && t.dirty && !window.confirm(`"${t.name}" 有未保存修改，确定关闭？`)) return;
+          if (t.kind === "scope") window.__mcuOnScopeTabClosed?.();
+          else disposeTabModel(t);
           state.openTabs = state.openTabs.filter((x) => x.path !== t.path);
           if (state.activeTabPath === t.path) {
             state.activeTabPath = state.openTabs.at(-1)?.path || null;
@@ -357,7 +408,7 @@ export async function navHistory(dir: number): Promise<void> {
 }
 
 export async function saveTab(tab: any, force = false): Promise<boolean> {
-  if (!tab) return false;
+  if (!tab || tab.kind === "scope") return false;
   const savedContent = tab.content;
   const diskContent = tab.eol === "\r\n" ? savedContent.replace(/\n/g, "\r\n") : savedContent;
   markTabSaving(tab.path);
@@ -423,11 +474,25 @@ export async function saveAllDirtyTabs(
   const dirtyTabs = state.openTabs.filter((t) => t.dirty && (!filter || filter(t)));
   const savedNames: string[] = [];
   const failedNames: string[] = [];
+  let firstConflictTab: OpenTab | null = null;
   for (const t of dirtyTabs) {
-    if (await saveTab(t)) savedNames.push(t.name);
-    else failedNames.push(t.name);
+    if (await saveTab(t)) {
+      savedNames.push(t.name);
+    } else {
+      failedNames.push(t.name);
+      if (!firstConflictTab && (t.externalConflict || t.externalDeleted)) {
+        firstConflictTab = t;
+      }
+    }
   }
-  if (dirtyTabs.length) {
+  if (firstConflictTab) {
+    const active = state.openTabs.find((t) => t.path === state.activeTabPath);
+    if (!active?.externalConflict && !active?.externalDeleted) {
+      state.activeTabPath = firstConflictTab.path;
+    }
+    renderEditorTabs();
+    syncEditorView(null);
+  } else if (dirtyTabs.length) {
     renderEditorTabs();
     if (state.activeTabPath) {
       const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
@@ -435,6 +500,21 @@ export async function saveAllDirtyTabs(
     }
   }
   return { savedNames, failedNames };
+}
+
+export async function saveAllDirtyFilesCommand(): Promise<void> {
+  const dirty = state.openTabs.filter((t) => t.kind !== "scope" && t.dirty);
+  if (dirty.length === 0) {
+    $("editorDirtyHint").textContent = "无未保存更改";
+    return;
+  }
+  const { savedNames, failedNames } = await saveAllDirtyTabs((t) => t.kind !== "scope");
+  if (failedNames.length > 0) {
+    $("editorDirtyHint").textContent = "存在外部修改冲突或保存失败";
+    logEvent(`部分文件未保存或存在外部修改冲突: ${failedNames.join(", ")}`, "error");
+  } else {
+    $("editorDirtyHint").textContent = savedNames.length > 1 ? `已保存 ${savedNames.length} 个文件` : "已保存";
+  }
 }
 
 export function promptGoToLine(): void {
@@ -448,8 +528,9 @@ export function promptGoToLine(): void {
 export function closeActiveTab(): void {
   const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
   if (!cur) return;
-  if (cur.dirty && !window.confirm(`"${cur.name}" 有未保存修改，确定关闭？`)) return;
-  disposeTabModel(cur);
+  if (cur.kind !== "scope" && cur.dirty && !window.confirm(`"${cur.name}" 有未保存修改，确定关闭？`)) return;
+  if (cur.kind === "scope") window.__mcuOnScopeTabClosed?.();
+  else disposeTabModel(cur);
   state.openTabs = state.openTabs.filter((x) => x.path !== cur.path);
   state.activeTabPath = state.openTabs.at(-1)?.path || null;
   renderEditorTabs();
@@ -458,8 +539,11 @@ export function closeActiveTab(): void {
 }
 
 export function closeAllTabs(): void {
-  if (state.openTabs.some((t) => t.dirty) && !window.confirm("有未保存文件，确定全部关闭？")) return;
-  state.openTabs.forEach(disposeTabModel);
+  if (state.openTabs.some((t) => t.kind !== "scope" && t.dirty) && !window.confirm("有未保存文件，确定全部关闭？")) return;
+  state.openTabs.forEach((t) => {
+    if (t.kind === "scope") window.__mcuOnScopeTabClosed?.();
+    else disposeTabModel(t);
+  });
   state.openTabs = [];
   state.activeTabPath = null;
   renderEditorTabs();

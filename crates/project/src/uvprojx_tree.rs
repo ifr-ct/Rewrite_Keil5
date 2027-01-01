@@ -3,7 +3,9 @@ use crate::target_options::{
     validate_xml,
 };
 use mcu_engine::{ErrorCode, FailureStage, McuError, McuResult};
+use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 pub fn infer_keil_file_type(path: &Path) -> &'static str {
     match path
@@ -446,10 +448,10 @@ pub fn uvprojx_add_file(
             std::fs::create_dir_all(parent)
                 .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
         }
-        let body = content
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| default_stub_content(&abs_file));
+        let body = match content {
+            Some(s) => s.to_string(),
+            None => default_stub_content(&abs_file),
+        };
         std::fs::write(&abs_file, body.as_bytes())
             .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
     }
@@ -743,6 +745,515 @@ pub fn uvprojx_set_file_excluded(
     })
 }
 
+pub fn uvprojx_set_file_always_build(
+    uvprojx_path: &Path,
+    target_name: &str,
+    group_name: &str,
+    file_path: &str,
+    always_build: bool,
+) -> McuResult<()> {
+    patch_uvprojx_target(uvprojx_path, target_name, |seg, dir| {
+        let (g_open, _, _, g_close) = find_group_span(seg, group_name.trim()).ok_or_else(|| {
+            McuError::new(
+                ErrorCode::NotFound,
+                FailureStage::ProjectInspect,
+                format!("Group '{group_name}' not found."),
+                false,
+                "Refresh the project tree.",
+            )
+        })?;
+        let mut group_seg = seg[g_open..g_close].to_string();
+        let (f_open, _, _, f_close) =
+            find_file_span_in_group(&group_seg, dir, file_path).ok_or_else(|| {
+                McuError::new(
+                    ErrorCode::NotFound,
+                    FailureStage::ProjectInspect,
+                    format!("File '{file_path}' not found in group '{group_name}'."),
+                    false,
+                    "Refresh the project tree.",
+                )
+            })?;
+        let mut file_seg = group_seg[f_open..f_close].to_string();
+        ensure_child_container(&mut file_seg, "File", "FileOption", "              ");
+        ensure_child_container(&mut file_seg, "FileOption", "CommonProperty", "                ");
+        set_direct_child_text(
+            &mut file_seg,
+            "CommonProperty",
+            "AlwaysBuild",
+            if always_build { "1" } else { "0" },
+            "                  ",
+        );
+        group_seg.replace_range(f_open..f_close, &file_seg);
+        seg.replace_range(g_open..g_close, &group_seg);
+        Ok(())
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileCommonProperties {
+    pub include_in_build: u8,
+    pub always_build: u8,
+    pub generate_assembly_file: u8,
+    pub assemble_assembly_file: u8,
+    pub publics_only: u8,
+    pub stop_on_exit_code: u8,
+    pub custom_argument: String,
+    pub compr_img: u8,
+    pub code_const_region: u8,
+    pub zi_region: u8,
+    pub other_data_region: u8,
+}
+
+impl Default for FileCommonProperties {
+    fn default() -> Self {
+        Self {
+            include_in_build: 2,
+            always_build: 2,
+            generate_assembly_file: 2,
+            assemble_assembly_file: 2,
+            publics_only: 2,
+            stop_on_exit_code: 11,
+            custom_argument: String::new(),
+            compr_img: 1,
+            code_const_region: 0,
+            zi_region: 0,
+            other_data_region: 0,
+        }
+    }
+}
+
+impl FileCommonProperties {
+    pub fn has_custom_values(&self) -> bool {
+        self.include_in_build != 2
+            || self.always_build != 2
+            || self.generate_assembly_file != 2
+            || self.assemble_assembly_file != 2
+            || self.publics_only != 2
+            || self.stop_on_exit_code != 11
+            || !self.custom_argument.trim().is_empty()
+            || self.compr_img != 1
+            || self.code_const_region != 0
+            || self.zi_region != 0
+            || self.other_data_region != 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileCCppOptions {
+    pub optim: u8,
+    pub warnings: u8,
+    pub ac6_c_lang: u8,
+    pub ac6_cpp_lang: u8,
+    pub optimize_for_time: u8,
+    pub split_ldm_stm: u8,
+    pub one_elf_section_per_func: u8,
+    pub strict_ansi: u8,
+    pub enum_is_int: u8,
+    pub plain_char_is_signed: u8,
+    pub ropi: u8,
+    pub rwpi: u8,
+    pub thumb_mode: u8,
+    pub c99_mode: u8,
+    pub gnu_extensions: u8,
+    pub execute_only: u8,
+    pub ac6_lto: u8,
+    pub ac6_warnings_as_errors: u8,
+    pub ac6_rtti: u8,
+    pub defines: String,
+    pub undefines: String,
+    pub include_paths: String,
+    pub misc_controls: String,
+}
+
+impl Default for FileCCppOptions {
+    fn default() -> Self {
+        Self {
+            optim: 0,
+            warnings: 0,
+            ac6_c_lang: 0,
+            ac6_cpp_lang: 0,
+            optimize_for_time: 2,
+            split_ldm_stm: 2,
+            one_elf_section_per_func: 2,
+            strict_ansi: 2,
+            enum_is_int: 2,
+            plain_char_is_signed: 2,
+            ropi: 2,
+            rwpi: 2,
+            thumb_mode: 2,
+            c99_mode: 2,
+            gnu_extensions: 2,
+            execute_only: 2,
+            ac6_lto: 2,
+            ac6_warnings_as_errors: 2,
+            ac6_rtti: 2,
+            defines: String::new(),
+            undefines: String::new(),
+            include_paths: String::new(),
+            misc_controls: String::new(),
+        }
+    }
+}
+
+impl FileCCppOptions {
+    pub fn has_custom_values(&self) -> bool {
+        self.optim != 0
+            || self.warnings != 0
+            || self.ac6_c_lang != 0
+            || self.ac6_cpp_lang != 0
+            || self.optimize_for_time != 2
+            || self.split_ldm_stm != 2
+            || self.one_elf_section_per_func != 2
+            || self.strict_ansi != 2
+            || self.enum_is_int != 2
+            || self.plain_char_is_signed != 2
+            || self.ropi != 2
+            || self.rwpi != 2
+            || self.thumb_mode != 2
+            || self.c99_mode != 2
+            || self.gnu_extensions != 2
+            || self.execute_only != 2
+            || self.ac6_lto != 2
+            || self.ac6_warnings_as_errors != 2
+            || self.ac6_rtti != 2
+            || !self.defines.trim().is_empty()
+            || !self.undefines.trim().is_empty()
+            || !self.include_paths.trim().is_empty()
+            || !self.misc_controls.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FileCompileOptions {
+    pub group_name: String,
+    pub file_name: String,
+    pub file_path: String,
+    pub resolved_path: String,
+    pub file_type: String,
+    pub exists_on_disk: bool,
+    pub size_bytes: Option<u64>,
+    pub last_modified_ms: Option<u64>,
+    pub properties: FileCommonProperties,
+    pub c_cpp: FileCCppOptions,
+}
+
+impl FileCompileOptions {
+    pub fn has_custom_file_options(&self) -> bool {
+        self.properties.has_custom_values() || self.c_cpp.has_custom_values()
+    }
+}
+
+fn read_child_text(xml: &str, tag: &str) -> Option<String> {
+    let (_, ins, ine, _) = find_tag_span(xml, tag, 0)?;
+    Some(unescape_xml_minimal(xml[ins..ine].trim()))
+}
+
+fn read_child_u8(xml: &str, tag: &str, default: u8) -> u8 {
+    read_child_text(xml, tag)
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(default)
+}
+
+fn file_option_has_unknown_sections(fo_inner: &str) -> bool {
+    let mut rest = fo_inner.to_string();
+    for known in ["CommonProperty", "FileArmAds"] {
+        while let Some((s, _, _, e)) = find_tag_span(&rest, known, 0) {
+            rest.replace_range(s..e, "");
+        }
+    }
+    rest.contains('<')
+}
+
+pub fn uvprojx_load_file_options(
+    uvprojx_path: &Path,
+    target_name: &str,
+    group_name: &str,
+    file_path: &str,
+) -> McuResult<FileCompileOptions> {
+    let original = std::fs::read_to_string(uvprojx_path)
+        .map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
+    let (t_start, t_end) = find_target_block(&original, target_name).ok_or_else(|| {
+        McuError::new(
+            ErrorCode::NotFound,
+            FailureStage::ProjectInspect,
+            format!("Target '{target_name}' not found in {}", uvprojx_path.display()),
+            false,
+            "Reload the project and select an existing target.",
+        )
+    })?;
+    let base_dir = uvprojx_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let target_seg = &original[t_start..t_end];
+    let (g_open, _, _, g_close) = find_group_span(target_seg, group_name.trim()).ok_or_else(|| {
+        McuError::new(
+            ErrorCode::NotFound,
+            FailureStage::ProjectInspect,
+            format!("Group '{group_name}' not found in target '{target_name}'."),
+            false,
+            "Refresh the project tree and retry.",
+        )
+    })?;
+    let group_seg = &target_seg[g_open..g_close];
+    let (_, f_in_s, f_in_e, _) =
+        find_file_span_in_group(group_seg, &base_dir, file_path).ok_or_else(|| {
+            McuError::new(
+                ErrorCode::NotFound,
+                FailureStage::ProjectInspect,
+                format!("File '{file_path}' not found in group '{group_name}'."),
+                false,
+                "Refresh the project tree and retry.",
+            )
+        })?;
+    let f_inner = &group_seg[f_in_s..f_in_e];
+
+    let stored_path = read_child_text(f_inner, "FilePath").unwrap_or_else(|| file_path.to_string());
+    let file_name = read_child_text(f_inner, "FileName").unwrap_or_else(|| {
+        Path::new(&stored_path.replace('\\', "/"))
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string()
+    });
+    let file_type = read_child_text(f_inner, "FileType")
+        .unwrap_or_else(|| infer_keil_file_type(Path::new(&stored_path)).to_string());
+
+    let abs_path = {
+        let p_str = stored_path.replace('\\', "/");
+        let p = Path::new(&p_str);
+        if p.is_absolute() {
+            strip_verbatim(p)
+        } else {
+            strip_verbatim(&base_dir.join(p))
+        }
+    };
+    let (exists_on_disk, size_bytes, last_modified_ms) = match std::fs::metadata(&abs_path) {
+        Ok(m) if m.is_file() => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            (true, Some(m.len()), mtime)
+        }
+        _ => (false, None, None),
+    };
+
+    let mut properties = FileCommonProperties::default();
+    let mut c_cpp = FileCCppOptions::default();
+
+    if let Some((_, fo_s, fo_e, _)) = find_tag_span(f_inner, "FileOption", 0) {
+        let fo_inner = &f_inner[fo_s..fo_e];
+        if let Some((_, cp_s, cp_e, _)) = find_tag_span(fo_inner, "CommonProperty", 0) {
+            let cp = &fo_inner[cp_s..cp_e];
+            properties.include_in_build = read_child_u8(cp, "IncludeInBuild", 2);
+            properties.always_build = read_child_u8(cp, "AlwaysBuild", 2);
+            properties.generate_assembly_file = read_child_u8(cp, "GenerateAssemblyFile", 2);
+            properties.assemble_assembly_file = read_child_u8(cp, "AssembleAssemblyFile", 2);
+            properties.publics_only = read_child_u8(cp, "PublicsOnly", 2);
+            properties.stop_on_exit_code = read_child_u8(cp, "StopOnExitCode", 11);
+            properties.custom_argument = read_child_text(cp, "CustomArgument").unwrap_or_default();
+            properties.compr_img = read_child_u8(cp, "ComprImg", 1);
+            properties.code_const_region = read_child_u8(cp, "RVCTCodeConst", 0);
+            properties.zi_region = read_child_u8(cp, "RVCTZI", 0);
+            properties.other_data_region = read_child_u8(cp, "RVCTOtherData", 0);
+        }
+        if let Some((_, fa_s, fa_e, _)) = find_tag_span(fo_inner, "FileArmAds", 0) {
+            let fa = &fo_inner[fa_s..fa_e];
+            if let Some((_, cs, ce, _)) = find_tag_span(fa, "Cads", 0) {
+                let cads = &fa[cs..ce];
+                c_cpp.optim = read_child_u8(cads, "Optim", 0);
+                c_cpp.warnings = read_child_u8(cads, "wLevel", 0);
+                c_cpp.ac6_c_lang = read_child_u8(cads, "v6Lang", 0);
+                c_cpp.ac6_cpp_lang = read_child_u8(cads, "v6LangP", 0);
+                c_cpp.optimize_for_time = read_child_u8(cads, "oTime", 2);
+                c_cpp.split_ldm_stm = read_child_u8(cads, "SplitLS", 2);
+                c_cpp.one_elf_section_per_func = read_child_u8(cads, "OneElfS", 2);
+                c_cpp.strict_ansi = read_child_u8(cads, "Strict", 2);
+                c_cpp.enum_is_int = read_child_u8(cads, "EnumInt", 2);
+                c_cpp.plain_char_is_signed = read_child_u8(cads, "PlainCh", 2);
+                c_cpp.ropi = read_child_u8(cads, "Ropi", 2);
+                c_cpp.rwpi = read_child_u8(cads, "Rwpi", 2);
+                c_cpp.thumb_mode = read_child_u8(cads, "uThumb", 2);
+                c_cpp.c99_mode = read_child_u8(cads, "uC99", 2);
+                c_cpp.gnu_extensions = read_child_u8(cads, "uGnu", 2);
+                c_cpp.execute_only = read_child_u8(cads, "useXO", 2);
+                c_cpp.ac6_lto = read_child_u8(cads, "v6Lto", 2);
+                c_cpp.ac6_warnings_as_errors = read_child_u8(cads, "v6WtE", 2);
+                c_cpp.ac6_rtti = read_child_u8(cads, "v6Rtti", 2);
+                if let Some((_, vs, ve, _)) = find_tag_span(cads, "VariousControls", 0) {
+                    let vc = &cads[vs..ve];
+                    c_cpp.defines = read_child_text(vc, "Define").unwrap_or_default();
+                    c_cpp.undefines = read_child_text(vc, "Undefine").unwrap_or_default();
+                    c_cpp.include_paths = read_child_text(vc, "IncludePath").unwrap_or_default();
+                    c_cpp.misc_controls = read_child_text(vc, "MiscControls").unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    Ok(FileCompileOptions {
+        group_name: group_name.to_string(),
+        file_name,
+        file_path: stored_path,
+        resolved_path: abs_path.to_string_lossy().replace('/', "\\"),
+        file_type,
+        exists_on_disk,
+        size_bytes,
+        last_modified_ms,
+        properties,
+        c_cpp,
+    })
+}
+
+pub fn uvprojx_save_file_options(
+    uvprojx_path: &Path,
+    target_name: &str,
+    group_name: &str,
+    old_file_path: &str,
+    opts: &FileCompileOptions,
+) -> McuResult<()> {
+    let ftype = opts.file_type.trim();
+    if ftype.is_empty() {
+        return Err(McuError::new(
+            ErrorCode::InvalidInput,
+            FailureStage::ProjectInspect,
+            "File type cannot be empty.",
+            false,
+            "Select a valid Keil file type.",
+        ));
+    }
+    patch_uvprojx_target(uvprojx_path, target_name, |seg, dir| {
+        let (g_open, _, _, g_close) = find_group_span(seg, group_name.trim()).ok_or_else(|| {
+            McuError::new(
+                ErrorCode::NotFound,
+                FailureStage::ProjectInspect,
+                format!("Group '{group_name}' not found."),
+                false,
+                "Refresh the project tree.",
+            )
+        })?;
+        let mut group_seg = seg[g_open..g_close].to_string();
+        let (f_open, _, _, f_close) =
+            find_file_span_in_group(&group_seg, dir, old_file_path).ok_or_else(|| {
+                McuError::new(
+                    ErrorCode::NotFound,
+                    FailureStage::ProjectInspect,
+                    format!("File '{old_file_path}' not found in group '{group_name}'."),
+                    false,
+                    "Refresh the project tree.",
+                )
+            })?;
+        let mut file_seg = group_seg[f_open..f_close].to_string();
+
+        set_direct_child_text(&mut file_seg, "File", "FileType", ftype, "              ");
+        let new_fp = opts.file_path.trim();
+        if !new_fp.is_empty() {
+            let old_fp = read_child_text(&file_seg, "FilePath").unwrap_or_default();
+            if new_fp != old_fp {
+                set_direct_child_text(&mut file_seg, "File", "FilePath", new_fp, "              ");
+                if let Some(base) = Path::new(&new_fp.replace('\\', "/"))
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    set_direct_child_text(&mut file_seg, "File", "FileName", base, "              ");
+                }
+            }
+        }
+
+        let has_custom = opts.has_custom_file_options();
+        let existing_fo = find_tag_span(&file_seg, "FileOption", 0);
+        if !has_custom {
+            if let Some((fo_open, fo_ins, fo_ine, fo_close)) = existing_fo {
+                if !file_option_has_unknown_sections(&file_seg[fo_ins..fo_ine]) {
+                    remove_span_with_line(&mut file_seg, fo_open, fo_close);
+                    group_seg.replace_range(f_open..f_close, &file_seg);
+                    seg.replace_range(g_open..g_close, &group_seg);
+                    return Ok(());
+                }
+            } else {
+                group_seg.replace_range(f_open..f_close, &file_seg);
+                seg.replace_range(g_open..g_close, &group_seg);
+                return Ok(());
+            }
+        }
+
+        ensure_child_container(&mut file_seg, "File", "FileOption", "              ");
+        ensure_child_container(&mut file_seg, "FileOption", "CommonProperty", "                ");
+        let p = &opts.properties;
+        for (tag, val) in [
+            ("IncludeInBuild", p.include_in_build.to_string()),
+            ("AlwaysBuild", p.always_build.to_string()),
+            ("GenerateAssemblyFile", p.generate_assembly_file.to_string()),
+            ("AssembleAssemblyFile", p.assemble_assembly_file.to_string()),
+            ("PublicsOnly", p.publics_only.to_string()),
+            ("StopOnExitCode", p.stop_on_exit_code.to_string()),
+            ("CustomArgument", p.custom_argument.clone()),
+            ("ComprImg", p.compr_img.to_string()),
+            ("RVCTCodeConst", p.code_const_region.to_string()),
+            ("RVCTZI", p.zi_region.to_string()),
+            ("RVCTOtherData", p.other_data_region.to_string()),
+        ] {
+            set_direct_child_text(&mut file_seg, "CommonProperty", tag, &val, "                  ");
+        }
+
+        let has_cads_already = find_tag_span(&file_seg, "FileArmAds", 0)
+            .and_then(|(_, s, e, _)| find_tag_span(&file_seg[s..e], "Cads", 0))
+            .is_some();
+        if opts.c_cpp.has_custom_values() || has_cads_already {
+            ensure_child_container(&mut file_seg, "FileOption", "FileArmAds", "                ");
+            ensure_child_container(&mut file_seg, "FileArmAds", "Cads", "                  ");
+            ensure_child_container(&mut file_seg, "Cads", "VariousControls", "                    ");
+            let c = &opts.c_cpp;
+            for (tag, val) in [
+                ("Optim", c.optim.to_string()),
+                ("wLevel", c.warnings.to_string()),
+                ("v6Lang", c.ac6_c_lang.to_string()),
+                ("v6LangP", c.ac6_cpp_lang.to_string()),
+                ("oTime", c.optimize_for_time.to_string()),
+                ("SplitLS", c.split_ldm_stm.to_string()),
+                ("OneElfS", c.one_elf_section_per_func.to_string()),
+                ("Strict", c.strict_ansi.to_string()),
+                ("EnumInt", c.enum_is_int.to_string()),
+                ("PlainCh", c.plain_char_is_signed.to_string()),
+                ("Ropi", c.ropi.to_string()),
+                ("Rwpi", c.rwpi.to_string()),
+                ("uThumb", c.thumb_mode.to_string()),
+                ("uC99", c.c99_mode.to_string()),
+                ("uGnu", c.gnu_extensions.to_string()),
+                ("useXO", c.execute_only.to_string()),
+                ("v6Lto", c.ac6_lto.to_string()),
+                ("v6WtE", c.ac6_warnings_as_errors.to_string()),
+                ("v6Rtti", c.ac6_rtti.to_string()),
+            ] {
+                set_direct_child_text(&mut file_seg, "Cads", tag, &val, "                    ");
+            }
+            for (tag, val) in [
+                ("Define", c.defines.as_str()),
+                ("Undefine", c.undefines.as_str()),
+                ("IncludePath", c.include_paths.as_str()),
+                ("MiscControls", c.misc_controls.as_str()),
+            ] {
+                set_direct_child_text(
+                    &mut file_seg,
+                    "VariousControls",
+                    tag,
+                    val,
+                    "                      ",
+                );
+            }
+        }
+
+        group_seg.replace_range(f_open..f_close, &file_seg);
+        seg.replace_range(g_open..g_close, &group_seg);
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,5 +1351,84 @@ mod tests {
         let raw = std::fs::read_to_string(&proj).unwrap();
         assert!(raw.contains("<UnknownVendorExt>KEEP_ME</UnknownVendorExt>"));
         assert!(raw.contains("STM32H7xx_DFP"));
+
+        // Set AlwaysBuild on a file in a newly added group
+        uvprojx_add_group(&proj, "Debug", "AxonTelemetry").unwrap();
+        let stamp_file = dir.path().join("axon_build_stamp.c");
+        uvprojx_add_file(&proj, "Debug", "AxonTelemetry", &stamp_file, true, Some("const char s[] = \"1\";\n")).unwrap();
+        uvprojx_set_file_always_build(&proj, "Debug", "AxonTelemetry", &stamp_file.to_string_lossy(), true).unwrap();
+        let raw2 = std::fs::read_to_string(&proj).unwrap();
+        assert!(raw2.contains("<AlwaysBuild>1</AlwaysBuild>"));
+    }
+
+    #[test]
+    fn add_file_empty_content_and_custom_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("MDK-ARM").join("demo.uvprojx");
+        std::fs::create_dir_all(proj.parent().unwrap()).unwrap();
+        std::fs::write(&proj, SAMPLE_UVPROJX).unwrap();
+
+        let empty_hpp = dir.path().join("Core").join("Inc").join("my_types.hpp");
+        uvprojx_add_file(&proj, "Debug", "Application", &empty_hpp, true, Some("")).unwrap();
+        assert!(empty_hpp.exists());
+        assert_eq!(std::fs::read(&empty_hpp).unwrap().len(), 0);
+
+        let custom_ext = dir.path().join("Core").join("Inc").join("notes.custom");
+        uvprojx_add_file(&proj, "Debug", "Application", &custom_ext, true, Some("")).unwrap();
+        assert!(custom_ext.exists());
+        assert_eq!(std::fs::read(&custom_ext).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn file_options_round_trip_and_reset_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("MDK-ARM").join("demo.uvprojx");
+        let main_c = dir.path().join("Core").join("Src").join("main.c");
+        std::fs::create_dir_all(proj.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(main_c.parent().unwrap()).unwrap();
+        std::fs::write(&proj, SAMPLE_UVPROJX).unwrap();
+        std::fs::write(&main_c, "int main(void){}\n").unwrap();
+
+        let mut opts = uvprojx_load_file_options(&proj, "Debug", "Application", "..\\Core\\Src\\main.c").unwrap();
+        assert_eq!(opts.file_type, "1");
+        assert!(opts.exists_on_disk);
+        assert_eq!(opts.size_bytes, Some(17));
+        assert!(!opts.has_custom_file_options());
+
+        opts.properties.always_build = 1;
+        opts.properties.include_in_build = 1;
+        opts.properties.stop_on_exit_code = 3;
+        opts.properties.custom_argument = "--custom-flag".into();
+        opts.properties.code_const_region = 2;
+        opts.c_cpp.optim = 4;
+        opts.c_cpp.defines = "FOO=1,BAR=2".into();
+        opts.c_cpp.include_paths = "..\\Extra\\Inc".into();
+        opts.c_cpp.misc_controls = "-Wno-unused".into();
+        opts.c_cpp.c99_mode = 1;
+
+        uvprojx_save_file_options(&proj, "Debug", "Application", "..\\Core\\Src\\main.c", &opts).unwrap();
+        let reloaded = uvprojx_load_file_options(&proj, "Debug", "Application", "..\\Core\\Src\\main.c").unwrap();
+        assert_eq!(reloaded.properties.always_build, 1);
+        assert_eq!(reloaded.properties.include_in_build, 1);
+        assert_eq!(reloaded.properties.stop_on_exit_code, 3);
+        assert_eq!(reloaded.properties.custom_argument, "--custom-flag");
+        assert_eq!(reloaded.properties.code_const_region, 2);
+        assert_eq!(reloaded.c_cpp.optim, 4);
+        assert_eq!(reloaded.c_cpp.defines, "FOO=1,BAR=2");
+        assert_eq!(reloaded.c_cpp.include_paths, "..\\Extra\\Inc");
+        assert_eq!(reloaded.c_cpp.misc_controls, "-Wno-unused");
+        assert_eq!(reloaded.c_cpp.c99_mode, 1);
+
+        let xml_after = std::fs::read_to_string(&proj).unwrap();
+        assert!(xml_after.contains("<UnknownVendorExt>KEEP_ME</UnknownVendorExt>"));
+
+        // Reset to defaults removes <FileOption> cleanly
+        let mut reset_opts = reloaded;
+        reset_opts.properties = FileCommonProperties::default();
+        reset_opts.c_cpp = FileCCppOptions::default();
+        uvprojx_save_file_options(&proj, "Debug", "Application", "..\\Core\\Src\\main.c", &reset_opts).unwrap();
+        let xml_reset = std::fs::read_to_string(&proj).unwrap();
+        assert!(!xml_reset.contains("<FileOption>"));
+        assert!(xml_reset.contains("<UnknownVendorExt>KEEP_ME</UnknownVendorExt>"));
     }
 }

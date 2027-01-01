@@ -93,6 +93,8 @@ export const state: StudioState = {
   activeTarget: null,
   targetOptions: null,
   elfPath: "",
+  compiledBuildId: null,
+  compiledElfPath: "",
   activeSession: null,
   whitelist: { rules: [] },
   openTabs: [],

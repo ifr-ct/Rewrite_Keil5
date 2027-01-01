@@ -7,6 +7,7 @@ import { refreshMemoryUsage } from "../project/project";
 import { refreshProbeDropdowns } from "../project/driverSetup";
 import { openTargetOptions } from "../project/options";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
+import { addWatchVarToScope } from "../scope/scope";
 
 export async function refreshLiveStatus(): Promise<void> {
   const { json } = await api("/api/live/status");
@@ -14,9 +15,11 @@ export async function refreshLiveStatus(): Promise<void> {
   if (!active) {
     userPausedPolling = false;
     setDebugMode(false, null);
+    syncFirmwareMatchUi();
     return;
   }
   setDebugMode(true, active);
+  syncFirmwareMatchUi();
   if (active.elf_path && !state.elfPath) {
     state.elfPath = active.elf_path;
     await loadSymbols();
@@ -72,6 +75,8 @@ export async function loadSymbols(): Promise<void> {
   }
   const { artifact, total, matched, variables } = json.data;
   state.symbolsCache = variables || [];
+  state.compiledBuildId = artifact?.build_id || null;
+  state.compiledElfPath = reqElf;
   const nextSha = String(artifact?.elf_sha256 || "");
   if (nextSha && lastWatchElfSha256 && nextSha !== lastWatchElfSha256) {
     lastWatchElfSha256 = nextSha;
@@ -79,6 +84,7 @@ export async function loadSymbols(): Promise<void> {
   } else if (nextSha) {
     lastWatchElfSha256 = nextSha;
   }
+  rebindWatchVarsFromSymbols();
   $("symCount").textContent = `匹配 ${matched} / ${total}`;
   const dl = $("symbolDatalist");
   dl.replaceChildren();
@@ -92,6 +98,7 @@ export async function loadSymbols(): Promise<void> {
     el("div", { class: "mono", text: `Identity: ${id}` }),
     el("div", { class: "mono muted", text: `SHA-256: ${(artifact.elf_sha256 || "").slice(0, 16)}…` }),
   );
+  syncFirmwareMatchUi();
 
   const tbody = $("symTableBody");
   tbody.replaceChildren();
@@ -835,7 +842,14 @@ export function renderWatchTable(idx: number, tbodyId: string): void {
 
     const tLabel = formatWatchTypeLabel(w);
     const actionCell = row.depth === 0
-      ? el("td", {}, [
+      ? el("td", { style: "white-space:nowrap" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "📈",
+            title: "添加到示波器",
+            onclick: () => addWatchVarToScope(w),
+          }),
           el("button", {
             type: "button",
             class: "btn btn-xs",
@@ -874,10 +888,120 @@ let userPausedPolling = false;
 let lastPollQuality = "valid";
 let memAddrUserEdited = false;
 
+export type FirmwareMatchState = "idle" | "matched" | "mismatch" | "unverified";
+
+export function getFirmwareMatchState(): FirmwareMatchState {
+  if (!state.activeSession) return "idle";
+  const compiled = state.compiledBuildId || "";
+  const running = state.activeSession.artifact_build_id || "";
+  if (compiled && running && compiled !== running) return "mismatch";
+  if (!state.activeSession.identity_source) return "unverified";
+  return "matched";
+}
+
+export function syncFirmwareMatchUi(): void {
+  const fwState = getFirmwareMatchState();
+  const compiledShort = state.compiledBuildId ? state.compiledBuildId.slice(0, 12) : "未知";
+  const runningShort = state.activeSession?.artifact_build_id
+    ? String(state.activeSession.artifact_build_id).slice(0, 12)
+    : "未知";
+  const meta = document.getElementById("elfMeta");
+  if (meta) {
+    let badge = document.getElementById("firmwareMatchBadge");
+    if (!badge) {
+      badge = el("div", { id: "firmwareMatchBadge", class: "small" });
+      meta.appendChild(badge);
+    }
+    if (fwState === "mismatch") {
+      badge.textContent = `⚠ 固件尚未匹配：已编译候选 (${compiledShort}) ≠ 设备运行 (${runningShort})，请先烧录后再调参`;
+      badge.style.color = "var(--warn)";
+    } else if (fwState === "unverified") {
+      badge.textContent = "ℹ 未读取到设备固件标识：仅允许被动观测，禁止基于地址主动写入";
+      badge.style.color = "var(--warn)";
+    } else if (fwState === "matched") {
+      badge.textContent = `✓ 固件已匹配 (${runningShort})`;
+      badge.style.color = "var(--ok)";
+    } else if (state.compiledBuildId) {
+      badge.textContent = `候选固件: ${compiledShort}（未连接设备）`;
+      badge.style.color = "var(--muted)";
+    } else {
+      badge.textContent = "";
+    }
+  }
+  const dbgBadge = document.getElementById("dbgModeBadge");
+  if (dbgBadge && state.activeSession) {
+    dbgBadge.title = fwState === "mismatch"
+      ? "固件尚未匹配，已禁用主动调参"
+      : fwState === "unverified"
+        ? "未读取到设备固件标识，仅允许被动观测"
+        : `固件已匹配 (${runningShort})`;
+  }
+}
+
+export function unbindWatchChannels(preserveSelection = true): void {
+  stopPolling(false);
+  state.samples = [];
+  lastPollQuality = "valid";
+  if (!preserveSelection) {
+    state.watch1 = [];
+    state.watch2 = [];
+    renderWatchTables();
+    return;
+  }
+  const clearNode = (nodes: WatchVar[]) => {
+    for (const w of nodes) {
+      w.address = null;
+      w.type_id = null;
+      w.type_name = null;
+      w.has_children = false;
+      w.expanded = false;
+      w.loading = false;
+      w.children = [];
+      w.latestVal = null;
+      w.rawBits = null;
+      w.rawHex = null;
+      w.quality = null;
+      w.error_text = null;
+    }
+  };
+  clearNode(state.watch1);
+  clearNode(state.watch2);
+  renderWatchTables();
+}
+
+function rebindWatchVarsFromSymbols(): void {
+  let changed = false;
+  const matchList = (nodes: WatchVar[]) => {
+    for (const w of nodes) {
+      if (w.address !== null && w.address !== undefined) continue;
+      const targetName = (w.path || w.name || "").trim();
+      const sym = state.symbolsCache.find(
+        (s: any) => s.qualified_name === targetName || s.name === w.name || s.name === targetName,
+      );
+      if (sym) {
+        if (applyResolvedSymbolToWatch(w, sym)) changed = true;
+        if (w.error_text) {
+          w.error_text = null;
+          changed = true;
+        }
+      } else if (w.error_text !== "未在当前固件符号中匹配") {
+        w.error_text = "未在当前固件符号中匹配";
+        changed = true;
+      }
+    }
+  };
+  matchList(state.watch1);
+  matchList(state.watch2);
+  if (changed) renderWatchTables();
+}
+
 export async function pollOnce(): Promise<void> {
   if (pollInFlight) return;
-  const targets = allPollTargets();
-  if (!state.activeSession || !targets.length) return;
+  const targets = allPollTargets().filter(
+    (t) => t.node.address !== null && t.node.address !== undefined,
+  );
+  const reqSessionId = state.activeSession?.session_id;
+  if (!reqSessionId || !targets.length) return;
   const vars = targets.map((t) => t.key);
   const byAddr = new Map<number, WatchVar[]>();
   const byName = new Map<string, WatchVar[]>();
@@ -895,8 +1019,9 @@ export async function pollOnce(): Promise<void> {
   try {
     const { json } = await api("/api/live/poll", {
       method: "POST",
-      body: JSON.stringify({ session_id: state.activeSession?.session_id, vars }),
+      body: JSON.stringify({ session_id: reqSessionId, vars }),
     });
+    if (!state.activeSession || state.activeSession.session_id !== reqSessionId) return;
     if (!json.ok) {
       logEvent(`Poll error: ${json.error?.message || "unknown"}`, "error");
       stopPolling();
@@ -993,6 +1118,7 @@ export async function stopDebugSessionForSwitch(): Promise<boolean> {
   }
   stopPolling(false);
   setDebugMode(false, null);
+  syncFirmwareMatchUi();
   return true;
 }
 
@@ -1004,7 +1130,13 @@ export function renderTuneCards(): void {
     wrap.appendChild(el("div", { class: "meta-box muted small", text: "纯只读会话（未加载白名单）。" }));
     return;
   }
-  const writeBlocked = Boolean(state.activeSession) && !isDebugStateKnown();
+  syncFirmwareMatchUi();
+  const fwState = getFirmwareMatchState();
+  const fwBlocked = fwState === "mismatch" || fwState === "unverified";
+  const writeBlocked = (Boolean(state.activeSession) && !isDebugStateKnown()) || fwBlocked;
+  const writeBlockedReason = fwBlocked
+    ? "固件尚未匹配或未验证设备标识，仅允许被动观测"
+    : "当前目标状态未知，暂不可写入";
   for (const rule of rules) {
     const wv = allWatchVars().find((w) => w.name === rule.symbol);
     const cur = wv && typeof wv.latestVal === "number" ? wv.latestVal : rule.min;
@@ -1016,7 +1148,7 @@ export function renderTuneCards(): void {
       type: "button",
       class: "btn btn-xs btn-primary",
       text: "写入…",
-      title: writeBlocked ? "当前目标状态未知，暂不可写入" : undefined,
+      title: writeBlocked ? writeBlockedReason : undefined,
       onclick: () => openTuneConfirm(rule, Number(num.value), wv),
     }) as HTMLButtonElement;
     writeBtn.disabled = writeBlocked;
@@ -1039,6 +1171,11 @@ export function openTunePrompt(rule: any, wv: WatchVar): void {
 export function openTuneConfirm(rule: any, newValue: number, wv?: WatchVar): void {
   if (!isDebugStateKnown()) {
     logEvent("当前目标状态未知，已禁止热调参写入。", "error");
+    return;
+  }
+  const fwState = getFirmwareMatchState();
+  if (fwState === "mismatch" || fwState === "unverified") {
+    logEvent("固件尚未匹配或未验证设备标识，仅允许被动观测，已禁止写入。", "error");
     return;
   }
   const opMode = $("tuneOpModeInput")?.value.trim() || undefined;

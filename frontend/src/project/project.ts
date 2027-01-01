@@ -1,9 +1,20 @@
 import { createFileIcon, createFolderIcon } from "../core/fileIcons";
 import { $, api, appendOutputLine, el, fmtBytes, logEvent, normalizePathKey, openOutputPanel, resolveEffectiveRunConfig, state, tsNow } from "../core/state";
-import { applyDiagnosticsToAllModels, disposeTabModel, pathToMonacoUri } from "../editor/monaco";
+import { applyDiagnosticsToAllModels, disposeTabModel, getMonacoEditor, pathToMonacoUri } from "../editor/monaco";
+import { markProjectConfigSaved, markTabSaving, unmarkTabSaving } from "../editor/externalSync";
+import { openFileOptionsDialog } from "./fileOptions";
 import { openEditorFile, renderEditorTabs, syncEditorView } from "../editor/tabs";
 import { lspClient } from "../editor/lsp";
-import { invalidatePendingSymbolLoads, loadSymbols, refreshLiveStatus, addWatch, renderWatchTables, stopDebugSessionForSwitch } from "../debug/live";
+import {
+  addWatch,
+  invalidatePendingSymbolLoads,
+  loadSymbols,
+  refreshLiveStatus,
+  renderWatchTables,
+  stopDebugSessionForSwitch,
+  syncFirmwareMatchUi,
+  unbindWatchChannels,
+} from "../debug/live";
 import { cancelActiveBuild, resetBuildOutputForSwitch } from "./build";
 import {
   getSavedWorkspace,
@@ -16,7 +27,7 @@ import { refreshProbeDropdowns } from "./driverSetup";
 import { loadGitStatus } from "./git";
 import { loadPacks, renderPacks } from "./packs";
 import { openTargetOptions } from "./options";
-import { markProjectConfigSaved } from "../editor/externalSync";
+import { rebindScopeChannelsForElf } from "../scope/scope";
 
 export { loadGitStatus, loadPacks, renderPacks };
 
@@ -33,29 +44,57 @@ function applyUpdatedProject(updated: any): void {
   indexCppProject(true);
 }
 
-let pendingTreeAction: (() => Promise<void>) | null = null;
+let pendingTreeAction: (() => Promise<string | void>) | null = null;
 const expandedGroups = new Set<string>();
+
+function setTreeActionError(msg: string | null): void {
+  const errEl = document.getElementById("treeActionError");
+  if (!errEl) return;
+  if (msg) {
+    errEl.textContent = msg;
+    errEl.hidden = false;
+  } else {
+    errEl.textContent = "";
+    errEl.hidden = true;
+  }
+}
+
+async function withUvprojxSaving<T>(fn: () => Promise<T>): Promise<T> {
+  const projPath = state.project?.project_path || "";
+  if (projPath) markTabSaving(projPath);
+  try {
+    const res = await fn();
+    markProjectConfigSaved();
+    return res;
+  } finally {
+    if (projPath) unmarkTabSaving(projPath);
+  }
+}
 
 function openTreeModal(
   title: string,
   bodyNodes: Node[],
   okLabel: string,
   danger: boolean,
-  onConfirm: () => Promise<void>,
+  onConfirm: () => Promise<string | void>,
 ): void {
   const dlg = $("treeActionDialog") as HTMLDialogElement | null;
   if (!dlg) return;
   $("tree-action-title").textContent = title;
   const body = $("treeActionBody");
   body.replaceChildren(...bodyNodes);
+  setTreeActionError(null);
   const okBtn = $("treeActionOkBtn") as HTMLButtonElement;
   okBtn.textContent = okLabel;
+  okBtn.disabled = false;
   okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
   const cancelBtn = $("treeActionCancelBtn") as HTMLButtonElement;
   if (danger) cancelBtn.setAttribute("autofocus", "");
   else cancelBtn.removeAttribute("autofocus");
   pendingTreeAction = onConfirm;
   dlg.showModal();
+  const focusEl = body.querySelector("[autofocus]") as HTMLElement | null;
+  if (focusEl && !danger) window.setTimeout(() => focusEl.focus(), 0);
 }
 
 function showTreeContextMenu(
@@ -110,12 +149,12 @@ export function openAddGroupDialog(): void {
   const input = el("input", { type: "text", class: "mono", placeholder: "例如 Drivers 或 BSP", autofocus: "" }) as HTMLInputElement;
   openTreeModal("新建 Group", [el("label", {}, ["Group 名称", input])], "创建", false, async () => {
     const group_name = input.value.trim();
-    if (!group_name) return;
-    const { json } = await api("/api/project/tree/group/add", {
+    if (!group_name) return "请输入 Group 名称。";
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/add", {
       method: "POST",
       body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name }),
-    });
-    if (!json.ok) { logEvent(`Add group failed: ${json.error?.message || "error"}`, "error"); return; }
+    }));
+    if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Add group failed: ${msg}`, "error"); return msg; }
     expandedGroups.add(group_name);
     applyUpdatedProject(json.data?.project);
     logEvent(`Added group '${group_name}'`, "ok");
@@ -127,11 +166,11 @@ export function openRenameGroupDialog(oldName: string): void {
   openTreeModal(`重命名 Group: ${oldName}`, [el("label", {}, ["新 Group 名称", input])], "重命名", false, async () => {
     const new_name = input.value.trim();
     if (!new_name || new_name === oldName) return;
-    const { json } = await api("/api/project/tree/group/rename", {
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/rename", {
       method: "POST",
       body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, old_name: oldName, new_name }),
-    });
-    if (!json.ok) { logEvent(`Rename group failed: ${json.error?.message || "error"}`, "error"); return; }
+    }));
+    if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Rename group failed: ${msg}`, "error"); return msg; }
     expandedGroups.delete(oldName);
     expandedGroups.add(new_name);
     applyUpdatedProject(json.data?.project);
@@ -147,11 +186,11 @@ export function openDeleteGroupDialog(groupName: string, fileCount: number): voi
       : `确定从 .uvprojx 删除空 Group "${groupName}"？`,
   });
   openTreeModal("删除 Group", [note], "确认删除", true, async () => {
-    const { json } = await api("/api/project/tree/group/delete", {
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/delete", {
       method: "POST",
       body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name: groupName }),
-    });
-    if (!json.ok) { logEvent(`Delete group failed: ${json.error?.message || "error"}`, "error"); return; }
+    }));
+    if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Delete group failed: ${msg}`, "error"); return msg; }
     expandedGroups.delete(groupName);
     applyUpdatedProject(json.data?.project);
     logEvent(`Deleted group '${groupName}'`, "ok");
@@ -166,31 +205,115 @@ function getAllGroupNames(): string[] {
   return Array.from(names);
 }
 
-export function openAddFileDialog(defaultGroup?: string, createOnDisk = true): void {
-  if (!isKeilProject() || !state.activeTarget) {
+function inferGroupDefaultDir(groupName: string): string {
+  const files = (state.activeTarget?.files || []).filter((f: any) => f.group === groupName && f.path);
+  for (const f of files) {
+    const p = String(f.path).replace(/\//g, "\\");
+    const idx = p.lastIndexOf("\\");
+    if (idx > 0) return p.slice(0, idx);
+  }
+  return ".";
+}
+
+function combineNewFilePath(dirRaw: string, nameRaw: string, extRaw: string, useExt: boolean): string {
+  const name = nameRaw.trim().replace(/\//g, "\\");
+  if (!name) return "";
+  const isAbs = /^[a-zA-Z]:\\/.test(name) || name.startsWith("\\\\");
+  if (isAbs) return name;
+
+  const baseIdx = name.lastIndexOf("\\");
+  const filePart = baseIdx >= 0 ? name.slice(baseIdx + 1) : name;
+  const hasExplicitExt = filePart.includes(".") && !filePart.startsWith(".");
+  let finalName = name;
+  if (useExt && !hasExplicitExt) {
+    let ext = extRaw.trim();
+    if (ext && !ext.startsWith(".")) ext = `.${ext}`;
+    finalName = `${name}${ext}`;
+  }
+
+  const dir = dirRaw.trim().replace(/\//g, "\\").replace(/[\\]+$/, "");
+  if (baseIdx >= 0 || !dir || dir === ".") return finalName;
+  return `${dir}\\${finalName}`;
+}
+
+export function openNewFileDialog(): void {
+  if (!state.project?.base_dir) {
+    logEvent("请先打开一个工程。", "error");
+    return;
+  }
+  openAddFileDialog(undefined, true, true);
+}
+
+export function openAddFileDialog(defaultGroup?: string, createOnDisk = true, allowStandalone = false): void {
+  const keil = isKeilProject() && Boolean(state.activeTarget);
+  if (!keil && !allowStandalone) {
     logEvent("仅支持向 Keil .uvprojx 工程添加文件。", "error");
     return;
   }
-  const groups = getAllGroupNames();
-  if (!groups.length) {
+  const groups = keil ? getAllGroupNames() : [];
+  if (keil && !groups.length && !allowStandalone) {
     logEvent("工程暂无 Group，请先新建一个 Group。", "error");
     openAddGroupDialog();
     return;
   }
+
   const gSel = el("select", {}) as HTMLSelectElement;
-  for (const g of groups) {
-    const opt = el("option", { value: g, text: g }) as HTMLOptionElement;
-    if (defaultGroup === g) opt.selected = true;
-    gSel.appendChild(opt);
+  if (keil) {
+    for (const g of groups) {
+      const opt = el("option", { value: g, text: g }) as HTMLOptionElement;
+      if (defaultGroup === g) opt.selected = true;
+      gSel.appendChild(opt);
+    }
+    if (allowStandalone) {
+      gSel.appendChild(el("option", { value: "", text: "仅创建磁盘文件（不加入工程树）" }));
+      if (!groups.length) gSel.value = "";
+    }
   }
-  const pathInput = el("input", {
+
+  let dirEditedManually = false;
+  const dirInput = el("input", {
     type: "text",
     class: "mono",
-    placeholder: "相对于 .uvprojx 目录，如 ..\\Core\\Src\\foo.c 或 .\\bar.h",
+    value: keil && gSel.value ? inferGroupDefaultDir(gSel.value) : ".",
+    placeholder: "相对于工程目录，如 ..\\App 或 .",
+  }) as HTMLInputElement;
+  dirInput.addEventListener("input", () => { dirEditedManually = true; updatePreview(); });
+
+  const nameInput = el("input", {
+    type: "text",
+    class: "mono",
+    placeholder: createOnDisk ? "例如 motor_ctrl 或 readme.txt" : "选择或输入已有文件路径",
     autofocus: "",
   }) as HTMLInputElement;
+  const extInput = el("input", {
+    type: "text",
+    class: "mono",
+    list: "newFileExtList",
+    value: ".c",
+    placeholder: "留空或自定义",
+  }) as HTMLInputElement;
+  const previewEl = el("div", { class: "small muted mono", text: "路径预览: —" });
   const createChk = el("input", { type: "checkbox" }) as HTMLInputElement;
   createChk.checked = createOnDisk;
+  const extLabel = el("label", {}, ["后缀 (可自定义)", extInput]);
+  extLabel.hidden = !createOnDisk;
+
+  const updatePreview = () => {
+    const useExt = createChk.checked && !extLabel.hidden;
+    const combined = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, useExt);
+    previewEl.textContent = combined ? `路径预览: ${combined}` : "路径预览: —";
+  };
+  gSel.addEventListener("change", () => {
+    if (!dirEditedManually) dirInput.value = gSel.value ? inferGroupDefaultDir(gSel.value) : ".";
+    updatePreview();
+  });
+  nameInput.addEventListener("input", updatePreview);
+  extInput.addEventListener("input", updatePreview);
+  createChk.addEventListener("change", () => {
+    extLabel.hidden = !createChk.checked;
+    updatePreview();
+  });
+
   const browseBtn = el("button", {
     type: "button",
     class: "btn btn-xs",
@@ -201,42 +324,81 @@ export function openAddFileDialog(defaultGroup?: string, createOnDisk = true): v
         body: JSON.stringify({ kind: "file", initial_dir: state.project?.base_dir || undefined }),
       });
       if (json.ok && !json.data?.cancelled && json.data?.path) {
-        pathInput.value = json.data.path;
+        nameInput.value = json.data.path;
         createChk.checked = false;
+        extLabel.hidden = true;
+        updatePreview();
       }
     },
   });
+
+  const nodes: Node[] = [];
+  if (keil) nodes.push(el("label", {}, ["所属 Group", gSel]));
+  nodes.push(
+    el("label", {}, ["目标目录", dirInput]),
+    el("div", { class: "new-file-name-row" }, [
+      el("label", {}, ["文件名", nameInput]),
+      extLabel,
+    ]),
+    previewEl,
+    el("div", { class: "opt-row-inline" }, [
+      el("label", { class: "inline-check small" }, [createChk, "若磁盘不存在则自动创建空文件"]),
+      browseBtn,
+    ]),
+  );
+
   openTreeModal(
-    createOnDisk ? "新建/添加文件到工程" : "添加已有文件到工程",
-    [
-      el("label", {}, ["所属 Group", gSel]),
-      el("label", {}, ["文件路径", pathInput]),
-      el("div", { class: "opt-row-inline" }, [
-        el("label", { class: "inline-check small" }, [createChk, "若磁盘不存在则自动创建"]),
-        browseBtn,
-      ]),
-    ],
-    "添加",
+    createOnDisk ? "新建文件" : "添加已有文件到工程",
+    nodes,
+    createOnDisk ? "创建并打开" : "添加",
     false,
     async () => {
-      const file_path = pathInput.value.trim();
-      const group_name = gSel.value;
-      if (!file_path || !group_name) return;
-      const { json } = await api("/api/project/tree/file/add", {
+      const file_path = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, createChk.checked && !extLabel.hidden);
+      if (!file_path) return "请输入文件名。";
+      const group_name = keil ? gSel.value : "";
+
+      if (keil && group_name) {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/add", {
+          method: "POST",
+          body: JSON.stringify({
+            project_path: state.project.project_path,
+            target: state.activeTarget.name,
+            group_name,
+            file_path,
+            create_on_disk: createChk.checked,
+            content: "",
+          }),
+        }));
+        if (!json.ok) {
+          const msg = json.error?.message || "添加文件失败";
+          logEvent(`Add file failed: ${msg}`, "error");
+          return msg;
+        }
+        expandedGroups.add(group_name);
+        applyUpdatedProject(json.data?.project);
+        logEvent(`Created file '${file_path}' in '${group_name}'`, "ok");
+        if (json.data?.added_path) {
+          await openEditorFile(json.data.added_path, 1, null, true);
+          getMonacoEditor()?.focus();
+        }
+        return;
+      }
+
+      const isAbs = /^[a-zA-Z]:[\\/]/.test(file_path) || file_path.startsWith("\\\\");
+      const fullPath = isAbs ? file_path : `${state.project.base_dir}\\${file_path.replace(/\//g, "\\")}`;
+      const { json } = await api("/api/project/file/create", {
         method: "POST",
-        body: JSON.stringify({
-          project_path: state.project.project_path,
-          target: state.activeTarget.name,
-          group_name,
-          file_path,
-          create_on_disk: createChk.checked,
-        }),
+        body: JSON.stringify({ path: fullPath, content: "" }),
       });
-      if (!json.ok) { logEvent(`Add file failed: ${json.error?.message || "error"}`, "error"); return; }
-      expandedGroups.add(group_name);
-      applyUpdatedProject(json.data?.project);
-      logEvent(`Added file '${file_path}' to '${group_name}'`, "ok");
-      if (json.data?.added_path) await openEditorFile(json.data.added_path, 1, null, true);
+      if (!json.ok) {
+        const msg = json.error?.message || "创建文件失败";
+        logEvent(`Create failed: ${msg}`, "error");
+        return msg;
+      }
+      logEvent(`Created empty file '${json.data.path}'`, "ok");
+      await openEditorFile(json.data.path, 1, null, true);
+      getMonacoEditor()?.focus();
+      indexCppProject(true);
     },
   );
 }
@@ -257,7 +419,7 @@ export function openRenameFileDialog(f: any): void {
     async () => {
       const new_name = nameInput.value.trim();
       if (!new_name || new_name === baseName) return;
-      const { json } = await api("/api/project/tree/file/rename", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/rename", {
         method: "POST",
         body: JSON.stringify({
           project_path: state.project.project_path,
@@ -267,8 +429,8 @@ export function openRenameFileDialog(f: any): void {
           new_name,
           rename_on_disk: diskChk.checked,
         }),
-      });
-      if (!json.ok) { logEvent(`Rename file failed: ${json.error?.message || "error"}`, "error"); return; }
+      }));
+      if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Rename file failed: ${msg}`, "error"); return msg; }
       // Update any open tab pointing to the renamed file
       const oldKey = normalizePathKey(json.data?.old_path || f.resolved_path);
       const tab = state.openTabs.find((t) => normalizePathKey(t.path) === oldKey);
@@ -308,7 +470,7 @@ export function openMoveFileDialog(f: any): void {
     false,
     async () => {
       const to_group = sel.value;
-      const { json } = await api("/api/project/tree/file/move", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/move", {
         method: "POST",
         body: JSON.stringify({
           project_path: state.project.project_path,
@@ -317,8 +479,8 @@ export function openMoveFileDialog(f: any): void {
           to_group,
           file_path: f.resolved_path || f.path,
         }),
-      });
-      if (!json.ok) { logEvent(`Move file failed: ${json.error?.message || "error"}`, "error"); return; }
+      }));
+      if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Move file failed: ${msg}`, "error"); return msg; }
       expandedGroups.add(to_group);
       applyUpdatedProject(json.data?.project);
       logEvent(`Moved '${f.path}' to '${to_group}'`, "ok");
@@ -338,7 +500,7 @@ export function openRemoveFileDialog(f: any): void {
     "确认移除",
     true,
     async () => {
-      const { json } = await api("/api/project/tree/file/remove", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/remove", {
         method: "POST",
         body: JSON.stringify({
           project_path: state.project.project_path,
@@ -347,8 +509,8 @@ export function openRemoveFileDialog(f: any): void {
           file_path: f.resolved_path || f.path,
           delete_from_disk: diskChk.checked,
         }),
-      });
-      if (!json.ok) { logEvent(`Remove file failed: ${json.error?.message || "error"}`, "error"); return; }
+      }));
+      if (!json.ok) { const msg = json.error?.message || "error"; logEvent(`Remove file failed: ${msg}`, "error"); return msg; }
       if (diskChk.checked && json.data?.removed_path) {
         const key = normalizePathKey(json.data.removed_path);
         const tab = state.openTabs.find((t) => normalizePathKey(t.path) === key);
@@ -367,7 +529,7 @@ export function openRemoveFileDialog(f: any): void {
 }
 
 async function toggleFileExcluded(f: any): Promise<void> {
-  const { json } = await api("/api/project/tree/file/toggle_exclude", {
+  const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/toggle_exclude", {
     method: "POST",
     body: JSON.stringify({
       project_path: state.project.project_path,
@@ -376,7 +538,7 @@ async function toggleFileExcluded(f: any): Promise<void> {
       file_path: f.resolved_path || f.path,
       excluded: !f.excluded,
     }),
-  });
+  }));
   if (!json.ok) { logEvent(`Toggle exclude failed: ${json.error?.message || "error"}`, "error"); return; }
   applyUpdatedProject(json.data?.project);
   logEvent(`${!f.excluded ? "Excluded" : "Included"} '${f.path}' in build`, "ok");
@@ -386,12 +548,34 @@ export function initTreeEvents(): void {
   $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
   $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(undefined, true));
   const dlg = $("treeActionDialog") as HTMLDialogElement | null;
-  dlg?.addEventListener("close", async () => {
-    const val = dlg.returnValue;
-    dlg.returnValue = "";
+  const form = document.getElementById("treeActionForm") as HTMLFormElement | null;
+  form?.addEventListener("submit", async (e) => {
+    const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+    if (submitter?.value === "cancel") return;
+    e.preventDefault();
     const fn = pendingTreeAction;
+    if (!fn || !dlg) return;
+    const okBtn = $("treeActionOkBtn") as HTMLButtonElement;
+    okBtn.disabled = true;
+    setTreeActionError(null);
+    try {
+      const errMsg = await fn();
+      if (errMsg) {
+        setTreeActionError(errMsg);
+        return;
+      }
+      pendingTreeAction = null;
+      dlg.close("ok");
+    } catch (err) {
+      setTreeActionError(String(err));
+    } finally {
+      okBtn.disabled = false;
+    }
+  });
+  dlg?.addEventListener("close", () => {
+    dlg.returnValue = "";
     pendingTreeAction = null;
-    if (val === "ok" && fn) await fn();
+    setTreeActionError(null);
   });
 }
 
@@ -417,16 +601,20 @@ export function syncTargetArtifactState(): void {
   state.lastBuildLog = "";
   state.symbolsCache = [];
   state.lastDiagnostics = [];
+  state.compiledBuildId = null;
+  state.compiledElfPath = "";
   applyDiagnosticsToAllModels();
   const firstArtifact = state.activeTarget?.artifact_candidates?.[0] || "";
   state.elfPath = firstArtifact;
   if (firstArtifact) {
     loadSymbols();
+    void rebindScopeChannelsForElf(firstArtifact);
   } else {
     $("symTableBody").replaceChildren();
     $("elfMeta").replaceChildren();
     $("symbolDatalist").replaceChildren();
     $("symCount").textContent = "尚未加载 ELF/AXF";
+    syncFirmwareMatchUi();
   }
 }
 
@@ -457,6 +645,7 @@ export async function switchActiveTarget(nextTargetName: string): Promise<boolea
     }
     state.activeTarget = nextTarget;
     if (tSel && nextTarget) tSel.value = nextTarget.name;
+    unbindWatchChannels(true);
     syncTargetArtifactState();
     renderProjectTree();
     renderPacks();
@@ -583,15 +772,16 @@ export async function inspectProject(path: string, target?: string): Promise<voi
 
       resetBuildOutputForSwitch();
       state.elfPath = "";
+      state.compiledBuildId = null;
+      state.compiledElfPath = "";
       state.symbolsCache = [];
       state.openTabs.forEach(disposeTabModel);
       state.openTabs = [];
       state.activeTabPath = null;
-      state.watch1 = [];
-      state.watch2 = [];
+      unbindWatchChannels(false);
       renderEditorTabs();
       syncEditorView(null);
-      renderWatchTables();
+      syncFirmwareMatchUi();
     } else if (isSameProjectTargetSwitch && state.activeSession) {
       if (!confirmedDebugClose && !window.confirm("当前有活动调试会话，切换 Target 将断开当前调试连接，确定继续？")) {
         return;
@@ -765,6 +955,7 @@ export function renderProjectTree(): void {
           { label: "", sep: true, run: () => {} },
           { label: "重命名…", run: () => openRenameFileDialog(f) },
           { label: "移动到其他 Group…", run: () => openMoveFileDialog(f) },
+          { label: "编辑编译选项 (Options for File)…", run: () => void openFileOptionsDialog(f) },
           { label: f.excluded ? "恢复参与编译" : "排除编译 (Exclude)", run: () => toggleFileExcluded(f) },
           { label: "", sep: true, run: () => {} },
           { label: "从工程移除…", danger: true, run: () => openRemoveFileDialog(f) },
@@ -966,7 +1157,7 @@ export async function showFlashPlan(): Promise<void> {
 
 let flashingInFlight = false;
 
-export async function executeFlashDownload(): Promise<void> {
+export async function executeFlashDownload(skipConfirm = false): Promise<void> {
   if (flashingInFlight) return;
   if (!state.targetOptions && state.project?.project_path?.toLowerCase().endsWith(".uvprojx")) {
     await loadActiveTargetOptionsSilent();
@@ -982,6 +1173,10 @@ export async function executeFlashDownload(): Promise<void> {
     const project_path = state.project.project_path;
     const target = state.activeTarget?.name || undefined;
     const probe_serial = eff.probe_serial || undefined;
+    if (!skipConfirm && !window.confirm(`确认通过 Keil UV4 烧录目标？\n工程: ${project_path}\nTarget: ${target || "default"}`)) {
+      logEvent("UV4 flash cancelled by user.", "info");
+      return;
+    }
     flashingInFlight = true;
     if (dlBtn) dlBtn.disabled = true;
     try {
@@ -1047,6 +1242,11 @@ export async function executeFlashDownload(): Promise<void> {
     speed_khz: eff.flash_clock_khz || 5000,
     confirm: true,
   };
+
+  if (!skipConfirm && !window.confirm(`确认烧录固件到设备？\n固件: ${eff.elf_path}\n芯片: ${eff.chip}\n探针: ${eff.probe_serial}`)) {
+    logEvent("Flash download cancelled by user.", "info");
+    return;
+  }
 
   flashingInFlight = true;
   if (dlBtn) dlBtn.disabled = true;
@@ -1202,7 +1402,7 @@ export function initFlashDownloadEvents(): void {
   planDlg?.addEventListener("close", () => {
     const val = planDlg.returnValue;
     planDlg.returnValue = "";
-    if (val === "open_download") executeFlashDownload();
+    if (val === "open_download") executeFlashDownload(true);
   });
 }
 

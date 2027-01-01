@@ -35,6 +35,10 @@ const MONACO_WORKER_JS: &[u8] = include_bytes!("../ui/vendor/monaco/editor.worke
 const MONACO_CODICON_TTF: &[u8] = include_bytes!("../ui/vendor/monaco/codicon.ttf");
 const SETI_WOFF: &[u8] = include_bytes!("../ui/vendor/seti/seti.woff");
 const SETI_THEME_JSON: &[u8] = include_bytes!("../ui/vendor/seti/vs-seti-icon-theme.json");
+const UPLOT_JS: &[u8] = include_bytes!("../ui/vendor/uplot/uPlot.iife.min.js");
+const UPLOT_CSS: &[u8] = include_bytes!("../ui/vendor/uplot/uPlot.min.css");
+const AXON_SCOPE_JS: &[u8] = include_bytes!("../ui/vendor/axon/scope.js");
+const AXON_SCOPE_CSS: &[u8] = include_bytes!("../ui/vendor/axon/scope.css");
 
 type SymbolCacheMap = HashMap<String, (Option<SystemTime>, Arc<SymbolIndex>)>;
 type SvdCacheMap = HashMap<String, (Option<SystemTime>, Arc<SvdDatabase>)>;
@@ -96,12 +100,37 @@ async fn stat_project_paths(state: &UiState, paths: &[String]) -> Vec<serde_json
     entries
 }
 
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(&raw);
+    let clean = Path::new(stripped);
+    let mut out = PathBuf::new();
+    for c in clean.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    return None;
+                }
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
 fn canonicalize_with_missing_tail(target: &Path) -> Option<(PathBuf, bool)> {
-    if target.exists() {
-        return target.canonicalize().ok().map(|c| (c, true));
+    let normalized = normalize_lexical(target)?;
+    if normalized.exists() {
+        return normalized.canonicalize().ok().map(|c| (c, true));
     }
     let mut missing = Vec::new();
-    let mut cur = target;
+    let mut cur = normalized.as_path();
     while !cur.exists() {
         let name = cur.file_name()?;
         missing.push(name.to_os_string());
@@ -221,6 +250,7 @@ pub struct UiState {
     build_jobs: Mutex<HashMap<String, Arc<Mutex<UiBuildJob>>>>,
     terminals: Mutex<HashMap<String, Arc<UiTerminalSession>>>,
     icon_themes: Mutex<HashMap<String, crate::icon_themes::RegisteredIconTheme>>,
+    telemetry: Arc<mcu_telemetry::TelemetryManager>,
     updater: Mutex<Option<Arc<dyn AppUpdater>>>,
 }
 
@@ -246,6 +276,7 @@ impl UiState {
             build_jobs: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
             icon_themes: Mutex::new(initial_themes),
+            telemetry: Arc::new(mcu_telemetry::TelemetryManager::default()),
             updater: Mutex::new(None),
         }
     }
@@ -509,6 +540,7 @@ impl EmbeddedUiHandle {
     }
 
     pub async fn shutdown(&self) {
+        self.state.telemetry.shutdown().await;
         let _ = send_request(
             &self.pipe_name,
             &IpcRequest::LiveClose { session_id: None },
@@ -585,11 +617,41 @@ pub async fn serve_listener(listener: TcpListener, state: Arc<UiState>) {
         let Ok((stream, _)) = listener.accept().await else {
             break;
         };
+        let _ = stream.set_nodelay(true);
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             let _ = handle_connection(stream, st).await;
         });
     }
+}
+
+fn encode_axsc_packet(
+    gen: u32,
+    samples: &[mcu_telemetry::TelemetrySamplePoint],
+    out: &mut Vec<u8>,
+) -> bool {
+    if samples.is_empty() {
+        return false;
+    }
+    let cols = samples[0].values.len().min(255);
+    if cols == 0 {
+        return false;
+    }
+    let rows = samples.len().min(u16::MAX as usize);
+    out.clear();
+    out.extend_from_slice(&0x4353_5841u32.to_le_bytes()); // 'AXSC'
+    out.extend_from_slice(&gen.to_le_bytes());
+    out.extend_from_slice(&(rows as u16).to_le_bytes());
+    out.push(cols as u8);
+    out.push(0u8); // flags: live
+    for s in &samples[..rows] {
+        out.extend_from_slice(&s.t_ms.to_le_bytes());
+        for c in 0..cols {
+            let v = s.values.get(c).copied().unwrap_or(f32::NAN);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    true
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
@@ -839,6 +901,18 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             "/vendor/seti/vs-seti-icon-theme.json" => {
                 return write_http(&mut stream, 200, "OK", "application/json; charset=utf-8", &[("Cache-Control", "public, max-age=86400")], SETI_THEME_JSON).await;
             }
+            "/vendor/uplot/uPlot.iife.min.js" => {
+                return write_http(&mut stream, 200, "OK", "application/javascript; charset=utf-8", &[("Cache-Control", "public, max-age=86400")], UPLOT_JS).await;
+            }
+            "/vendor/uplot/uPlot.min.css" => {
+                return write_http(&mut stream, 200, "OK", "text/css; charset=utf-8", &[("Cache-Control", "public, max-age=86400")], UPLOT_CSS).await;
+            }
+            "/vendor/axon/scope.js" => {
+                return write_http(&mut stream, 200, "OK", "application/javascript; charset=utf-8", &[("Cache-Control", "public, max-age=86400")], AXON_SCOPE_JS).await;
+            }
+            "/vendor/axon/scope.css" => {
+                return write_http(&mut stream, 200, "OK", "text/css; charset=utf-8", &[("Cache-Control", "public, max-age=86400")], AXON_SCOPE_CSS).await;
+            }
             _ => {}
         }
     }
@@ -856,6 +930,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             | "/api/project/tree/file/rename"
             | "/api/project/tree/file/move"
             | "/api/project/tree/file/toggle_exclude"
+            | "/api/project/file-options/save"
             | "/api/project/git/stage"
             | "/api/project/git/unstage"
             | "/api/project/git/discard"
@@ -1224,10 +1299,25 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                         ));
                     }
                     let base = Path::new(&model.base_dir);
+                    let has_sibling_src = base.parent().is_some_and(|parent| {
+                        let parent_norm = normalize_lexical(parent);
+                        let base_norm = normalize_lexical(base);
+                        model.targets.iter().flat_map(|t| t.files.iter()).any(|f| {
+                            let fp = Path::new(&f.resolved_path);
+                            if let (Some(fnorm), Some(bnorm), Some(pnorm)) =
+                                (normalize_lexical(fp), base_norm.as_ref(), parent_norm.as_ref())
+                            {
+                                !fnorm.starts_with(bnorm) && fnorm.starts_with(pnorm)
+                            } else {
+                                false
+                            }
+                        })
+                    });
                     let proj_root = if base
                         .file_name()
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| n.eq_ignore_ascii_case("MDK-ARM"))
+                        || has_sibling_src
                     {
                         base.parent().unwrap_or(base)
                     } else {
@@ -1373,7 +1463,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
         }
         ("POST", "/api/project/file/create") => {
             #[derive(Deserialize)]
-            struct Req { path: String, #[serde(default)] content: String }
+            struct Req { path: String, #[serde(default)] content: Option<String> }
             let Ok(req) = serde_json::from_slice::<Req>(&body) else {
                 return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
             };
@@ -1384,13 +1474,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                             return write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": e.to_string() } })).await;
                         }
                     }
-                    let body_text = if req.content.is_empty() {
-                        "/* Created by Rust MCU Studio */\n".to_string()
-                    } else {
-                        req.content
-                    };
+                    let body_text = req.content.unwrap_or_default();
                     match std::fs::write(&target_path, body_text.as_bytes()) {
                         Ok(()) => {
+                            if let Some(parent) = target_path.parent() {
+                                state.add_allowed_root(parent).await;
+                            }
                             state.cpp_index_cache.lock().await.clear();
                             let mtime_ms = file_mtime_ms(&target_path);
                             let clean = target_path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
@@ -1655,6 +1744,9 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 Ok(p) => p.to_string_lossy().trim_start_matches(r"\\?\").to_string(),
                 Err(e) => return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
             };
+            if let Some(parent) = Path::new(&added).parent() {
+                state.add_allowed_root(parent).await;
+            }
             state.cpp_index_cache.lock().await.clear();
             let updated = mcu_project::inspect_uvprojx(&safe_proj, None).ok();
             write_json(&mut stream, 200, &json!({ "ok": true, "data": { "added_path": added, "project": updated } })).await
@@ -1773,6 +1865,115 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             state.cpp_index_cache.lock().await.clear();
             let updated = mcu_project::inspect_uvprojx(&safe_proj, None).ok();
             write_json(&mut stream, 200, &json!({ "ok": true, "data": { "project": updated } })).await
+        }
+        ("POST", "/api/project/file-options/load") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                target: String,
+                group_name: String,
+                file_path: String,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed roots." } })).await;
+            };
+            let opts = match mcu_project::uvprojx_load_file_options(&safe_proj, &req.target, &req.group_name, &req.file_path) {
+                Ok(o) => o,
+                Err(e) => return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            };
+            let target_opts = mcu_project::load_target_options(&safe_proj, Some(&req.target)).ok();
+            let use_ac6 = target_opts.as_ref().map(|t| t.device.use_ac6).unwrap_or(false);
+            let rom_regions: Vec<Value> = target_opts
+                .as_ref()
+                .map(|t| {
+                    t.target
+                        .rom_areas
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            json!({
+                                "value": i + 1,
+                                "label": if a.enabled && !a.start.is_empty() {
+                                    format!("{} ({}, {})", a.label, a.start, a.size)
+                                } else {
+                                    a.label.clone()
+                                },
+                                "enabled": a.enabled
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ram_regions: Vec<Value> = target_opts
+                .as_ref()
+                .map(|t| {
+                    t.target
+                        .ram_areas
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            json!({
+                                "value": i + 1,
+                                "label": if a.enabled && !a.start.is_empty() {
+                                    format!("{} ({}, {})", a.label, a.start, a.size)
+                                } else {
+                                    a.label.clone()
+                                },
+                                "enabled": a.enabled
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": {
+                    "options": opts,
+                    "use_ac6": use_ac6,
+                    "rom_regions": rom_regions,
+                    "ram_regions": ram_regions
+                }
+            })).await
+        }
+        ("POST", "/api/project/file-options/save") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                target: String,
+                group_name: String,
+                old_file_path: String,
+                options: mcu_project::FileCompileOptions,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_write_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside writable roots." } })).await;
+            };
+            if let Err(e) = mcu_project::uvprojx_save_file_options(
+                &safe_proj,
+                &req.target,
+                &req.group_name,
+                &req.old_file_path,
+                &req.options,
+            ) {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await;
+            }
+            state.cpp_index_cache.lock().await.clear();
+            let lookup_path = if req.options.file_path.trim().is_empty() {
+                req.old_file_path.as_str()
+            } else {
+                req.options.file_path.trim()
+            };
+            let updated_opts = mcu_project::uvprojx_load_file_options(&safe_proj, &req.target, &req.group_name, lookup_path).ok();
+            let updated_model = mcu_project::inspect_uvprojx(&safe_proj, None).ok();
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": { "options": updated_opts, "project": updated_model }
+            })).await
         }
         ("GET", "/api/packs/list") => {
             let proj_param = query_param(query, "project_path");
@@ -2630,6 +2831,8 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 ram_only: bool,
                 #[serde(default)]
                 scalar32_only: bool,
+                #[serde(default)]
+                offset: usize,
                 limit: Option<usize>,
             }
             let Ok(req) = serde_json::from_slice::<Req>(&body) else {
@@ -2666,19 +2869,715 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                     });
                     let matched = vars.len();
                     let take = req.limit.unwrap_or(150).min(500);
-                    let list: Vec<_> = vars.into_iter().take(take).cloned().collect();
+                    let list: Vec<_> = vars.into_iter().skip(req.offset).take(take).cloned().collect();
+                    let has_more = req.offset + list.len() < matched;
                     write_json(&mut stream, 200, &json!({
                         "ok": true,
                         "data": {
                             "artifact": idx.artifact,
                             "total": idx.variables.len(),
                             "matched": matched,
+                            "offset": req.offset,
+                            "limit": take,
+                            "has_more": has_more,
                             "variables": list,
                         }
                     })).await
                 }
                 Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
             }
+        }
+        ("POST", "/api/symbols/resolve") => {
+            #[derive(Deserialize)]
+            struct Req {
+                elf_path: String,
+                query: String,
+                #[serde(default)]
+                source_file: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match state.load_symbols_cached(Path::new(&req.elf_path)).await {
+                Ok(idx) => match idx.resolve_with_source(&req.query, req.source_file.as_deref()) {
+                    Ok(var) => write_json(&mut stream, 200, &json!({ "ok": true, "data": var })).await,
+                    Err(e) => {
+                        let status = if e.code == ErrorCode::SymbolAmbiguous {
+                            409
+                        } else if e.code == ErrorCode::NotFound {
+                            404
+                        } else {
+                            400
+                        };
+                        write_json(&mut stream, status, &json!({ "ok": false, "error": e })).await
+                    }
+                },
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("GET", "/api/telemetry/ports") => {
+            let ports = mcu_telemetry::list_ports();
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": { "ports": ports } })).await
+        }
+        ("GET", "/api/telemetry/status") => {
+            let status = state.telemetry.status().await;
+            let channels = state.telemetry.get_channels().await;
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": { "status": status, "channels": channels } })).await
+        }
+        ("POST", "/api/telemetry/connect") => {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default = "default_demo_src")]
+                source: String,
+                #[serde(default)]
+                port: Option<String>,
+                #[serde(default = "default_baud")]
+                baud: u32,
+                #[serde(default = "default_passive_mode")]
+                mode: String,
+                #[serde(default = "default_ch_count")]
+                channel_count: usize,
+                #[serde(default = "default_demo_hz")]
+                demo_hz: u32,
+                #[serde(default)]
+                udp_bind: Option<String>,
+                #[serde(default)]
+                udp_remote: Option<String>,
+            }
+            fn default_demo_src() -> String { "demo".into() }
+            fn default_baud() -> u32 { 921_600 }
+            fn default_passive_mode() -> String { "passive".into() }
+            fn default_ch_count() -> usize { 4 }
+            fn default_demo_hz() -> u32 { 100 }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match state
+                .telemetry
+                .connect(
+                    req.source,
+                    req.port,
+                    req.baud,
+                    req.mode,
+                    req.channel_count,
+                    req.demo_hz,
+                    req.udp_bind,
+                    req.udp_remote,
+                )
+                .await
+            {
+                Ok(status) => write_json(&mut stream, 200, &json!({ "ok": true, "data": status })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/disconnect") => {
+            state.telemetry.disconnect().await;
+            let status = state.telemetry.status().await;
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": status })).await
+        }
+        ("POST", "/api/telemetry/channels") => {
+            #[derive(Deserialize)]
+            struct Req {
+                channels: Vec<mcu_telemetry::TelemetryChannel>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let saved = state.telemetry.set_channels(req.channels).await;
+            let gen = state.telemetry.generation();
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": { "channels": saved, "generation": gen } })).await
+        }
+        ("POST", "/api/telemetry/channels/rebind") => {
+            #[derive(Deserialize)]
+            struct Req {
+                elf_path: String,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match state.load_symbols_cached(Path::new(&req.elf_path)).await {
+                Ok(idx) => {
+                    let channels = state.telemetry.rebind_channels(&idx).await;
+                    write_json(&mut stream, 200, &json!({
+                        "ok": true,
+                        "data": {
+                            "channels": channels,
+                            "axon_fingerprint": idx.artifact.axon_fingerprint,
+                            "axon_fingerprint_source": idx.artifact.axon_fingerprint_source,
+                        }
+                    })).await
+                }
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("POST", "/api/telemetry/config/push") => {
+            #[derive(Deserialize, Default)]
+            struct Req {
+                #[serde(default)]
+                max_channels: Option<usize>,
+                #[serde(default)]
+                elf_path: Option<String>,
+                #[serde(default)]
+                fingerprint: Option<u32>,
+            }
+            let req = serde_json::from_slice::<Req>(&body).unwrap_or_default();
+            let mut fp = req.fingerprint;
+            let mut ram_ranges: Vec<(u64, u64)> = Vec::new();
+            if let Some(ref elf) = req.elf_path.filter(|s| !s.trim().is_empty()) {
+                if let Ok(idx) = state.load_symbols_cached(Path::new(elf)).await {
+                    if fp.is_none() {
+                        fp = idx.artifact.axon_fingerprint;
+                    }
+                    for r in &idx.regions {
+                        if matches!(
+                            r.kind,
+                            MemoryRegionKind::LiveSharedRam | MemoryRegionKind::GeneralRam
+                        ) {
+                            ram_ranges.push((r.start, r.end));
+                        }
+                    }
+                }
+            }
+            let extra = if ram_ranges.is_empty() {
+                None
+            } else {
+                Some(ram_ranges.as_slice())
+            };
+            match state
+                .telemetry
+                .push_axon_config(
+                    req.max_channels.unwrap_or(mcu_telemetry::DEFAULT_MAX_CHANNELS),
+                    fp,
+                    extra,
+                )
+                .await
+            {
+                Ok((bytes, used_fp, ch_count)) => write_json(&mut stream, 200, &json!({
+                    "ok": true,
+                    "data": {
+                        "bytes_sent": bytes,
+                        "fingerprint": used_fp,
+                        "channel_count": ch_count,
+                        "generation": state.telemetry.generation(),
+                    }
+                })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/sdk/detect") => {
+            #[derive(Deserialize, Default)]
+            struct Req {
+                #[serde(default)]
+                project_path: Option<String>,
+                #[serde(default)]
+                target_name: Option<String>,
+                #[serde(default)]
+                elf_path: Option<String>,
+            }
+            let req = serde_json::from_slice::<Req>(&body).unwrap_or_default();
+            let mut device = String::new();
+            let mut project_kind = "unknown".to_string();
+            let mut install_dir = String::new();
+            let mut detected_port = "bare_metal".to_string();
+            let mut detection_reason = "未打开工程，默认裸机 (PRIMASK)".to_string();
+            let mut ram_regions: Vec<mcu_telemetry::sdk_generator::RamRegionSpec> = Vec::new();
+            let mut scan_haystack = String::new();
+
+            fn parse_hex_or_dec_u32(s: &str) -> Option<u32> {
+                let t = s.trim();
+                if t.is_empty() {
+                    return None;
+                }
+                if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    u32::from_str_radix(h, 16).ok()
+                } else {
+                    t.parse::<u32>().ok()
+                }
+            }
+
+            if let Some(ref proj_str) = req.project_path.as_ref().filter(|s| !s.trim().is_empty()) {
+                let proj_path = Path::new(proj_str.trim());
+                let uv_dir = proj_path.parent().unwrap_or_else(|| Path::new("."));
+                let base_dir = if uv_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| matches!(n.to_ascii_lowercase().as_str(), "mdk-arm" | "mdk" | "keil"))
+                    .unwrap_or(false)
+                {
+                    if let Some(parent) = uv_dir.parent() {
+                        if parent.join("Middlewares").exists() || parent.join("Core").exists() {
+                            parent
+                        } else {
+                            uv_dir
+                        }
+                    } else {
+                        uv_dir
+                    }
+                } else {
+                    uv_dir
+                };
+                let raw_install = base_dir
+                    .join("Middlewares")
+                    .join("AxonTelemetry")
+                    .to_string_lossy()
+                    .to_string();
+                install_dir = raw_install
+                    .strip_prefix(r"\\?\")
+                    .or_else(|| raw_install.strip_prefix("//?/"))
+                    .unwrap_or(&raw_install)
+                    .to_string();
+
+                let is_uvprojx = proj_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("uvprojx"))
+                    .unwrap_or(false);
+
+                if is_uvprojx {
+                    project_kind = "uvprojx".to_string();
+                    if let Ok(model) =
+                        mcu_project::inspect_uvprojx(proj_path, req.target_name.as_deref())
+                    {
+                        if let Some(tgt) = model.targets.first() {
+                            device = tgt.device.clone().unwrap_or_default();
+                            for g in &tgt.groups {
+                                scan_haystack.push_str(g);
+                                scan_haystack.push('\n');
+                            }
+                            for f in &tgt.files {
+                                scan_haystack.push_str(&f.path);
+                                scan_haystack.push('\n');
+                            }
+                        }
+                    }
+                    if let Ok(opts) =
+                        mcu_project::load_target_options(proj_path, req.target_name.as_deref())
+                    {
+                        if device.is_empty() {
+                            device = opts.device.device.clone();
+                        }
+                        scan_haystack.push_str(&opts.c_cpp.include_paths);
+                        scan_haystack.push('\n');
+                        scan_haystack.push_str(&opts.c_cpp.defines);
+                        scan_haystack.push('\n');
+                        for slot in &opts.target.ram_areas {
+                            if !slot.enabled {
+                                continue;
+                            }
+                            if let (Some(start), Some(size)) = (
+                                parse_hex_or_dec_u32(&slot.start),
+                                parse_hex_or_dec_u32(&slot.size),
+                            ) {
+                                if size > 0 {
+                                    if let Some(end) = start.checked_add(size) {
+                                        ram_regions.push(
+                                            mcu_telemetry::sdk_generator::RamRegionSpec {
+                                                name: if slot.label.trim().is_empty() {
+                                                    format!("RAM_{}", ram_regions.len())
+                                                } else {
+                                                    slot.label.trim().to_string()
+                                                },
+                                                start,
+                                                end,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    project_kind = "cmake".to_string();
+                }
+
+                let lower = scan_haystack.to_ascii_lowercase();
+                if lower.contains("freertos")
+                    || lower.contains("cmsis_os")
+                    || lower.contains("tasks.c")
+                    || lower.contains("portmacro")
+                {
+                    detected_port = "freertos".to_string();
+                    detection_reason = "检测到 FreeRTOS（工程组/源码/头文件路径）".to_string();
+                } else if lower.contains("rtthread")
+                    || lower.contains("rt-thread")
+                    || lower.contains("threadx")
+                    || lower.contains("tx_api")
+                {
+                    detected_port = "custom".to_string();
+                    detection_reason =
+                        "检测到第三方 RTOS，已切换自定义临界区（保留 axon_port_user.h）"
+                            .to_string();
+                } else {
+                    detected_port = "bare_metal".to_string();
+                    detection_reason = "未检测到 RTOS，默认裸机 (PRIMASK)".to_string();
+                }
+            }
+
+            if let Some(ref elf) = req.elf_path.as_ref().filter(|s| !s.trim().is_empty()) {
+                if let Ok(idx) = state.load_symbols_cached(Path::new(elf.trim())).await {
+                    for r in &idx.regions {
+                        if matches!(
+                            r.kind,
+                            MemoryRegionKind::LiveSharedRam | MemoryRegionKind::GeneralRam
+                        ) && r.start < r.end
+                            && r.end <= u32::MAX as u64
+                        {
+                            let s = r.start as u32;
+                            let e = r.end as u32;
+                            let exists = ram_regions.iter().any(|x| x.start <= s && x.end >= e);
+                            if !exists {
+                                ram_regions.push(mcu_telemetry::sdk_generator::RamRegionSpec {
+                                    name: format!("ELF_RAM_{}", ram_regions.len()),
+                                    start: s,
+                                    end: e,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ram_regions.is_empty() {
+                ram_regions = mcu_telemetry::sdk_generator::default_ram_regions();
+            }
+
+            let already_installed = !install_dir.is_empty()
+                && Path::new(&install_dir).join("axon_telemetry.c").exists();
+            let options = mcu_telemetry::sdk_generator::SdkOptions {
+                port: detected_port.clone(),
+                ram_regions,
+                ..mcu_telemetry::sdk_generator::SdkOptions::default()
+            };
+
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": {
+                    "device": device,
+                    "project_kind": project_kind,
+                    "install_dir": install_dir,
+                    "already_installed": already_installed,
+                    "detected_port": detected_port,
+                    "detection_reason": detection_reason,
+                    "options": options,
+                }
+            })).await
+        }
+        ("POST", "/api/telemetry/sdk/preview") => {
+            #[derive(Deserialize)]
+            struct Req {
+                options: mcu_telemetry::sdk_generator::SdkOptions,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match mcu_telemetry::sdk_generator::generate_sdk_files(&req.options) {
+                Ok(files) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "files": files } })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/sdk/install") => {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                project_path: Option<String>,
+                #[serde(default)]
+                target_name: Option<String>,
+                #[serde(default)]
+                install_dir: Option<String>,
+                options: mcu_telemetry::sdk_generator::SdkOptions,
+                #[serde(default = "default_true")]
+                register_in_project: bool,
+            }
+            fn default_true() -> bool { true }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let files = match mcu_telemetry::sdk_generator::generate_sdk_files(&req.options) {
+                Ok(f) => f,
+                Err(msg) => {
+                    return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await;
+                }
+            };
+            let install_path = if let Some(ref d) = req.install_dir.as_ref().filter(|s| !s.trim().is_empty()) {
+                PathBuf::from(d.trim())
+            } else if let Some(ref p) = req.project_path.as_ref().filter(|s| !s.trim().is_empty()) {
+                let proj_path = Path::new(p.trim());
+                let uv_dir = proj_path.parent().unwrap_or_else(|| Path::new("."));
+                uv_dir.join("Middlewares").join("AxonTelemetry")
+            } else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "请先打开工程或指定安装目录。" } })).await;
+            };
+
+            let files_written = match mcu_telemetry::sdk_generator::write_sdk_to_dir(&files, &install_path) {
+                Ok(w) => w,
+                Err(msg) => {
+                    return write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": msg } })).await;
+                }
+            };
+
+            let mut uvprojx_updated = false;
+            let mut always_build_set = false;
+            let mut include_path_added = false;
+            let mut include_path_value = String::new();
+
+            if req.register_in_project {
+                if let Some(ref p) = req.project_path.as_ref().filter(|s| !s.trim().is_empty()) {
+                    let proj_path = Path::new(p.trim());
+                    let is_uvprojx = proj_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("uvprojx"))
+                        .unwrap_or(false);
+                    if is_uvprojx {
+                        let target = if let Some(ref tn) = req.target_name.as_ref().filter(|s| !s.trim().is_empty()) {
+                            tn.trim().to_string()
+                        } else if let Ok(model) = mcu_project::inspect_uvprojx(proj_path, None) {
+                            model.targets.first().map(|t| t.name.clone()).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        if !target.is_empty() {
+                            let _ = mcu_project::uvprojx_add_group(proj_path, &target, "AxonTelemetry");
+                            let tel_c = install_path.join("axon_telemetry.c");
+                            let stamp_c = install_path.join("axon_build_stamp.c");
+                            let _ = mcu_project::uvprojx_add_file(
+                                proj_path,
+                                &target,
+                                "AxonTelemetry",
+                                &tel_c,
+                                false,
+                                None,
+                            );
+                            let _ = mcu_project::uvprojx_add_file(
+                                proj_path,
+                                &target,
+                                "AxonTelemetry",
+                                &stamp_c,
+                                false,
+                                None,
+                            );
+                            if mcu_project::uvprojx_set_file_always_build(
+                                proj_path,
+                                &target,
+                                "AxonTelemetry",
+                                &stamp_c.to_string_lossy(),
+                                true,
+                            )
+                            .is_ok()
+                            {
+                                always_build_set = true;
+                            }
+                            if let Ok(mut opts) = mcu_project::load_target_options(proj_path, Some(&target)) {
+                                let uv_dir = proj_path.parent().unwrap_or_else(|| Path::new("."));
+                                let rel_inc = mcu_project::compute_keil_rel_path(uv_dir, &install_path);
+                                include_path_value = rel_inc.clone();
+                                let norm = |s: &str| s.trim().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+                                let target_norm = norm(&rel_inc);
+                                let exists = opts
+                                    .c_cpp
+                                    .include_paths
+                                    .split(';')
+                                    .any(|entry| norm(entry) == target_norm);
+                                if !exists && !rel_inc.is_empty() {
+                                    if opts.c_cpp.include_paths.trim().is_empty() {
+                                        opts.c_cpp.include_paths = rel_inc;
+                                    } else {
+                                        opts.c_cpp.include_paths = format!(
+                                            "{};{}",
+                                            opts.c_cpp.include_paths.trim_end_matches(';'),
+                                            rel_inc
+                                        );
+                                    }
+                                    if mcu_project::save_target_options(proj_path, &opts).is_ok() {
+                                        include_path_added = true;
+                                    }
+                                }
+                            }
+                            uvprojx_updated = true;
+                        }
+                    }
+                }
+            }
+
+            let raw_install_out = install_path.to_string_lossy().to_string();
+            let clean_install_out = raw_install_out
+                .strip_prefix(r"\\?\")
+                .or_else(|| raw_install_out.strip_prefix("//?/"))
+                .unwrap_or(&raw_install_out)
+                .to_string();
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": {
+                    "install_dir": clean_install_out,
+                    "files_written": files_written,
+                    "uvprojx_updated": uvprojx_updated,
+                    "always_build_set": always_build_set,
+                    "include_path_added": include_path_added,
+                    "include_path_value": include_path_value,
+                }
+            })).await
+        }
+        ("POST", "/api/telemetry/record/start") => {
+            #[derive(Deserialize, Default)]
+            struct Req {
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let req = serde_json::from_slice::<Req>(&body).unwrap_or_default();
+            let p = req.path.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+            match state.telemetry.start_recording(p).await {
+                Ok(path) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "path": path } })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/record/stop") => {
+            match state.telemetry.stop_recording().await {
+                Ok(Some((path, samples))) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "path": path, "samples": samples } })).await,
+                Ok(None) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "path": null, "samples": 0 } })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/replay") => {
+            #[derive(Deserialize)]
+            struct Req {
+                path: String,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match mcu_telemetry::load_telemetry_csv(Path::new(&req.path)) {
+                Ok(data) => write_json(&mut stream, 200, &json!({ "ok": true, "data": data })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("POST", "/api/telemetry/blackbox/arm") => {
+            let Ok(cfg) = serde_json::from_slice::<mcu_telemetry::BlackboxTriggerConfig>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid blackbox config" } })).await;
+            };
+            let st = state.telemetry.arm_blackbox(cfg).await;
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": st })).await
+        }
+        ("POST", "/api/telemetry/blackbox/dump") => {
+            match state.telemetry.dump_blackbox().await {
+                Ok(path) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "path": path } })).await,
+                Err(msg) => write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": msg } })).await,
+            }
+        }
+        ("GET", "/api/scope-stream") => {
+            let token = query_param(query, "token").unwrap_or_default();
+            if token != state.session_token {
+                return write_json(&mut stream, 403, &json!({
+                    "ok": false,
+                    "error": { "code": "UNAUTHORIZED", "message": "Missing or invalid stream token." }
+                })).await;
+            }
+            let headers_out = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if stream.write_all(headers_out.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return Ok(());
+            }
+            let mut rx = state.telemetry.subscribe();
+            let mut payload = Vec::with_capacity(4096);
+            loop {
+                match rx.recv().await {
+                    Ok(mcu_telemetry::TelemetryWsEvent::Batch { samples, .. }) => {
+                        if !encode_axsc_packet(state.telemetry.generation(), &samples, &mut payload) {
+                            continue;
+                        }
+                        let chunk_head = format!("{:x}\r\n", payload.len());
+                        if stream.write_all(chunk_head.as_bytes()).await.is_err()
+                            || stream.write_all(&payload).await.is_err()
+                            || stream.write_all(b"\r\n").await.is_err()
+                            || stream.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+            let _ = stream.flush().await;
+            Ok(())
+        }
+        ("GET", "/api/telemetry/ws") => {
+            let token = query_param(query, "token").unwrap_or_default();
+            if token != state.session_token {
+                return write_json(&mut stream, 403, &json!({
+                    "ok": false,
+                    "error": { "code": "UNAUTHORIZED", "message": "Missing or invalid WebSocket token." }
+                })).await;
+            }
+            let Some(ws_key) = headers.get("sec-websocket-key").cloned() else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Missing Sec-WebSocket-Key" } })).await;
+            };
+            let accept = crate::ws::compute_ws_accept(&ws_key);
+            let resp_head = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(resp_head.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return Ok(());
+            }
+            let mut rx = state.telemetry.subscribe();
+            let (mut reader, mut writer) = tokio::io::split(stream);
+            let mut bin_buf = Vec::with_capacity(4096);
+            let mut last_stats_at = Instant::now() - std::time::Duration::from_secs(2);
+            let init_st = state.telemetry.status().await;
+            if let Ok(text) = serde_json::to_string(&mcu_telemetry::TelemetryWsEvent::Status { status: init_st }) {
+                if crate::ws::write_ws_frame(&mut writer, 0x01, text.as_bytes()).await.is_err() {
+                    return Ok(());
+                }
+            }
+            loop {
+                tokio::select! {
+                    msg = crate::ws::read_ws_frame(&mut reader) => {
+                        match msg {
+                            Ok(Some(crate::ws::WsMessage::Ping(p))) => {
+                                if crate::ws::write_ws_frame(&mut writer, 0x0A, &p).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Some(crate::ws::WsMessage::Close)) | Ok(None) | Err(_) => break,
+                            _ => {}
+                        }
+                    }
+                    ev = rx.recv() => {
+                        match ev {
+                            Ok(mcu_telemetry::TelemetryWsEvent::Batch { samples, dropped_chunks, sync_errors, .. }) => {
+                                if encode_axsc_packet(state.telemetry.generation(), &samples, &mut bin_buf) {
+                                    if crate::ws::write_ws_frame(&mut writer, 0x02, &bin_buf).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                if last_stats_at.elapsed() >= std::time::Duration::from_secs(1) {
+                                    last_stats_at = Instant::now();
+                                    let stats_json = json!({
+                                        "type": "stats",
+                                        "dropped_chunks": dropped_chunks,
+                                        "sync_errors": sync_errors
+                                    });
+                                    if let Ok(text) = serde_json::to_string(&stats_json) {
+                                        if crate::ws::write_ws_frame(&mut writer, 0x01, text.as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(event) => {
+                                if let Ok(text) = serde_json::to_string(&event) {
+                                    if crate::ws::write_ws_frame(&mut writer, 0x01, text.as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+            Ok(())
         }
         ("POST", "/api/symbols/members") => {
             #[derive(Deserialize)]
@@ -3984,6 +4883,10 @@ struct WorkspaceEntry {
     watch2: Vec<String>,
     #[serde(default)]
     whitelist_path: Option<String>,
+    #[serde(default)]
+    scope_udp_remote: Option<String>,
+    #[serde(default)]
+    scope_udp_bind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -4044,6 +4947,8 @@ mod workspace_state_tests {
                 watch1: vec!["g_speed".into()],
                 watch2: vec!["motor.rpm".into()],
                 whitelist_path: Some("examples/whitelist_wheelleg_safe.toml".into()),
+                scope_udp_remote: Some("192.168.1.150:9000".into()),
+                scope_udp_bind: Some("0.0.0.0:0".into()),
             },
         );
         let text = serde_json::to_string(&ws).unwrap();
@@ -4051,6 +4956,8 @@ mod workspace_state_tests {
         assert!(text.contains("\"openFiles\""));
         assert!(text.contains("\"activeTarget\""));
         assert!(text.contains("\"whitelistPath\""));
+        assert!(text.contains("\"scopeUdpRemote\""));
+        assert!(text.contains("\"scopeUdpBind\""));
         let decoded: GlobalWorkspaceState = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded, ws);
     }
@@ -4099,5 +5006,30 @@ mod workspace_state_tests {
 
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn canonicalize_with_missing_tail_handles_verbatim_dotdot() {
+        let root = std::env::temp_dir().join(format!(
+            "mcu_ui_canon_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mdk = root.join("MDK-ARM");
+        std::fs::create_dir_all(&mdk).unwrap();
+        let verbatim_candidate = PathBuf::from(format!(
+            r"\\?\{}\MDK-ARM\..\App\new.hpp",
+            root.to_string_lossy()
+        ));
+        let (canon, exists) = canonicalize_with_missing_tail(&verbatim_candidate).unwrap();
+        assert!(!exists);
+        let root_canon = root.canonicalize().unwrap();
+        assert!(canon.starts_with(&root_canon));
+        assert!(canon.ends_with(Path::new("App").join("new.hpp")));
+        assert!(canonicalize_with_missing_tail(Path::new(r"C:\..\..\Windows\system32")).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

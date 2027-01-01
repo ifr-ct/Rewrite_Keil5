@@ -547,11 +547,12 @@ impl StudioService {
             let rem = inner.sessions.remove(&id);
             if let Some(ref s) = rem {
                 let prev = inner.session_generations.get(&id).copied().unwrap_or(0);
-                inner
-                    .session_generations
-                    .insert(id.clone(), prev.max(s.machine.generation()));
+                let next_gen = prev.max(s.machine.generation()).saturating_add(1);
+                inner.session_generations.insert(id.clone(), next_gen);
+                Self::revoke_session_or_probe_grants(&mut inner.grants, &id, &s.probe_serial);
+            } else {
+                Self::revoke_session_grants(&mut inner.grants, &id);
             }
-            Self::revoke_session_grants(&mut inner.grants, &id);
             rem
         };
         if let Some(mut s) = removed {
@@ -3232,4 +3233,90 @@ pub fn default_scalar_decode(st: ScalarType, word: u32) -> f64 {
     decode_scalar_bytes(st, &word.to_le_bytes())
         .map(|d| d.as_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod stage0_tests {
+    use super::*;
+    use mcu_engine::model::{GrantOperation, GrantStatus};
+    use mcu_probe::SimProbeBackend;
+    use mcu_symbols::test_elf::{build_demo_elf, DemoCompiler};
+
+    #[tokio::test]
+    async fn close_session_revokes_grants_and_bumps_generation() {
+        let elf = build_demo_elf(DemoCompiler::Gcc, [0x5A; 16], true);
+        let (sim1, _) = SimProbeBackend::new("sim-stage0", [0x5A; 16], false);
+        let svc = StudioService::new(None);
+        let opened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim1),
+                &elf,
+                "stage0.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("stage0-test-sid".into()),
+            )
+            .await
+            .expect("open sim session");
+        let old_gen = opened.generation;
+
+        {
+            let mut inner = svc.inner.lock().await;
+            inner.grants.insert(
+                "grant-stage0".into(),
+                AuthorizationGrant {
+                    grant_id: "grant-stage0".into(),
+                    requested_by: "test".into(),
+                    session_id: opened.session_id.clone(),
+                    session_generation: old_gen,
+                    probe_serial: opened.probe_serial.clone(),
+                    artifact_build_id: opened.artifact_build_id.clone(),
+                    operation: GrantOperation::RegisterWrite {
+                        svd_path: "demo.svd".into(),
+                        svd_sha256: "deadbeef".into(),
+                        peripheral: "GPIOA".into(),
+                        register: "ODR".into(),
+                        address: 0x5802_0014,
+                        value: 1,
+                        mask: 1,
+                    },
+                    status: GrantStatus::Approved,
+                    created_at_ms: now_unix_ms(),
+                    expires_at_ms: now_unix_ms() + 60_000,
+                    approved_by: Some("local_user".into()),
+                    decided_at_ms: Some(now_unix_ms()),
+                },
+            );
+        }
+
+        svc.close_session(Some(&opened.session_id))
+            .await
+            .expect("close session");
+
+        {
+            let inner = svc.inner.lock().await;
+            let g = inner.grants.get("grant-stage0").expect("grant present");
+            assert_eq!(g.status, GrantStatus::Revoked);
+            let stored_gen = inner
+                .session_generations
+                .get(&opened.session_id)
+                .copied()
+                .unwrap_or(0);
+            assert!(stored_gen > old_gen);
+        }
+
+        let (sim2, _) = SimProbeBackend::new("sim-stage0", [0x5A; 16], false);
+        let reopened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim2),
+                &elf,
+                "stage0.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("stage0-test-sid".into()),
+            )
+            .await
+            .expect("reopen sim session");
+        assert!(reopened.generation > old_gen);
+    }
 }

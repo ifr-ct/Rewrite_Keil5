@@ -23,6 +23,8 @@
   </script>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/vendor/monaco/monaco.bundle.css">
+  <link rel="stylesheet" href="/vendor/uplot/uPlot.min.css">
+  <link rel="stylesheet" href="/vendor/axon/scope.css">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body data-debug="false" data-panel-open="true">
@@ -31,7 +33,7 @@
     <button id="mbtn-file" type="button" class="menubar-trigger" aria-haspopup="menu" aria-expanded="false" commandfor="menu-file" command="toggle-popover">File</button>
     <div id="menu-file" class="menu-popover" popover="auto">
       <div focusgroup="menu nomemory" aria-labelledby="mbtn-file">
-        <button type="button" data-cmd="file.new">New File…</button>
+        <button type="button" data-cmd="file.new">New File…<span class="hint" aria-hidden="true">Ctrl+N</span></button>
         <button type="button" data-cmd="file.openProject">Open Project…</button>
         <button type="button" data-cmd="file.openFile">Open File…<span class="hint" aria-hidden="true">Ctrl+O</span></button>
         <button type="button" data-cmd="file.save">Save<span class="hint" aria-hidden="true">Ctrl+S</span></button>
@@ -261,6 +263,7 @@
       <button type="button" class="act-btn" data-side="side-symbols" title="DWARF 符号浏览器" aria-label="DWARF 符号浏览器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l-6 7 6 7M15 5l6 7-6 7"/></svg></button>
       <button type="button" class="act-btn" data-side="side-svd" title="外设寄存器" aria-label="外设寄存器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></button>
       <button type="button" class="act-btn" data-side="side-packs" title="CMSIS Packs" aria-label="CMSIS Packs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg></button>
+      <button type="button" class="act-btn" data-side="side-scope" title="原生示波器 (Axon / JustFloat)" aria-label="示波器"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-7 4 14 3-7h6"/></svg></button>
     </nav>
 
     <!-- Left Sidebar -->
@@ -400,6 +403,87 @@
           <div id="elfMeta" class="meta-box small muted">未加载 ELF/AXF。</div>
         </div>
       </div>
+
+      <div id="side-scope" class="side-view" hidden>
+        <div class="side-header">
+          <span>示波器 (Scope)</span>
+          <button id="scopeOpenWorkbenchBtn" type="button" class="btn btn-xs btn-primary">打开波形</button>
+        </div>
+        <div class="scope-conn-bar">
+          <div class="meta-box small">
+            <div class="scope-row">
+              <select id="scopeSourceSelect" aria-label="数据源">
+                <option value="serial">串口 (Axon 双向)</option>
+                <option value="udp">UDP (Axon 双向)</option>
+              </select>
+            </div>
+            <div id="scopeSerialRow" class="scope-row">
+              <select id="scopePortSelect" aria-label="串口"></select>
+              <button id="scopeRefreshPortsBtn" type="button" class="btn btn-xs" title="刷新串口">↻</button>
+              <select id="scopeBaudSelect" aria-label="波特率">
+                <option value="115200">115200</option>
+                <option value="460800">460800</option>
+                <option value="921600" selected>921600</option>
+                <option value="2000000">2000000</option>
+              </select>
+            </div>
+            <div id="scopeUdpRow" class="scope-row" hidden style="flex-direction:column;align-items:stretch;gap:4px">
+              <label class="small muted">目标地址 (远端 IP:Port)</label>
+              <input id="scopeUdpRemote" type="text" value="" placeholder="例如 192.168.1.150:9000" title="板端/远端 UDP 目标地址">
+              <label class="small muted">本机监听 (可选，默认自动分配端口)</label>
+              <input id="scopeUdpBind" type="text" value="0.0.0.0:0" placeholder="0.0.0.0:0 或固定端口如 9000" title="本机 UDP 绑定地址，0.0.0.0:0 为自动分配">
+            </div>
+            <div class="scope-row">
+              <button id="scopeConnectBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">连接</button>
+            </div>
+            <div id="scopeConnStatus" class="small muted">未连接 · 丢帧 0 · 同步错 0</div>
+          </div>
+        </div>
+
+        <div id="scopeSidebarPanes" class="git-sidebar-panes">
+          <section id="scopeChannelsPane" class="git-pane" data-open="true" aria-label="通道列表">
+            <div class="git-pane-header">
+              <button id="scopeChannelsToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>通道列表</span>
+              </button>
+              <span class="scope-pane-actions">
+                <button id="scopePushConfigBtn" type="button" class="btn btn-xs" title="向串口下发 Axon 通道配置帧">下发配置</button>
+                <button id="scopeClearChBtn" type="button" class="btn btn-xs">清空</button>
+              </span>
+            </div>
+            <div id="scopeChannelsScroll" class="git-pane-body">
+              <div id="scopeChannelList" class="scope-list"></div>
+            </div>
+          </section>
+
+          <div id="scopePaneSplitter" class="git-pane-splitter" role="separator" aria-orientation="horizontal" aria-label="调整通道列表与全局变量高度"></div>
+
+          <section id="scopeSymbolsPane" class="git-pane git-pane-timeline" data-open="true" aria-label="AXF 全局变量">
+            <div class="git-pane-header">
+              <button id="scopeSymbolsToggle" type="button" class="git-pane-toggle" aria-expanded="true">
+                <span class="git-chevron" aria-hidden="true">▾</span>
+                <span>AXF 全局变量</span>
+              </button>
+              <span class="scope-pane-actions">
+                <button id="scopeLoadElfBtn" type="button" class="btn btn-xs">加载 AXF</button>
+              </span>
+            </div>
+            <div id="scopeSymbolsBody" class="git-pane-body scope-symbols-body">
+              <div id="scopeElfInfo" class="small muted mono">未选择固件</div>
+              <div class="scope-row">
+                <input id="scopeSymSearch" type="search" placeholder="搜索变量…" style="flex:1">
+                <button id="scopeSymSearchBtn" type="button" class="btn btn-xs">搜</button>
+              </div>
+              <div class="scope-row">
+                <button id="scopeAddCheckedBtn" type="button" class="btn btn-xs btn-primary" style="flex:1">添加选中变量</button>
+              </div>
+              <div id="scopeSymTree" class="scope-list scope-tree"></div>
+              <button id="scopeSymLoadMoreBtn" type="button" class="btn btn-xs" hidden>加载更多…</button>
+            </div>
+          </section>
+        </div>
+      </div>
     </aside>
 
     <!-- Center Main Editor Area -->
@@ -431,6 +515,142 @@
         <div id="monacoContainer" class="monaco-host" aria-label="代码编辑器" hidden></div>
         <div id="monacoDiffContainer" class="monaco-host" aria-label="外部修改差异对比" hidden></div>
       </div>
+
+      <section id="scopeWorkbench" class="scope-workbench" hidden aria-label="示波器波形工作台">
+        <div class="scope-toolbar">
+          <div id="scope-page-tabs" class="scope-page-tabs" style="flex:1;min-inline-size:0"></div>
+          <button id="scopePauseBtn" type="button" class="btn btn-xs">冻结</button>
+          <button id="scopeAutoYBtn" type="button" class="btn btn-xs">Auto Y</button>
+          <button id="scopeResetViewBtn" type="button" class="btn btn-xs">重置</button>
+          <button id="scopeSidebarToggleBtn" type="button" class="btn btn-xs" title="展开/收起右侧实时数值栏">数值栏</button>
+          <button id="scopeTrigBadgeBtn" type="button" class="btn btn-xs scope-trig-badge hidden" title="Arm 触发"></button>
+          <div class="scope-ext-wrap">
+            <button id="scopeExtBtn" type="button" class="btn btn-xs" title="选择性开启 Axon 高级分析功能">高级功能 ▾</button>
+            <div id="scopeExtMenu" class="scope-ext-menu" hidden>
+              <div class="scope-ext-head">Axon 高级功能</div>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="xy"><span>XY 相图 / 轨迹</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="fft"><span>FFT 频谱分析</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="math"><span>虚拟通道 (Math)</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="stats"><span>数据统计 (STA)</span></label>
+              <label class="scope-ext-opt"><input type="checkbox" data-scope-ext="trigger"><span>边沿触发 (Trigger)</span></label>
+              <div class="scope-ext-foot">
+                <button id="scopeExtAllOnBtn" type="button" class="btn btn-xs">全开</button>
+                <button id="scopeExtAllOffBtn" type="button" class="btn btn-xs">全关</button>
+              </div>
+            </div>
+          </div>
+          <span class="scope-sep"></span>
+          <button id="scopeRecordBtn" type="button" class="btn btn-xs btn-danger">● 录制 CSV</button>
+          <span id="scopeRecordInfo" class="small muted mono"></span>
+          <button id="scopeBlackboxArmBtn" type="button" class="btn btn-xs">黑匣子</button>
+          <button id="scopeBlackboxDumpBtn" type="button" class="btn btn-xs">导出</button>
+          <span class="scope-sep"></span>
+          <button id="scopeSdkBtn" type="button" class="btn btn-xs" title="自动探测板级参数并生成 Axon C99 固件接入库">固件接入库</button>
+        </div>
+
+        <div class="scope-stage-split">
+          <div class="scope-plot-wrap">
+            <div id="scope-plot" class="scope-plot-grid"></div>
+            <div id="scope-empty" class="scope-empty">
+              <span>连接演示波形或串口，右键画布打开 Axon 全部绘图功能（分栏 / 光标 / 触发 / FFT / XY / 数学通道）</span>
+            </div>
+          </div>
+          <aside id="scope-value-sidebar" class="scope-value-sidebar" aria-label="实时数值与图例">
+            <div class="sv-head"><span>LIVE VALUES</span><span class="muted tiny">只读</span></div>
+            <div id="scope-value-list" class="sv-list"></div>
+          </aside>
+        </div>
+
+        <div id="scope-context-menu" class="scope-context-menu hidden"></div>
+      </section>
+
+      <dialog id="scopeDisambigDialog" closedby="any">
+        <div class="dialog-head"><strong>选择同名变量候选</strong></div>
+        <div class="dialog-body">
+          <p class="small muted">检测到多个编译单元存在同名变量，请选择目标候选：</p>
+          <div id="scopeDisambigList" class="scope-list"></div>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" class="btn btn-xs" onclick="this.closest('dialog').close()">取消</button>
+        </div>
+      </dialog>
+
+      <dialog id="scopeSdkDialog" class="sdk-dialog" closedby="any">
+        <div class="dialog-head">
+          <strong>Axon C99 板级固件接入库</strong>
+          <button id="scopeSdkCloseTopBtn" type="button" class="tab-close" aria-label="关闭">×</button>
+        </div>
+        <div class="dialog-body sdk-dialog-body">
+          <div id="scopeSdkDetectInfo" class="meta-box small muted">正在探测当前工程与板级信息…</div>
+          <div class="sdk-grid">
+            <div class="sdk-form">
+              <div class="sdk-field">
+                <label class="small muted" for="scopeSdkPort">运行环境 (临界区)</label>
+                <select id="scopeSdkPort">
+                  <option value="bare_metal">裸机 (Bare-metal · PRIMASK)</option>
+                  <option value="freertos">FreeRTOS (taskENTER_CRITICAL)</option>
+                  <option value="custom">自定义 RTOS (axon_port_user.h)</option>
+                </select>
+              </div>
+              <div class="sdk-form-row">
+                <div class="sdk-field">
+                  <label class="small muted" for="scopeSdkHeader">帧头 (2B Hex)</label>
+                  <input id="scopeSdkHeader" type="text" value="AA55" maxlength="4">
+                </div>
+                <div class="sdk-field">
+                  <label class="small muted" for="scopeSdkMaxCh">最大通道</label>
+                  <input id="scopeSdkMaxCh" type="number" value="12" min="1" max="255">
+                </div>
+              </div>
+              <div class="sdk-form-row">
+                <div class="sdk-field">
+                  <label class="small muted" for="scopeSdkTimeout">帧超时 (ms)</label>
+                  <input id="scopeSdkTimeout" type="number" value="500" min="50" max="10000">
+                </div>
+                <div class="sdk-field">
+                  <label class="small muted" for="scopeSdkRing">RX 缓冲 (B)</label>
+                  <select id="scopeSdkRing">
+                    <option value="128">128</option>
+                    <option value="256" selected>256</option>
+                    <option value="512">512</option>
+                    <option value="1024">1024</option>
+                    <option value="2048">2048</option>
+                  </select>
+                </div>
+              </div>
+              <div class="sdk-checks">
+                <label class="small"><input id="scopeSdkJustFloat" type="checkbox" checked> 包含 JustFloat 打包函数</label>
+                <label class="small"><input id="scopeSdkCmdReset" type="checkbox"> 启用重置通道命令 (CMD=0x00)</label>
+                <label class="small"><input id="scopeSdkZeroFp" type="checkbox"> 允许 0 指纹调试</label>
+                <label class="small"><input id="scopeSdkStrictAlign" type="checkbox"> 严格地址对齐校验</label>
+              </div>
+              <div class="sdk-ram-head">
+                <span class="small muted"><strong>RAM 地址白名单 [start, end)</strong></span>
+                <button id="scopeSdkAddRamBtn" type="button" class="btn btn-xs">＋ 区域</button>
+              </div>
+              <div id="scopeSdkRamList" class="sdk-ram-list"></div>
+            </div>
+
+            <div class="sdk-preview">
+              <div class="sdk-preview-bar">
+                <div class="sdk-preview-tabs">
+                  <button type="button" class="btn btn-xs sdk-tab-btn is-active" data-sdk-file="examples/axon_example_freertos.c">FreeRTOS 示例</button>
+                  <button type="button" class="btn btn-xs sdk-tab-btn" data-sdk-file="examples/axon_example_baremetal.c">裸机示例</button>
+                  <button type="button" class="btn btn-xs sdk-tab-btn" data-sdk-file="axon_config.h">axon_config.h</button>
+                  <button type="button" class="btn btn-xs sdk-tab-btn" data-sdk-file="README_AXON.md">README</button>
+                </div>
+                <button id="scopeSdkCopyBtn" type="button" class="btn btn-xs">复制</button>
+              </div>
+              <pre id="scopeSdkPreviewCode" class="sdk-code-pre mono"></pre>
+            </div>
+          </div>
+        </div>
+        <div class="dialog-foot sdk-dialog-foot">
+          <span id="scopeSdkStatus" class="small muted" style="margin-inline-end:auto">仅写入 Middlewares/AxonTelemetry/，不修改 main.c 或中断文件。</span>
+          <button id="scopeSdkInstallBtn" type="button" class="btn btn-xs btn-primary">一键添加至工程</button>
+          <button id="scopeSdkCloseBtn" type="button" class="btn btn-xs">关闭</button>
+        </div>
+      </dialog>
     </main>
 
     <!-- Right Live Watch Sidebar (ONLY visible in Debug mode!) -->
@@ -1684,13 +1904,225 @@
   <!-- Native Modal 9: Project Tree Action Dialog (Add/Rename/Move/Remove Group & File) -->
   <dialog id="treeActionDialog" closedby="any" aria-labelledby="tree-action-title">
     <h1 id="tree-action-title">工程树操作</h1>
-    <div id="treeActionBody" class="dialog-form"></div>
-    <form method="dialog" class="dialog-form">
+    <form id="treeActionForm" method="dialog" class="dialog-form">
+      <div id="treeActionBody" class="dialog-form"></div>
+      <div id="treeActionError" class="small sev-error" role="alert" hidden></div>
       <div class="dialog-actions">
         <button id="treeActionCancelBtn" type="submit" value="cancel" class="btn" formnovalidate>取消</button>
         <button id="treeActionOkBtn" type="submit" value="ok" class="btn btn-primary">确定</button>
       </div>
     </form>
+  </dialog>
+
+  <datalist id="newFileExtList">
+    <option value=".c"></option>
+    <option value=".h"></option>
+    <option value=".cpp"></option>
+    <option value=".hpp"></option>
+    <option value=".s"></option>
+    <option value=".asm"></option>
+    <option value=".txt"></option>
+    <option value=".md"></option>
+    <option value=".json"></option>
+    <option value=".sct"></option>
+    <option value=".ini"></option>
+  </datalist>
+
+  <!-- Native Modal: Keil-style Options for File -->
+  <dialog id="fileOptionsDialog" class="dialog-file-options" closedby="any" aria-labelledby="file-options-title">
+    <div class="section-row">
+      <h1 id="file-options-title">Options for File</h1>
+      <span id="foptGroupBadge" class="small muted mono"></span>
+    </div>
+
+    <div class="tabs opt-tabs-root">
+      <div role="tablist" class="tablist opt-tablist" aria-label="文件编译选项页签">
+        <button type="button" role="tab" id="fopt-tab-props" aria-selected="true" class="tab-btn">Properties</button>
+        <button type="button" role="tab" id="fopt-tab-ccpp" aria-selected="false" tabindex="-1" class="tab-btn">C/C++</button>
+      </div>
+
+      <div class="opt-panels-body">
+        <!-- Tab 1: Properties -->
+        <div role="tabpanel" aria-labelledby="fopt-tab-props" class="tabpanel">
+          <div class="fopt-props-grid">
+            <div class="opt-stack">
+              <label>Path
+                <input id="fopt_path" type="text" class="mono">
+              </label>
+              <label>File Type
+                <select id="fopt_file_type">
+                  <option value="1">C Source file</option>
+                  <option value="8">C++ Source file</option>
+                  <option value="2">Assembly language file</option>
+                  <option value="3">Object file</option>
+                  <option value="4">Library file</option>
+                  <option value="5">Text Document file</option>
+                  <option value="7">Custom file</option>
+                  <option value="9">Image file</option>
+                </select>
+              </label>
+              <div class="opt-grid-2">
+                <label>Size
+                  <input id="fopt_size" type="text" class="mono" readonly>
+                </label>
+                <label>last change
+                  <input id="fopt_mtime" type="text" class="mono" readonly>
+                </label>
+              </div>
+              <label>Stop on Exit Code
+                <select id="fopt_stop_exit">
+                  <option value="11">Not specified</option>
+                  <option value="0">0 - Exit code &gt;= 0</option>
+                  <option value="1">1 - Exit code &gt;= 1 (Warnings)</option>
+                  <option value="2">2 - Exit code &gt;= 2 (Errors)</option>
+                  <option value="3">3 - Exit code &gt;= 3 (Fatal)</option>
+                  <option value="4">4 - Exit code &gt;= 4</option>
+                  <option value="5">5 - Exit code &gt;= 5</option>
+                  <option value="6">6 - Exit code &gt;= 6</option>
+                  <option value="7">7 - Exit code &gt;= 7</option>
+                  <option value="8">8 - Exit code &gt;= 8</option>
+                  <option value="9">9 - Exit code &gt;= 9</option>
+                  <option value="10">10 - Exit code &gt;= 10</option>
+                </select>
+              </label>
+              <label>Custom Arguments
+                <input id="fopt_custom_arg" type="text" class="mono" placeholder="传递给自定义工具/编译器的附加参数">
+              </label>
+            </div>
+
+            <fieldset class="opt-fs">
+              <legend>Build Properties</legend>
+              <label class="inline-check fopt-tri-label"><input id="fopt_include_build" type="checkbox" data-tristate="2"> <span>Include in Target Build</span><span class="fopt-tri-tag muted small">默认</span></label>
+              <label class="inline-check fopt-tri-label"><input id="fopt_always_build" type="checkbox" data-tristate="2"> <span>Always Build</span><span class="fopt-tri-tag muted small">默认</span></label>
+              <label class="inline-check fopt-tri-label"><input id="fopt_gen_asm" type="checkbox" data-tristate="2"> <span>Generate Assembler SRC File</span><span class="fopt-tri-tag muted small">默认</span></label>
+              <label class="inline-check fopt-tri-label"><input id="fopt_asm_src" type="checkbox" data-tristate="2"> <span>Assemble SRC File</span><span class="fopt-tri-tag muted small">默认</span></label>
+              <label class="inline-check fopt-tri-label"><input id="fopt_compr_img" type="checkbox" data-tristate="1"> <span>Image File Compression</span><span class="fopt-tri-tag muted small">启用</span></label>
+              <div class="small muted" style="margin-top:4px">三态复选框：[-] 默认继承 · [✓] 强制启用 · [ ] 强制禁用</div>
+            </fieldset>
+          </div>
+
+          <fieldset class="opt-fs">
+            <legend>Memory Assignment</legend>
+            <div class="fopt-mem-grid">
+              <label>Code / Const
+                <select id="fopt_mem_code"></select>
+              </label>
+              <label>Zero Initialized Data
+                <select id="fopt_mem_zi"></select>
+              </label>
+              <label>Other Data
+                <select id="fopt_mem_other"></select>
+              </label>
+            </div>
+          </fieldset>
+        </div>
+
+        <!-- Tab 2: C/C++ -->
+        <div role="tabpanel" aria-labelledby="fopt-tab-ccpp" class="tabpanel" hidden>
+          <div class="opt-stack">
+            <fieldset class="opt-fs">
+              <legend>Preprocessor Symbols</legend>
+              <div class="opt-grid-2">
+                <label>Define
+                  <input id="fopt_c_defines" type="text" class="mono" placeholder="留空继承 Target 设置">
+                </label>
+                <label>Undefine
+                  <input id="fopt_c_undefines" type="text" class="mono">
+                </label>
+              </div>
+            </fieldset>
+
+            <fieldset class="opt-fs">
+              <legend>Code Generation (三态：[-] 继承 Target)</legend>
+              <div class="opt-grid-2">
+                <label>Optimization
+                  <select id="fopt_c_optim">
+                    <option value="0">&lt;default&gt;</option>
+                    <option value="1">Level 0 (-O0)</option>
+                    <option value="2">Level 1 (-O1)</option>
+                    <option value="3">Level 2 (-O2)</option>
+                    <option value="4">Level 3 (-O3)</option>
+                    <option value="5">Balanced (-Obalanced)</option>
+                    <option value="6">Size (-Oz)</option>
+                    <option value="7">Fast (-Ofast)</option>
+                  </select>
+                </label>
+                <label>Warnings
+                  <select id="fopt_c_warnings">
+                    <option value="0">&lt;default&gt;</option>
+                    <option value="1">No Warnings</option>
+                    <option value="2">Default Warnings</option>
+                    <option value="3">All Warnings</option>
+                    <option value="4">AC5-like / Pedantic</option>
+                  </select>
+                </label>
+              </div>
+              <div class="opt-grid-2" id="foptAc6LangRow">
+                <label>Language C (AC6)
+                  <select id="fopt_c_v6lang">
+                    <option value="0">&lt;default&gt;</option>
+                    <option value="1">c90</option>
+                    <option value="2">gnu90</option>
+                    <option value="3">c99</option>
+                    <option value="4">gnu99</option>
+                    <option value="5">c11</option>
+                    <option value="6">gnu11</option>
+                  </select>
+                </label>
+                <label>Language C++ (AC6)
+                  <select id="fopt_c_v6langp">
+                    <option value="0">&lt;default&gt;</option>
+                    <option value="1">c++98</option>
+                    <option value="2">gnu++98</option>
+                    <option value="3">c++03</option>
+                    <option value="4">c++11</option>
+                    <option value="5">gnu++11</option>
+                    <option value="6">c++14</option>
+                    <option value="7">gnu++14</option>
+                    <option value="8">c++17</option>
+                    <option value="9">gnu++17</option>
+                  </select>
+                </label>
+              </div>
+              <div class="opt-check-grid">
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_otime" type="checkbox" data-tristate="2"> <span>Optimize for Time</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_one_elf" type="checkbox" data-tristate="2"> <span>One ELF Section per Func</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_c99" type="checkbox" data-tristate="2"> <span>C99 Mode</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_gnu" type="checkbox" data-tristate="2"> <span>GNU Extensions</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_strict" type="checkbox" data-tristate="2"> <span>Strict ANSI C</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_enum_int" type="checkbox" data-tristate="2"> <span>Enum Container always int</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_plain_ch" type="checkbox" data-tristate="2"> <span>Plain Char is Signed</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_split_ls" type="checkbox" data-tristate="2"> <span>Split Load and Store</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_ropi" type="checkbox" data-tristate="2"> <span>ROPI</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_rwpi" type="checkbox" data-tristate="2"> <span>RWPI</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_thumb" type="checkbox" data-tristate="2"> <span>Thumb Mode</span><span class="fopt-tri-tag muted small">默认</span></label>
+                <label class="inline-check fopt-tri-label"><input id="fopt_c_xo" type="checkbox" data-tristate="2"> <span>Execute-only Code</span><span class="fopt-tri-tag muted small">默认</span></label>
+              </div>
+            </fieldset>
+
+            <fieldset class="opt-fs">
+              <legend>Include Paths &amp; Misc Controls</legend>
+              <label>Include Paths (以分号 `;` 分隔)
+                <textarea id="fopt_c_includes" rows="2" class="mono"></textarea>
+              </label>
+              <label>Misc Controls
+                <input id="fopt_c_misc" type="text" class="mono">
+              </label>
+              <label>Compiler control string (预览)
+                <pre id="fopt_c_preview" class="control-preview mono"></pre>
+              </label>
+            </fieldset>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="opt-footer">
+      <span id="foptStatusMsg" role="status" class="small muted grow"></span>
+      <button id="foptDefaultsBtn" type="button" class="btn">Defaults</button>
+      <button id="foptCancelBtn" type="button" class="btn" autofocus>Cancel</button>
+      <button id="foptOkBtn" type="button" class="btn btn-primary">OK</button>
+    </div>
   </dialog>
 
   <!-- Native Modal 10: Git Diff Viewer -->
@@ -1858,6 +2290,8 @@
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/xterm-addon-fit.js"></script>
   <script src="/vendor/monaco/monaco.bundle.js"></script>
+  <script src="/vendor/uplot/uPlot.iife.min.js"></script>
+  <script src="/vendor/axon/scope.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

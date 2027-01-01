@@ -180,11 +180,11 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                             }
                         }
                         "FileType" => f.file_type = text,
-                        "IncludeInBuild" => {
-                            if text.trim() == "0" {
-                                f.excluded = true;
-                            }
-                        }
+                        "IncludeInBuild" => match text.trim() {
+                            "0" => f.excluded = true,
+                            "1" => f.excluded = false,
+                            _ => {}
+                        },
                         "Define" => f.defines.extend(split_defines(&text)),
                         "IncludePath" => f.include_paths.extend(split_semicolon(&text)),
                         "MiscControls" => f.misc_controls.push(text),
