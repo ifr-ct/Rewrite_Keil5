@@ -83,7 +83,9 @@ pub struct DwarfFieldDef {
 #[derive(Debug, Clone)]
 pub enum DwarfTypeKind {
     Scalar(ScalarType),
+    Enum { scalar: Option<ScalarType>, enumerators: Vec<(i64, String)> },
     Pointer { pointee: Option<u32> },
+    Subroutine,
     Struct { fields: Vec<DwarfFieldDef> },
     Class { fields: Vec<DwarfFieldDef> },
     Union { fields: Vec<DwarfFieldDef> },
@@ -110,6 +112,10 @@ pub struct ExpandedMember {
     pub is_bitfield: bool,
     pub has_children: bool,
     pub type_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_values: Vec<(i64, String)>,
+    #[serde(default)]
+    pub is_function_pointer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +362,9 @@ pub fn parse_dwarf_variables(
                         Some("Composite type; expand to inspect members.".into()),
                     )
                 };
+                let (root_enum_values, root_is_fn_ptr) = root_type_id
+                    .map(|tid| type_symbol_meta(&type_table, tid))
+                    .unwrap_or_default();
                 variables.push(VariableRef {
                     build_id: build_id.to_string(),
                     compilation_unit: cu_name.clone(),
@@ -369,6 +378,8 @@ pub fn parse_dwarf_variables(
                         .or_else(|| Some(resolved_type.type_name.clone())),
                     has_children: true,
                     type_id: root_type_id,
+                    enum_values: root_enum_values,
+                    is_function_pointer: root_is_fn_ptr,
                     qualifiers: resolved_type.qualifiers.clone(),
                     region_kind: rkind,
                     region_name: rname,
@@ -422,6 +433,8 @@ pub fn parse_dwarf_variables(
                         type_name: None,
                         has_children: false,
                         type_id: None,
+                        enum_values: Vec::new(),
+                        is_function_pointer: false,
                         qualifiers: m.qualifiers.clone(),
                         region_kind: rkind,
                         region_name: rname,
@@ -460,6 +473,9 @@ pub fn parse_dwarf_variables(
                 )
             };
 
+            let (root_enum_values, root_is_fn_ptr) = root_type_id
+                .map(|tid| type_symbol_meta(&type_table, tid))
+                .unwrap_or_default();
             variables.push(VariableRef {
                 build_id: build_id.to_string(),
                 compilation_unit: cu_name.clone(),
@@ -471,6 +487,8 @@ pub fn parse_dwarf_variables(
                 type_name: Some(resolved_type.type_name),
                 has_children: false,
                 type_id: root_type_id,
+                enum_values: root_enum_values,
+                is_function_pointer: root_is_fn_ptr,
                 qualifiers: resolved_type.qualifiers,
                 region_kind: rkind,
                 region_name: rname,
@@ -504,6 +522,24 @@ pub fn parse_dwarf_variables(
         subprograms,
         type_table,
     }
+}
+
+fn type_symbol_meta(type_table: &[DwarfTypeEntry], type_id: u32) -> (Vec<(i64, String)>, bool) {
+    let Some(mt) = type_table.get(type_id as usize) else {
+        return (Vec::new(), false);
+    };
+    let enum_values = match &mt.kind {
+        DwarfTypeKind::Enum { enumerators, .. } => enumerators.clone(),
+        _ => Vec::new(),
+    };
+    let is_fn_ptr = match mt.kind {
+        DwarfTypeKind::Pointer { pointee: Some(pid) } => matches!(
+            type_table.get(pid as usize).map(|e| &e.kind),
+            Some(DwarfTypeKind::Subroutine)
+        ),
+        _ => false,
+    };
+    (enum_values, is_fn_ptr)
 }
 
 fn type_has_expandable_children(type_table: &[DwarfTypeEntry], type_id: u32, depth: u32) -> bool {
@@ -635,17 +671,78 @@ fn intern_type<'a>(
                 kind: DwarfTypeKind::Pointer { pointee },
             }
         }
+        gimli::DW_TAG_subroutine_type => {
+            let ret_name = next_type()
+                .map(|(ui, o)| {
+                    let rid = intern_type(dwarf, units, ui, o, table, cache, depth + 1);
+                    table[rid as usize].name.clone()
+                })
+                .unwrap_or_else(|| "void".into());
+            DwarfTypeEntry {
+                name: format!("{ret_name} f()"),
+                byte_size: None,
+                kind: DwarfTypeKind::Subroutine,
+            }
+        }
         gimli::DW_TAG_enumeration_type => {
-            let scalar = match byte_size {
-                Some(1) => Some(ScalarType::U8),
-                Some(2) => Some(ScalarType::U16),
-                Some(4) => Some(ScalarType::U32),
-                _ => None,
+            let mut enumerators = Vec::new();
+            let mut has_negative = false;
+            if let Ok(mut tree) = unit.entries_tree(Some(offset)) {
+                if let Ok(root) = tree.root() {
+                    let mut children = root.children();
+                    while let Ok(Some(child)) = children.next() {
+                        let ce = child.entry();
+                        if ce.tag() != gimli::DW_TAG_enumerator {
+                            continue;
+                        }
+                        let Some(ename) = ce
+                            .attr_value(gimli::DW_AT_name)
+                            .ok()
+                            .flatten()
+                            .and_then(|a| attr_to_string(dwarf, unit, a))
+                        else {
+                            continue;
+                        };
+                        let val_opt = ce
+                            .attr_value(gimli::DW_AT_const_value)
+                            .ok()
+                            .flatten()
+                            .and_then(|a| a.sdata_value().or_else(|| a.udata_value().map(|u| u as i64)));
+                        if let Some(v) = val_opt {
+                            if v < 0 {
+                                has_negative = true;
+                            }
+                            enumerators.push((v, ename));
+                        }
+                    }
+                }
+            }
+            let underlying = next_type().map(|(ui, o)| {
+                let uid = intern_type(dwarf, units, ui, o, table, cache, depth + 1);
+                table[uid as usize].clone()
+            });
+            let eff_size = byte_size.or_else(|| underlying.as_ref().and_then(|u| u.byte_size));
+            let underlying_signed = matches!(
+                underlying.as_ref().map(|u| &u.kind),
+                Some(DwarfTypeKind::Scalar(ScalarType::I8 | ScalarType::I16 | ScalarType::I32))
+            );
+            let is_signed = has_negative || underlying_signed;
+            let scalar = match (eff_size, is_signed) {
+                (Some(1), true) => Some(ScalarType::I8),
+                (Some(1), false) => Some(ScalarType::U8),
+                (Some(2), true) => Some(ScalarType::I16),
+                (Some(2), false) => Some(ScalarType::U16),
+                (Some(4), true) => Some(ScalarType::I32),
+                (Some(4), false) => Some(ScalarType::U32),
+                _ => match underlying.as_ref().map(|u| &u.kind) {
+                    Some(DwarfTypeKind::Scalar(st)) => Some(*st),
+                    _ => None,
+                },
             };
             DwarfTypeEntry {
                 name: name_opt.unwrap_or_else(|| "enum".into()),
-                byte_size,
-                kind: scalar.map(DwarfTypeKind::Scalar).unwrap_or(DwarfTypeKind::Opaque),
+                byte_size: eff_size,
+                kind: DwarfTypeKind::Enum { scalar, enumerators },
             }
         }
         gimli::DW_TAG_base_type => {
@@ -843,9 +940,11 @@ pub fn expand_dwarf_type(
         };
         let scalar_type = match mt.kind {
             DwarfTypeKind::Scalar(st) => Some(st),
+            DwarfTypeKind::Enum { scalar, .. } => scalar,
             _ => None,
         };
         let is_pointer = matches!(mt.kind, DwarfTypeKind::Pointer { .. });
+        let (enum_values, is_function_pointer) = type_symbol_meta(table, tid);
         let has_children = type_has_expandable_children(table, tid, 0);
         out.push(ExpandedMember {
             name,
@@ -858,6 +957,8 @@ pub fn expand_dwarf_type(
             is_bitfield,
             has_children,
             type_id: Some(tid),
+            enum_values,
+            is_function_pointer,
         });
     };
 
@@ -1207,21 +1308,39 @@ fn resolve_type<'a>(
                 reject_reason: None,
             }
         }
-        gimli::DW_TAG_enumeration_type => {
-            if let Some((ui, o)) = next_type() {
-                return resolve_type(dwarf, units, ui, o, depth + 1);
+        gimli::DW_TAG_subroutine_type => {
+            let ret_name = next_type()
+                .map(|(ui, o)| resolve_type(dwarf, units, ui, o, depth + 1).type_name)
+                .unwrap_or_else(|| "void".into());
+            ResolvedType {
+                type_name: format!("{ret_name} f()"),
+                scalar: None,
+                width: None,
+                qualifiers: TypeQualifiers::default(),
+                struct_members: Vec::new(),
+                is_pointer: false,
+                reject_reason: Some((WritabilityReason::UnknownType, "Function type".into())),
             }
+        }
+        gimli::DW_TAG_enumeration_type => {
             let enum_name = entry
                 .attr_value(gimli::DW_AT_name)
                 .ok()
                 .flatten()
-                .and_then(|a| attr_to_string(dwarf, unit, a))
-                .unwrap_or_else(|| "enum".into());
+                .and_then(|a| attr_to_string(dwarf, unit, a));
             let byte_size = entry
                 .attr_value(gimli::DW_AT_byte_size)
                 .ok()
                 .flatten()
                 .and_then(|a| a.udata_value());
+            if let Some((ui, o)) = next_type() {
+                let mut inner = resolve_type(dwarf, units, ui, o, depth + 1);
+                if let Some(n) = enum_name {
+                    inner.type_name = n;
+                }
+                return inner;
+            }
+            let enum_name = enum_name.unwrap_or_else(|| "enum".into());
             let scalar = match byte_size {
                 Some(1) => Some(ScalarType::U8),
                 Some(2) => Some(ScalarType::U16),

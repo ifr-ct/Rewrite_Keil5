@@ -22,6 +22,13 @@ pub struct FunctionSymbol {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AddressSymbolHint {
+    pub name: String,
+    pub kind: String,
+    pub offset: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct SymbolIndex {
     pub artifact: Artifact,
@@ -145,6 +152,89 @@ impl SymbolIndex {
         deref: bool,
     ) -> Vec<ExpandedMember> {
         expand_dwarf_type(&self.type_table, type_id, base_address, prefix, deref)
+    }
+
+    pub fn describe_address(&self, raw_addr: u64) -> Option<AddressSymbolHint> {
+        if raw_addr == 0 {
+            return None;
+        }
+        let pc = raw_addr & !1;
+        // 1. Exact function entry match (ARM Thumb bit 0 masked)
+        if let Some(f) = self
+            .functions
+            .iter()
+            .find(|f| f.address == pc && !f.name.starts_with('$') && !f.name.starts_with('.'))
+        {
+            return Some(AddressSymbolHint {
+                name: f.name.clone(),
+                kind: "function".into(),
+                offset: 0,
+            });
+        }
+        // 2. Exact data variable match (prefer root non-dotted name over flattened member)
+        let mut best_var: Option<&VariableRef> = None;
+        for v in &self.variables {
+            if v.address == Some(raw_addr) && !v.name.is_empty() && !v.name.starts_with('$') {
+                let replace = match best_var {
+                    None => true,
+                    Some(prev) => {
+                        let prev_dotted = prev.name.contains('.');
+                        let cur_dotted = v.name.contains('.');
+                        prev_dotted && !cur_dotted
+                    }
+                };
+                if replace {
+                    best_var = Some(v);
+                }
+            }
+        }
+        if let Some(v) = best_var {
+            return Some(AddressSymbolHint {
+                name: v.name.clone(),
+                kind: "data".into(),
+                offset: 0,
+            });
+        }
+        // 3. Exact ELF symbol match
+        if let Some((name, _)) = self.elf_symbols.iter().find(|(n, a)| {
+            !n.is_empty()
+                && !n.starts_with('$')
+                && !n.starts_with('.')
+                && (*a == raw_addr || ((raw_addr & 1 == 1) && (*a & !1) == pc))
+        }) {
+            return Some(AddressSymbolHint {
+                name: name.clone(),
+                kind: if raw_addr & 1 == 1 { "function" } else { "data" }.into(),
+                offset: 0,
+            });
+        }
+        // 4. Range match (pointer inside a known buffer/array/object)
+        let mut best_range: Option<(&VariableRef, u64)> = None;
+        for v in &self.variables {
+            if v.name.contains('.') || v.name.is_empty() || v.name.starts_with('$') {
+                continue;
+            }
+            if let (Some(base), Some(w)) = (v.address, v.width) {
+                let span = w as u64;
+                if span > 0 && raw_addr > base && raw_addr < base.saturating_add(span) {
+                    let replace = match best_range {
+                        None => true,
+                        Some((_, prev_span)) => span < prev_span,
+                    };
+                    if replace {
+                        best_range = Some((v, span));
+                    }
+                }
+            }
+        }
+        if let Some((v, _)) = best_range {
+            return Some(AddressSymbolHint {
+                name: v.name.clone(),
+                kind: "data".into(),
+                offset: raw_addr.saturating_sub(v.address.unwrap_or(raw_addr)),
+            });
+        }
+        None
     }
 
     pub fn resolve_address_to_line(&self, raw_pc: u64) -> Option<SourceLocation> {
@@ -427,6 +517,8 @@ impl SymbolIndex {
         out.type_name = if m.type_name.is_empty() { None } else { Some(m.type_name) };
         out.type_id = m.type_id;
         out.has_children = m.has_children;
+        out.enum_values = m.enum_values;
+        out.is_function_pointer = m.is_function_pointer;
         Ok(out)
     }
 }
@@ -586,5 +678,55 @@ mod tests {
             assert_eq!(ambig.code, ErrorCode::SymbolAmbiguous);
             assert!(ambig.details.as_ref().unwrap()["candidates"].is_array());
         }
+    }
+
+    #[test]
+    fn real_freertos01_axf_resolves_enums_fn_ptrs_and_addresses() {
+        let axf = Path::new(r"D:\Documents\Keil_Project\freeRTOS01\MDK-ARM\freeRTOS01\freeRTOS01.axf");
+        if !axf.exists() {
+            return;
+        }
+        let idx = SymbolIndex::from_file(axf, "qa-build", false).unwrap();
+        let huart3 = idx.resolve("huart3").unwrap();
+        let base = huart3.address.expect("huart3 has address");
+        let tid = huart3.type_id.expect("huart3 has type_id");
+        let hint = idx.describe_address(base).expect("huart3 address resolves");
+        assert_eq!(hint.name, "huart3");
+        assert_eq!(hint.kind, "data");
+
+        let members = idx.expand_type_members(tid, base, "huart3", false);
+        let lock = members.iter().find(|m| m.name == "Lock").expect("Lock member");
+        assert!(
+            lock.enum_values.iter().any(|(v, n)| *v == 0 && n == "HAL_UNLOCKED"),
+            "Lock enum_values missing HAL_UNLOCKED: {:?}",
+            lock.enum_values
+        );
+        let gstate = members.iter().find(|m| m.name == "gState").expect("gState member");
+        assert!(
+            gstate.enum_values.iter().any(|(v, n)| *v == 0x20 && n == "HAL_UART_STATE_READY"),
+            "gState enum_values missing HAL_UART_STATE_READY: {:?}",
+            gstate.enum_values
+        );
+        let tx_cb = members
+            .iter()
+            .find(|m| m.name == "TxHalfCpltCallback")
+            .expect("TxHalfCpltCallback member");
+        assert!(tx_cb.is_function_pointer, "expected function pointer flag");
+        assert!(
+            !tx_cb.type_name.contains("unknown"),
+            "expected readable fn ptr type, got '{}'",
+            tx_cb.type_name
+        );
+
+        let fn_sym = idx
+            .functions
+            .iter()
+            .find(|f| f.name == "HAL_UART_TxHalfCpltCallback")
+            .expect("HAL_UART_TxHalfCpltCallback symbol");
+        let fn_hint = idx
+            .describe_address(fn_sym.address | 1)
+            .expect("Thumb callback address resolves");
+        assert_eq!(fn_hint.name, "HAL_UART_TxHalfCpltCallback");
+        assert_eq!(fn_hint.kind, "function");
     }
 }

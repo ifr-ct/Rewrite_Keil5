@@ -544,6 +544,51 @@ async function toggleFileExcluded(f: any): Promise<void> {
   logEvent(`${!f.excluded ? "Excluded" : "Included"} '${f.path}' in build`, "ok");
 }
 
+async function toggleGroupExcluded(groupName: string, excluded: boolean): Promise<void> {
+  const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/toggle_exclude", {
+    method: "POST",
+    body: JSON.stringify({
+      project_path: state.project.project_path,
+      target: state.activeTarget.name,
+      group_name: groupName,
+      excluded,
+    }),
+  }));
+  if (!json.ok) { logEvent(`Toggle group exclude failed: ${json.error?.message || "error"}`, "error"); return; }
+  applyUpdatedProject(json.data?.project);
+  logEvent(`${excluded ? "Excluded" : "Included"} group '${groupName}' in build`, "ok");
+}
+
+function makeExcludeSvgIcon(excluded: boolean): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  if (excluded) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute("d", "M9 3H7v4H3v2h4v4h2V9h4V7H9V3z");
+    svg.appendChild(path);
+  } else {
+    const circle = document.createElementNS(ns, "circle");
+    circle.setAttribute("cx", "8");
+    circle.setAttribute("cy", "8");
+    circle.setAttribute("r", "6");
+    circle.setAttribute("fill", "none");
+    circle.setAttribute("stroke", "currentColor");
+    circle.setAttribute("stroke-width", "1.6");
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", "3.8");
+    line.setAttribute("y1", "12.2");
+    line.setAttribute("x2", "12.2");
+    line.setAttribute("y2", "3.8");
+    line.setAttribute("stroke", "currentColor");
+    line.setAttribute("stroke-width", "1.6");
+    svg.append(circle, line);
+  }
+  return svg;
+}
+
 export function initTreeEvents(): void {
   $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
   $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(undefined, true));
@@ -908,14 +953,32 @@ export function renderProjectTree(): void {
         folderIconEl = null;
       }
     });
+    const groupExcluded = (t.excluded_groups || []).some(
+      (eg: string) => eg.toLowerCase() === gName.toLowerCase(),
+    );
     const groupMenuItems = () => [
       { label: "新建/添加文件…", run: () => openAddFileDialog(gName, true) },
       { label: "添加已有文件…", run: () => openAddFileDialog(gName, false) },
       { label: "", sep: true, run: () => {} },
+      {
+        label: groupExcluded ? "恢复 Group 参与编译" : "排除整个 Group 编译",
+        run: () => void toggleGroupExcluded(gName, !groupExcluded),
+      },
       { label: "重命名 Group…", run: () => openRenameGroupDialog(gName) },
       { label: "删除 Group…", danger: true, run: () => openDeleteGroupDialog(gName, files.length) },
     ];
     if (keil) {
+      const gExBtn = el("button", {
+        type: "button",
+        class: groupExcluded ? "tree-act-btn tree-act-include" : "tree-act-btn tree-act-exclude",
+        title: groupExcluded ? "恢复 Group 参与编译 (Include in Build)" : "排除整个 Group 编译 (Exclude from Build)",
+        "aria-label": groupExcluded ? `恢复 Group ${gName} 编译` : `排除 Group ${gName} 编译`,
+        onclick: (e: MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void toggleGroupExcluded(gName, !groupExcluded);
+        },
+      }, [makeExcludeSvgIcon(groupExcluded)]);
       const moreBtn = el("button", {
         type: "button",
         class: "tree-more-btn",
@@ -931,7 +994,8 @@ export function renderProjectTree(): void {
         e.preventDefault();
         showTreeContextMenu(null, e.clientX, e.clientY, groupMenuItems());
       });
-      summary.className = "tree-group-head";
+      summary.className = groupExcluded ? "tree-group-head excluded" : "tree-group-head";
+      summary.appendChild(gExBtn);
       summary.appendChild(moreBtn);
       det.appendChild(summary);
     } else {
@@ -940,13 +1004,16 @@ export function renderProjectTree(): void {
 
     for (const f of files) {
       const base = f.path.split(/[\\/]/).pop() || f.path;
+      const iconWrap = el("span", { class: f.excluded ? "tree-icon-wrap is-excluded" : "tree-icon-wrap" }, [
+        createFileIcon(base),
+      ]);
       const fBtn = el("button", {
         type: "button",
         class: f.excluded ? "tree-file excluded" : "tree-file",
         title: f.resolved_path,
         onclick: () => openEditorFile(f.resolved_path, null, null),
       }, [
-        createFileIcon(base),
+        iconWrap,
         el("span", { class: "tree-file-name", text: base }),
       ]);
       if (keil) {
@@ -960,6 +1027,17 @@ export function renderProjectTree(): void {
           { label: "", sep: true, run: () => {} },
           { label: "从工程移除…", danger: true, run: () => openRemoveFileDialog(f) },
         ];
+        const fExBtn = el("button", {
+          type: "button",
+          class: f.excluded ? "tree-act-btn tree-act-include" : "tree-act-btn tree-act-exclude",
+          title: f.excluded ? "恢复参与编译 (Include in Build)" : "排除编译 (Exclude from Build)",
+          "aria-label": f.excluded ? `恢复 ${base} 编译` : `排除 ${base} 编译`,
+          onclick: (e: MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void toggleFileExcluded(f);
+          },
+        }, [makeExcludeSvgIcon(Boolean(f.excluded))]);
         const fMore = el("button", {
           type: "button",
           class: "tree-more-btn",
@@ -975,7 +1053,7 @@ export function renderProjectTree(): void {
           e.preventDefault();
           showTreeContextMenu(null, e.clientX, e.clientY, fileMenuItems());
         });
-        det.appendChild(el("div", { class: "tree-file-row" }, [fBtn, fMore]));
+        det.appendChild(el("div", { class: "tree-file-row" }, [fBtn, fExBtn, fMore]));
       } else {
         det.appendChild(fBtn);
       }

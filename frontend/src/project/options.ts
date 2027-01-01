@@ -3,6 +3,7 @@ import { syncDebugModeUi } from "../core/shell";
 import { openDriverSetup, refreshProbeDropdowns, syncDebuggerPresetSelect } from "./driverSetup";
 import { refreshMemoryUsage, renderPacks, renderProjectTree } from "./project";
 import { markProjectConfigSaved, markTabSaving, unmarkTabSaving } from "../editor/externalSync";
+import { openFolderSetupDialog } from "./folderSetup";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
 
 function fillStudioRunConfigInputs(): void {
@@ -513,6 +514,20 @@ export function initTargetOptionsEvents(): void {
   $("openDriverSetupBtn").addEventListener("click", () => openDriverSetup("tds-tab-debug"));
   $("openFlashSetupBtn").addEventListener("click", () => openDriverSetup("tds-tab-flash"));
   $("refreshProbesBtn").addEventListener("click", refreshProbeDropdowns);
+  $("opt_c_includes_btn")?.addEventListener("click", () => {
+    openFolderSetupDialog({
+      inputId: "opt_c_includes",
+      subtitle: "Setup Compiler Include Paths:",
+      onApply: updateControlPreviews,
+    });
+  });
+  $("opt_a_includes_btn")?.addEventListener("click", () => {
+    openFolderSetupDialog({
+      inputId: "opt_a_includes",
+      subtitle: "Setup Assembler Include Paths:",
+      onApply: updateControlPreviews,
+    });
+  });
   for (const id of [
     "opt_use_ac6", "opt_c_optim", "opt_c_otime", "opt_c_one_elf", "opt_c_c99", "opt_c_gnu",
     "opt_c_defines", "opt_c_includes", "opt_c_misc", "opt_a_thumb", "opt_a_interw",

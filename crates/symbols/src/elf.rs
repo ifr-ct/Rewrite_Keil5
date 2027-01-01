@@ -303,6 +303,8 @@ pub fn parse_explicit_ref(
         type_name: None,
         has_children: false,
         type_id: None,
+        enum_values: Vec::new(),
+        is_function_pointer: false,
         qualifiers: TypeQualifiers::default(),
         region_kind,
         region_name,

@@ -30,6 +30,8 @@ export interface WatchVar {
   has_children?: boolean;
   is_pointer?: boolean;
   is_bitfield?: boolean;
+  is_function_pointer?: boolean;
+  enum_values?: Array<[number, string]>;
   expanded?: boolean;
   loading?: boolean;
   children?: WatchVar[];

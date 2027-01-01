@@ -52,6 +52,96 @@ let loadSymbolsSeq = 0;
 
 export function invalidatePendingSymbolLoads(): void {
   loadSymbolsSeq += 1;
+  addrSymbolCache.clear();
+  addrLookupInFlight.clear();
+}
+
+interface AddressSymbolHint {
+  name: string;
+  kind: string;
+  offset: number;
+}
+
+const addrSymbolCache = new Map<string, AddressSymbolHint | null>();
+const addrLookupInFlight = new Set<string>();
+let addrLookupTimer: number | null = null;
+
+function addrCacheKey(addr: number): string {
+  return `${state.elfPath}|${addr >>> 0}`;
+}
+
+function lookupCachedAddrSymbol(addr: number | null | undefined): AddressSymbolHint | null {
+  if (!state.elfPath || addr === null || addr === undefined || (addr >>> 0) === 0) return null;
+  return addrSymbolCache.get(addrCacheKey(addr)) || null;
+}
+
+function formatAddrWithHint(addr: number, prefixData: boolean): string {
+  const u = addr >>> 0;
+  const hex = `0x${u.toString(16).toUpperCase().padStart(8, "0")}`;
+  const hint = lookupCachedAddrSymbol(u);
+  if (!hint) return hex;
+  const off = hint.offset ? `+0x${hint.offset.toString(16)}` : "";
+  if (hint.kind === "function") return `${hex} ${hint.name}${off}`;
+  return `${hex} ${prefixData ? "&" : ""}${hint.name}${off}`;
+}
+
+function scheduleWatchAddressLookups(): void {
+  if (!state.elfPath || addrLookupTimer !== null) return;
+  addrLookupTimer = window.setTimeout(async () => {
+    addrLookupTimer = null;
+    if (!state.elfPath) return;
+    const reqElf = state.elfPath;
+    const pending: number[] = [];
+    const seen = new Set<number>();
+    const collect = (nodes: WatchVar[]) => {
+      for (const w of nodes) {
+        let candidate: number | null = null;
+        if (w.is_pointer && w.rawBits !== null && w.rawBits !== undefined && (w.rawBits >>> 0) !== 0) {
+          candidate = w.rawBits >>> 0;
+        } else if (w.has_children && !scalarTypeForPoll(w) && w.address !== null && w.address !== undefined && (w.address >>> 0) !== 0) {
+          candidate = w.address >>> 0;
+        }
+        if (candidate !== null && !seen.has(candidate)) {
+          const key = `${reqElf}|${candidate}`;
+          if (!addrSymbolCache.has(key) && !addrLookupInFlight.has(key)) {
+            seen.add(candidate);
+            pending.push(candidate);
+            addrLookupInFlight.add(key);
+          }
+        }
+        if (w.expanded && w.children?.length) collect(w.children);
+      }
+    };
+    collect(state.watch1);
+    collect(state.watch2);
+    if (!pending.length) return;
+    try {
+      const { json } = await api("/api/symbols/lookup_addrs", {
+        method: "POST",
+        body: JSON.stringify({ elf_path: reqElf, addresses: pending }),
+      });
+      const map: Record<string, AddressSymbolHint> = (json.ok && json.data?.symbols) || {};
+      let foundAny = false;
+      for (const addr of pending) {
+        const key = `${reqElf}|${addr}`;
+        const hexKey = `0x${(addr >>> 0).toString(16).padStart(8, "0")}`;
+        const hit = map[hexKey] || null;
+        addrSymbolCache.set(key, hit);
+        if (hit) foundAny = true;
+      }
+      if (foundAny && state.elfPath === reqElf) {
+        renderWatchTables();
+      }
+    } catch {
+      for (const addr of pending) {
+        addrSymbolCache.set(`${reqElf}|${addr}`, null);
+      }
+    } finally {
+      for (const addr of pending) {
+        addrLookupInFlight.delete(`${reqElf}|${addr}`);
+      }
+    }
+  }, 40);
 }
 
 export async function loadSymbols(): Promise<void> {
@@ -185,13 +275,18 @@ function applyResolvedSymbolToWatch(w: WatchVar, sym: any): boolean {
   const nextTypeId = sym.type_id ?? w.type_id ?? null;
   const nextHasChildren = Boolean(sym.has_children) || Boolean(w.has_children);
   const nextBitfield = Boolean(sym.is_bitfield) || Boolean(w.is_bitfield);
+  const nextFnPtr = Boolean(sym.is_function_pointer) || Boolean(w.is_function_pointer);
+  const nextEnums: Array<[number, string]> | undefined =
+    Array.isArray(sym.enum_values) && sym.enum_values.length ? sym.enum_values : w.enum_values;
   const changed = nextAddr !== w.address
     || nextScalar !== w.scalar_type
     || nextTypeName !== w.type_name
     || nextTypeId !== w.type_id
     || nextHasChildren !== Boolean(w.has_children)
     || isPtr !== Boolean(w.is_pointer)
-    || nextBitfield !== Boolean(w.is_bitfield);
+    || nextBitfield !== Boolean(w.is_bitfield)
+    || nextFnPtr !== Boolean(w.is_function_pointer)
+    || nextEnums !== w.enum_values;
   w.address = nextAddr;
   w.scalar_type = nextScalar;
   w.type_name = nextTypeName;
@@ -199,6 +294,8 @@ function applyResolvedSymbolToWatch(w: WatchVar, sym: any): boolean {
   w.has_children = nextHasChildren;
   w.is_pointer = isPtr;
   w.is_bitfield = nextBitfield;
+  w.is_function_pointer = nextFnPtr;
+  w.enum_values = nextEnums;
   return changed;
 }
 
@@ -281,6 +378,8 @@ async function refreshExpandedChildren(node: WatchVar): Promise<void> {
       has_children: Boolean(m.has_children),
       is_pointer: Boolean(m.is_pointer),
       is_bitfield: Boolean(m.is_bitfield),
+      is_function_pointer: Boolean(m.is_function_pointer),
+      enum_values: Array.isArray(m.enum_values) && m.enum_values.length ? m.enum_values : undefined,
       expanded: Boolean(prev?.expanded),
       loading: false,
       children: prev?.children,
@@ -374,6 +473,8 @@ export function addWatch(idx: number, symObj: any): void {
     has_children: Boolean(symObj.has_children),
     is_pointer: isPtr,
     is_bitfield: Boolean(symObj.is_bitfield),
+    is_function_pointer: Boolean(symObj.is_function_pointer),
+    enum_values: Array.isArray(symObj.enum_values) && symObj.enum_values.length ? symObj.enum_values : undefined,
     expanded: false,
     loading: false,
     children: undefined,
@@ -513,6 +614,8 @@ export async function toggleWatchExpand(idx: number, w: WatchVar): Promise<void>
       has_children: Boolean(m.has_children),
       is_pointer: Boolean(m.is_pointer),
       is_bitfield: Boolean(m.is_bitfield),
+      is_function_pointer: Boolean(m.is_function_pointer),
+      enum_values: Array.isArray(m.enum_values) && m.enum_values.length ? m.enum_values : undefined,
       expanded: false,
       loading: false,
       children: undefined,
@@ -526,27 +629,80 @@ export async function toggleWatchExpand(idx: number, w: WatchVar): Promise<void>
     };
   });
   renderWatchTables();
+  scheduleWatchAddressLookups();
   pollOnce();
 }
 
-export function formatVal(w: WatchVar): string {
+function findEnumLabel(w: WatchVar): string | null {
+  const enums = w.enum_values;
+  if (!enums || !enums.length) return null;
+  let numVal: number | null = typeof w.latestVal === "number" ? w.latestVal : null;
+  if (numVal === null && w.rawBits !== null && w.rawBits !== undefined) {
+    numVal = w.rawBits;
+  }
+  if (numVal === null) return null;
+  const target = Math.trunc(numVal);
+  const hit = enums.find(([v]) => v === target);
+  return hit ? hit[1] : null;
+}
+
+function formatHexByScalar(rawBits: number | null | undefined, scalarType: string): string {
+  if (rawBits === null || rawBits === undefined) return "—";
+  const st = (scalarType || "").toLowerCase();
+  const width = st === "u8" || st === "i8" ? 2 : st === "u16" || st === "i16" ? 4 : 8;
+  return `0x${(rawBits >>> 0).toString(16).toUpperCase().padStart(width, "0")}`;
+}
+
+export function formatEditableVal(w: WatchVar): string {
   if (w.is_pointer) {
-    if (w.rawBits !== null && w.rawBits !== undefined) return w.rawHex || `0x${(w.rawBits >>> 0).toString(16).padStart(8, "0")}`;
+    if (w.rawBits !== null && w.rawBits !== undefined) {
+      return `0x${(w.rawBits >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+    }
     return "—";
   }
   if (w.has_children && !scalarTypeForPoll(w)) {
     return w.address !== null && w.address !== undefined
-      ? `0x${w.address.toString(16).toUpperCase().padStart(8, "0")}`
+      ? `0x${(w.address >>> 0).toString(16).toUpperCase().padStart(8, "0")}`
       : "—";
   }
-  if (state.hexDisplay && w.rawBits !== null && w.rawBits !== undefined) return w.rawHex || "—";
+  if (state.hexDisplay && w.rawBits !== null && w.rawBits !== undefined) {
+    return formatHexByScalar(w.rawBits, w.scalar_type);
+  }
   if (typeof w.latestVal === "number") return Number(w.latestVal.toPrecision(6)).toString();
   return "—";
 }
 
-function parseWatchInputValue(raw: string, scalarType: string): number | null {
+export function formatVal(w: WatchVar): string {
+  if (w.is_pointer) {
+    if (w.rawBits !== null && w.rawBits !== undefined) {
+      return formatAddrWithHint(w.rawBits, true);
+    }
+    return "—";
+  }
+  if (w.has_children && !scalarTypeForPoll(w)) {
+    return w.address !== null && w.address !== undefined
+      ? formatAddrWithHint(w.address, true)
+      : "—";
+  }
+  const enumLabel = findEnumLabel(w);
+  if (state.hexDisplay && w.rawBits !== null && w.rawBits !== undefined) {
+    const hex = formatHexByScalar(w.rawBits, w.scalar_type);
+    return enumLabel ? `${hex} ${enumLabel}` : hex;
+  }
+  if (typeof w.latestVal === "number") {
+    const num = Number(w.latestVal.toPrecision(6)).toString();
+    return enumLabel ? `${num} (${enumLabel})` : num;
+  }
+  return "—";
+}
+
+function parseWatchInputValue(raw: string, scalarType: string, enumValues?: Array<[number, string]>): number | null {
   const s = raw.trim();
   if (!s) return null;
+  if (enumValues?.length) {
+    const exact = enumValues.find(([, name]) => name.toLowerCase() === s.toLowerCase());
+    if (exact) return exact[0];
+  }
   if (/^0x[0-9a-f]+$/i.test(s)) {
     const bits = Number.parseInt(s, 16);
     if (!Number.isFinite(bits)) return null;
@@ -657,7 +813,7 @@ export function beginWatchInlineEdit(idx: number, w: WatchVar, valCell: HTMLElem
     return;
   }
   if (state.editingWatch && state.editingWatch.idx === idx && state.editingWatch.name === (w.path || w.name)) return;
-  const formatted = formatVal(w);
+  const formatted = formatEditableVal(w);
   const initialText = formatted === "—" ? "" : formatted;
   state.editingWatch = { idx, name: w.path || w.name, initialText };
 
@@ -681,7 +837,7 @@ export function beginWatchInlineEdit(idx: number, w: WatchVar, valCell: HTMLElem
     if (!shouldCommit || text === "" || text === initialText) {
       return;
     }
-    const parsed = parseWatchInputValue(text, w.scalar_type);
+    const parsed = parseWatchInputValue(text, w.scalar_type, w.enum_values);
     if (parsed === null) {
       logEvent(`无效数值: '${text}' (${w.name})`, "error");
       return;
@@ -954,6 +1110,8 @@ export function unbindWatchChannels(preserveSelection = true): void {
       w.type_id = null;
       w.type_name = null;
       w.has_children = false;
+      w.is_function_pointer = false;
+      w.enum_values = undefined;
       w.expanded = false;
       w.loading = false;
       w.children = [];
@@ -1069,6 +1227,7 @@ export async function pollOnce(): Promise<void> {
     const cutoff = Date.now() - 15 * 1000;
     while (state.samples.length && state.samples[0].t < cutoff) state.samples.shift();
     renderWatchTables();
+    scheduleWatchAddressLookups();
   } catch (err) {
     logEvent(`Poll error: ${err}`, "error");
     stopPolling();

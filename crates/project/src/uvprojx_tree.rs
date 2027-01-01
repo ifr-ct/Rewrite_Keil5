@@ -135,7 +135,7 @@ pub fn compute_keil_rel_path(uvprojx_dir: &Path, file_path: &Path) -> String {
 
 fn strip_verbatim(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
+    if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
         PathBuf::from(rest)
     } else {
         path.to_path_buf()
@@ -143,7 +143,12 @@ fn strip_verbatim(path: &Path) -> PathBuf {
 }
 
 fn normalize_cmp_path(uvprojx_dir: &Path, raw: &str) -> String {
-    let clean = raw.trim().replace('\\', "/");
+    let trimmed = raw.trim();
+    let no_verbatim = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    let clean = no_verbatim.replace('\\', "/");
     let p = Path::new(&clean);
     let abs = if p.is_absolute() {
         strip_verbatim(p)
@@ -784,6 +789,41 @@ pub fn uvprojx_set_file_always_build(
             "                  ",
         );
         group_seg.replace_range(f_open..f_close, &file_seg);
+        seg.replace_range(g_open..g_close, &group_seg);
+        Ok(())
+    })
+}
+
+pub fn uvprojx_set_group_excluded(
+    uvprojx_path: &Path,
+    target_name: &str,
+    group_name: &str,
+    excluded: bool,
+) -> McuResult<()> {
+    patch_uvprojx_target(uvprojx_path, target_name, |seg, _| {
+        let (g_open, _, _, g_close) = find_group_span(seg, group_name.trim()).ok_or_else(|| {
+            McuError::new(
+                ErrorCode::NotFound,
+                FailureStage::ProjectInspect,
+                format!("Group '{group_name}' not found."),
+                false,
+                "Refresh the project tree.",
+            )
+        })?;
+        let mut group_seg = seg[g_open..g_close].to_string();
+        ensure_child_container(&mut group_seg, "Group", "GroupOption", "          ");
+        if let Some((go_open, _, _, go_close)) = find_tag_span(&group_seg, "GroupOption", 0) {
+            let mut go_seg = group_seg[go_open..go_close].to_string();
+            ensure_child_container(&mut go_seg, "GroupOption", "CommonProperty", "            ");
+            set_direct_child_text(
+                &mut go_seg,
+                "CommonProperty",
+                "IncludeInBuild",
+                if excluded { "0" } else { "1" },
+                "              ",
+            );
+            group_seg.replace_range(go_open..go_close, &go_seg);
+        }
         seg.replace_range(g_open..g_close, &group_seg);
         Ok(())
     })
@@ -1430,5 +1470,39 @@ mod tests {
         let xml_reset = std::fs::read_to_string(&proj).unwrap();
         assert!(!xml_reset.contains("<FileOption>"));
         assert!(xml_reset.contains("<UnknownVendorExt>KEEP_ME</UnknownVendorExt>"));
+    }
+
+    #[test]
+    fn verbatim_path_exclude_and_restore_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("MDK-ARM").join("demo.uvprojx");
+        let main_c = dir.path().join("Core").join("Src").join("main.c");
+        std::fs::create_dir_all(proj.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(main_c.parent().unwrap()).unwrap();
+        std::fs::write(&proj, SAMPLE_UVPROJX).unwrap();
+        std::fs::write(&main_c, "int main(void){}\n").unwrap();
+
+        let verbatim_proj = PathBuf::from(format!(r"\\?\{}", proj.to_string_lossy()));
+        uvprojx_set_file_excluded(&verbatim_proj, "Debug", "Application", &main_c.to_string_lossy(), true).unwrap();
+        let m1 = inspect_uvprojx(&verbatim_proj, Some("Debug")).unwrap();
+        assert!(!m1.project_path.contains(r"\\?\"));
+        let f1 = &m1.targets[0].files[0];
+        assert!(f1.excluded);
+        assert!(!f1.resolved_path.contains(r"\\?\"));
+        assert!(!f1.resolved_path.contains(".."));
+
+        // Simulate restoring via a verbatim path with forward slashes & '..'
+        let ugly_path = format!(r"\\?\{}\MDK-ARM\..\Core\Src\main.c", dir.path().to_string_lossy());
+        uvprojx_set_file_excluded(&verbatim_proj, "Debug", "Application", &ugly_path, false).unwrap();
+        let m2 = inspect_uvprojx(&verbatim_proj, Some("Debug")).unwrap();
+        assert!(!m2.targets[0].files[0].excluded);
+
+        // Group exclude and restore round-trip
+        uvprojx_set_group_excluded(&verbatim_proj, "Debug", "Application", true).unwrap();
+        let m3 = inspect_uvprojx(&verbatim_proj, Some("Debug")).unwrap();
+        assert!(m3.targets[0].excluded_groups.contains(&"Application".to_string()));
+        uvprojx_set_group_excluded(&verbatim_proj, "Debug", "Application", false).unwrap();
+        let m4 = inspect_uvprojx(&verbatim_proj, Some("Debug")).unwrap();
+        assert!(!m4.targets[0].excluded_groups.contains(&"Application".to_string()));
     }
 }

@@ -1,5 +1,6 @@
 import { $, api, el, fmtBytes, logEvent, state } from "../core/state";
 import { markProjectConfigSaved, markTabSaving, unmarkTabSaving } from "../editor/externalSync";
+import { openFolderSetupDialog } from "./folderSetup";
 import { renderProjectTree } from "./project";
 
 interface FileOptionsState {
@@ -286,6 +287,13 @@ export function initFileOptionsEvents(): void {
   $("foptOkBtn").addEventListener("click", () => { void saveFileOptions(); });
   $("foptDefaultsBtn").addEventListener("click", resetFileOptionsToDefaults);
   $("fopt_file_type").addEventListener("change", syncComprImgEnabled);
+  $("fopt_c_includes_btn")?.addEventListener("click", () => {
+    openFolderSetupDialog({
+      inputId: "fopt_c_includes",
+      subtitle: "Setup File Compiler Include Paths:",
+      onApply: updateFileCCppPreview,
+    });
+  });
 
   for (const [id] of [...PROP_TRI_IDS.map(([i]) => [i]), ...CCPP_TRI_IDS.map(([i]) => [i])]) {
     const chk = document.getElementById(id) as HTMLInputElement | null;

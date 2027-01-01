@@ -925,6 +925,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             | "/api/project/tree/group/add"
             | "/api/project/tree/group/rename"
             | "/api/project/tree/group/delete"
+            | "/api/project/tree/group/toggle_exclude"
             | "/api/project/tree/file/add"
             | "/api/project/tree/file/remove"
             | "/api/project/tree/file/rename"
@@ -1208,10 +1209,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 #[serde(default)]
                 kind: String,
                 initial_dir: Option<String>,
+                base_dir: Option<String>,
             }
             let req = serde_json::from_slice::<Req>(&body).unwrap_or_default();
             let kind = match req.kind.as_str() {
                 "file" => "file",
+                "folder" => "folder",
                 "elf" => "elf",
                 "pack" => "pack",
                 "icon_theme" => "icon_theme",
@@ -1219,9 +1222,16 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             }
             .to_string();
             let init_dir = req.initial_dir;
-            let picked = tokio::task::spawn_blocking(move || open_native_file_dialog(&kind, init_dir.as_deref()))
-                .await
-                .unwrap_or(None);
+            let kind_bg = kind.clone();
+            let picked = tokio::task::spawn_blocking(move || {
+                if kind_bg == "folder" {
+                    open_native_folder_dialog(init_dir.as_deref())
+                } else {
+                    open_native_file_dialog(&kind_bg, init_dir.as_deref())
+                }
+            })
+            .await
+            .unwrap_or(None);
             let Some(path) = picked else {
                 return write_json(&mut stream, 200, &json!({
                     "ok": true,
@@ -1244,12 +1254,21 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             } else {
                 clean_path.clone()
             };
+            let rel_path = if kind == "folder" {
+                req.base_dir
+                    .as_deref()
+                    .filter(|b| !b.trim().is_empty())
+                    .map(|b| mcu_project::compute_keil_rel_path(Path::new(b), &path).replace('\\', "/"))
+            } else {
+                None
+            };
             write_json(&mut stream, 200, &json!({
                 "ok": true,
                 "data": {
                     "cancelled": false,
                     "path": clean_path,
                     "project_path": project_path,
+                    "rel_path": rel_path,
                 }
             })).await
         }
@@ -1860,6 +1879,27 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside writable roots." } })).await;
             };
             if let Err(e) = mcu_project::uvprojx_set_file_excluded(&safe_proj, &req.target, &req.group_name, &req.file_path, req.excluded) {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await;
+            }
+            state.cpp_index_cache.lock().await.clear();
+            let updated = mcu_project::inspect_uvprojx(&safe_proj, None).ok();
+            write_json(&mut stream, 200, &json!({ "ok": true, "data": { "project": updated } })).await
+        }
+        ("POST", "/api/project/tree/group/toggle_exclude") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                target: String,
+                group_name: String,
+                excluded: bool,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_write_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside writable roots." } })).await;
+            };
+            if let Err(e) = mcu_project::uvprojx_set_group_excluded(&safe_proj, &req.target, &req.group_name, req.excluded) {
                 return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await;
             }
             state.cpp_index_cache.lock().await.clear();
@@ -3314,6 +3354,13 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                     return write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": msg } })).await;
                 }
             };
+            state.add_allowed_root(&install_path).await;
+            state.add_write_root(&install_path).await;
+            let examples_dir = install_path.join("examples");
+            if examples_dir.is_dir() {
+                state.add_allowed_root(&examples_dir).await;
+                state.add_write_root(&examples_dir).await;
+            }
 
             let mut uvprojx_updated = false;
             let mut always_build_set = false;
@@ -3599,6 +3646,34 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                     write_json(&mut stream, 200, &json!({
                         "ok": true,
                         "data": { "members": members }
+                    })).await
+                }
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("POST", "/api/symbols/lookup_addrs") => {
+            #[derive(Deserialize)]
+            struct Req {
+                elf_path: String,
+                addresses: Vec<u64>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            match state.load_symbols_cached(Path::new(&req.elf_path)).await {
+                Ok(idx) => {
+                    let mut symbols = serde_json::Map::new();
+                    for addr in req.addresses.into_iter().take(256) {
+                        if let Some(hint) = idx.describe_address(addr) {
+                            symbols.insert(
+                                format!("0x{addr:08x}"),
+                                serde_json::to_value(hint).unwrap_or(Value::Null),
+                            );
+                        }
+                    }
+                    write_json(&mut stream, 200, &json!({
+                        "ok": true,
+                        "data": { "symbols": symbols }
                     })).await
                 }
                 Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
@@ -4798,6 +4873,161 @@ fn open_native_file_dialog(kind: &str, initial_dir: Option<&str>) -> Option<Path
     #[cfg(not(windows))]
     {
         let _ = (kind, initial_dir);
+        None
+    }
+}
+
+fn open_native_folder_dialog(initial_dir: Option<&str>) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::ptr::{null, null_mut};
+
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+        const BIF_EDITBOX: u32 = 0x0010;
+        const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+        const BFFM_INITIALIZED: u32 = 1;
+        const BFFM_SETSELECTIONW: u32 = 0x0400 + 103;
+        const WS_EX_TOPMOST: u32 = 0x0000_0008;
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_POPUP: u32 = 0x8000_0000;
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOMOVE: u32 = 0x0002;
+        const HWND_TOPMOST: *mut c_void = -1isize as *mut c_void;
+
+        #[repr(C)]
+        struct BrowseInfoW {
+            hwnd_owner: *mut c_void,
+            pidl_root: *const c_void,
+            psz_display_name: *mut u16,
+            lpsz_title: *const u16,
+            ul_flags: u32,
+            lpfn: Option<unsafe extern "system" fn(*mut c_void, u32, isize, isize) -> i32>,
+            l_param: isize,
+            i_image: i32,
+        }
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
+            fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> i32;
+        }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+            fn CoUninitialize();
+            fn CoTaskMemFree(pv: *mut c_void);
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn CreateWindowExW(
+                dw_ex_style: u32,
+                lp_class_name: *const u16,
+                lp_window_name: *const u16,
+                dw_style: u32,
+                x: i32,
+                y: i32,
+                n_width: i32,
+                n_height: i32,
+                hwnd_parent: *mut c_void,
+                h_menu: *mut c_void,
+                h_instance: *mut c_void,
+                lp_param: *mut c_void,
+            ) -> *mut c_void;
+            fn SetWindowPos(
+                hwnd: *mut c_void,
+                hwnd_insert_after: *mut c_void,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                u_flags: u32,
+            ) -> i32;
+            fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+            fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+            fn DestroyWindow(hwnd: *mut c_void) -> i32;
+            fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+        }
+
+        unsafe extern "system" fn browse_cb(hwnd: *mut c_void, msg: u32, _lparam: isize, lpdata: isize) -> i32 {
+            if msg == BFFM_INITIALIZED && lpdata != 0 {
+                SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, lpdata);
+            }
+            0
+        }
+
+        let to_wide_null = |s: &str| -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        let title_w = to_wide_null("Select Include Folder");
+        let static_class_w = to_wide_null("STATIC");
+        let empty_w = to_wide_null("");
+        let init_dir_w = initial_dir
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| d.trim_start_matches(r"\\?\").trim_start_matches("//?/"))
+            .filter(|d| Path::new(d).is_dir())
+            .map(to_wide_null);
+        let mut display_buf = vec![0u16; 260];
+        let mut path_buf = vec![0u16; 4096];
+
+        unsafe {
+            let hr = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED);
+            let owner_hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                static_class_w.as_ptr(),
+                empty_w.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            if !owner_hwnd.is_null() {
+                SetWindowPos(owner_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                SetForegroundWindow(owner_hwnd);
+                BringWindowToTop(owner_hwnd);
+            }
+
+            let mut bi = BrowseInfoW {
+                hwnd_owner: owner_hwnd,
+                pidl_root: null(),
+                psz_display_name: display_buf.as_mut_ptr(),
+                lpsz_title: title_w.as_ptr(),
+                ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+                lpfn: if init_dir_w.is_some() { Some(browse_cb) } else { None },
+                l_param: init_dir_w.as_ref().map(|v| v.as_ptr() as isize).unwrap_or(0),
+                i_image: 0,
+            };
+            let pidl = SHBrowseForFolderW(&mut bi);
+            let ok = if !pidl.is_null() {
+                let res = SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr());
+                CoTaskMemFree(pidl);
+                res != 0
+            } else {
+                false
+            };
+            if !owner_hwnd.is_null() {
+                DestroyWindow(owner_hwnd);
+            }
+            if hr >= 0 {
+                CoUninitialize();
+            }
+            if !ok {
+                return None;
+            }
+        }
+        let end = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        let s = String::from_utf16_lossy(&path_buf[..end]);
+        if s.trim().is_empty() { None } else { Some(PathBuf::from(s)) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = initial_dir;
         None
     }
 }

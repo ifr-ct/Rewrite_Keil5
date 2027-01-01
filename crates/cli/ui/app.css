@@ -1007,8 +1007,8 @@ dialog.sdk-dialog .dialog-head { display: flex; align-items: center; justify-con
 .right-sidebar .data-table { table-layout: fixed; width: 100%; }
 .right-sidebar .data-table th { white-space: nowrap; overflow: visible; }
 .right-sidebar .data-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.keil-watch-table th:nth-child(2) { width: 32%; }
-.keil-watch-table th:nth-child(3) { width: 24%; }
+.keil-watch-table th:nth-child(2) { width: 38%; }
+.keil-watch-table th:nth-child(3) { width: 22%; }
 .keil-watch-table th:nth-child(4),
 .keil-watch-table td:nth-child(4) {
   width: 28px;
@@ -2235,3 +2235,118 @@ dialog.dialog-file-options {
   background: var(--surface-alt);
   border: 1px solid var(--border);
 }
+
+/* Keil-style Include Paths row & Folder Setup modal */
+.opt-include-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.opt-include-row .grow { flex: 1 1 auto; min-inline-size: 0; }
+.opt-ellipsis-btn {
+  flex: 0 0 auto;
+  min-inline-size: 28px;
+  padding-inline: 6px;
+  font-weight: 700;
+}
+dialog.dialog-folder-setup {
+  max-inline-size: min(580px, 92vw);
+  inline-size: 100%;
+  padding: 14px 16px;
+}
+.fsetup-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-block-end: none;
+  border-radius: 4px 4px 0 0;
+}
+.fsetup-list {
+  min-block-size: 220px;
+  max-block-size: 48vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0 0 4px 4px;
+  background: var(--bg);
+  padding: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.fsetup-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fsetup-row:hover { background: var(--surface-alt); }
+.fsetup-row.selected {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.fsetup-row-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fsetup-row-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  padding: 1px 4px;
+  font-size: 12px;
+}
+
+/* EIDE-style Exclude / Include inline actions & badge in project tree */
+.tree-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.tree-icon-wrap.is-excluded::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e5534b;
+  box-shadow: 0 0 0 1px var(--surface);
+  background-image: linear-gradient(#fff, #fff);
+  background-size: 4px 1.4px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.tree-act-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+.tree-act-btn:hover, .tree-act-btn:focus-visible { background: var(--surface-alt); }
+.tree-act-btn svg { width: 14px; height: 14px; display: block; }
+.tree-act-exclude { color: #e5534b; opacity: 0; transition: opacity 0.12s ease; }
+.tree-file-row:hover .tree-act-exclude,
+.tree-file-row:focus-within .tree-act-exclude,
+.tree-group-head:hover .tree-act-exclude,
+.tree-group-head:focus-within .tree-act-exclude { opacity: 1; }
+.tree-act-include { color: #3fb950; opacity: 1; }
+.tree-group-head.excluded > .tree-group-label { color: var(--muted); text-decoration: line-through; }

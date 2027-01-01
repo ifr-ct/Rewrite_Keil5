@@ -1323,7 +1323,12 @@
             </div>
             <fieldset class="opt-fs">
               <legend>Include Paths &amp; Misc Controls</legend>
-              <label>Include Paths (以分号 `;` 分隔) <textarea id="opt_c_includes" rows="3" class="mono"></textarea></label>
+              <label>Include Paths (以分号 `;` 分隔)
+                <div class="opt-include-row">
+                  <input id="opt_c_includes" type="text" class="mono grow" spellcheck="false">
+                  <button id="opt_c_includes_btn" type="button" class="btn btn-xs opt-ellipsis-btn" title="Folder Setup (浏览/管理 Include Paths)…">…</button>
+                </div>
+              </label>
               <label>Misc Controls <input id="opt_c_misc" type="text" class="mono"></label>
               <label>Compiler control string (预览) <pre id="opt_c_preview" class="control-preview mono"></pre></label>
             </fieldset>
@@ -1351,7 +1356,12 @@
               <legend>Symbols &amp; Include Paths</legend>
               <label>Define <input id="opt_a_defines" type="text" class="mono"></label>
               <label>Undefine <input id="opt_a_undefines" type="text" class="mono"></label>
-              <label>Include Paths <textarea id="opt_a_includes" rows="3" class="mono"></textarea></label>
+              <label>Include Paths (以分号 `;` 分隔)
+                <div class="opt-include-row">
+                  <input id="opt_a_includes" type="text" class="mono grow" spellcheck="false">
+                  <button id="opt_a_includes_btn" type="button" class="btn btn-xs opt-ellipsis-btn" title="Folder Setup (浏览/管理 Include Paths)…">…</button>
+                </div>
+              </label>
               <label>Misc Controls <input id="opt_a_misc" type="text" class="mono"></label>
               <label>Assembler control string (预览) <pre id="opt_a_preview" class="control-preview mono"></pre></label>
             </fieldset>
@@ -2103,7 +2113,10 @@
             <fieldset class="opt-fs">
               <legend>Include Paths &amp; Misc Controls</legend>
               <label>Include Paths (以分号 `;` 分隔)
-                <textarea id="fopt_c_includes" rows="2" class="mono"></textarea>
+                <div class="opt-include-row">
+                  <input id="fopt_c_includes" type="text" class="mono grow" spellcheck="false">
+                  <button id="fopt_c_includes_btn" type="button" class="btn btn-xs opt-ellipsis-btn" title="Folder Setup (浏览/管理 Include Paths)…">…</button>
+                </div>
               </label>
               <label>Misc Controls
                 <input id="fopt_c_misc" type="text" class="mono">
@@ -2122,6 +2135,25 @@
       <button id="foptDefaultsBtn" type="button" class="btn">Defaults</button>
       <button id="foptCancelBtn" type="button" class="btn" autofocus>Cancel</button>
       <button id="foptOkBtn" type="button" class="btn btn-primary">OK</button>
+    </div>
+  </dialog>
+
+  <!-- Native Modal: Keil-style Folder Setup (Include Paths) -->
+  <dialog id="folderSetupDialog" class="dialog-folder-setup" closedby="any" aria-labelledby="folder-setup-title">
+    <h1 id="folder-setup-title">Folder Setup</h1>
+    <div class="fsetup-toolbar">
+      <span id="fsetupSubtitle" class="small">Setup Compiler Include Paths:</span>
+      <div class="toolbar-group">
+        <button id="fsAddBtn" type="button" class="btn btn-xs" title="新增路径 (Insert)" aria-label="新增路径">＋</button>
+        <button id="fsDelBtn" type="button" class="btn btn-xs" style="color:var(--err)" title="删除选中路径 (Delete)" aria-label="删除选中路径">✕</button>
+        <button id="fsUpBtn" type="button" class="btn btn-xs" title="上移" aria-label="上移">↑</button>
+        <button id="fsDownBtn" type="button" class="btn btn-xs" title="下移" aria-label="下移">↓</button>
+      </div>
+    </div>
+    <div id="fsList" class="fsetup-list mono" role="listbox" aria-label="Include Paths 列表"></div>
+    <div class="dialog-actions">
+      <button id="fsCancelBtn" type="button" class="btn">Cancel</button>
+      <button id="fsOkBtn" type="button" class="btn btn-primary" autofocus>OK</button>
     </div>
   </dialog>
 

@@ -254,7 +254,7 @@
     return { status: res.status, json };
   }
   function displayPath(p) {
-    return (p || "").replace(/^\\\\\?\\/, "");
+    return (p || "").replace(/^(?:\\\\\?\\|\/\/\?\/)/, "");
   }
   function normalizePathKey(p) {
     const cleaned = displayPath(p).replace(/\//g, "\\");
@@ -1724,6 +1724,154 @@
     return out;
   }
 
+  // src/project/folderSetup.ts
+  var activeOpts = null;
+  var items = [];
+  var selectedIdx = -1;
+  var editingIdx = -1;
+  function renderList() {
+    const list = $("fsList");
+    if (!list) return;
+    list.replaceChildren();
+    items.forEach((val, idx) => {
+      const isSel = idx === selectedIdx;
+      const isEdit = idx === editingIdx;
+      const row = el("div", {
+        class: isSel ? "fsetup-row selected" : "fsetup-row",
+        role: "option",
+        "aria-selected": isSel ? "true" : "false",
+        onclick: () => {
+          selectedIdx = idx;
+          renderList();
+        },
+        ondblclick: () => {
+          selectedIdx = idx;
+          editingIdx = idx;
+          renderList();
+        }
+      });
+      if (isEdit) {
+        const inp = el("input", {
+          type: "text",
+          class: "fsetup-row-input mono",
+          value: val,
+          placeholder: "../path/to/include"
+        });
+        inp.addEventListener("input", () => {
+          items[idx] = inp.value;
+        });
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            items[idx] = inp.value.trim();
+            editingIdx = -1;
+            renderList();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            editingIdx = -1;
+            renderList();
+          }
+        });
+        inp.addEventListener("click", (e) => e.stopPropagation());
+        row.appendChild(inp);
+        window.setTimeout(() => {
+          inp.focus();
+          inp.select();
+        }, 0);
+      } else {
+        row.appendChild(el("span", {
+          class: val ? "fsetup-row-text" : "fsetup-row-text muted",
+          text: val || "(\u7A7A\u8DEF\u5F84 \u2014 \u53CC\u51FB\u8F93\u5165\u6216\u70B9\u51FB\u53F3\u4FA7 \u2026 \u6D4F\u89C8\u6587\u4EF6\u5939)",
+          title: val
+        }));
+      }
+      const browseBtn = el("button", {
+        type: "button",
+        class: "btn btn-xs opt-ellipsis-btn",
+        text: "\u2026",
+        title: "\u6D4F\u89C8\u6587\u4EF6\u5939",
+        onclick: async (e) => {
+          e.stopPropagation();
+          selectedIdx = idx;
+          const { json } = await api("/api/dialog/open", {
+            method: "POST",
+            body: JSON.stringify({
+              kind: "folder",
+              initial_dir: state.project?.base_dir || void 0,
+              base_dir: state.project?.base_dir || void 0
+            })
+          });
+          if (json.ok && !json.data?.cancelled) {
+            const chosen = json.data.rel_path || json.data.path || "";
+            if (chosen) {
+              items[idx] = chosen;
+              editingIdx = -1;
+              renderList();
+            }
+          }
+        }
+      });
+      row.appendChild(browseBtn);
+      list.appendChild(row);
+    });
+  }
+  function openFolderSetupDialog(opts) {
+    const input = document.getElementById(opts.inputId);
+    const dlg = $("folderSetupDialog");
+    if (!input || !dlg) return;
+    activeOpts = opts;
+    $("fsetupSubtitle").textContent = opts.subtitle || "Setup Compiler Include Paths:";
+    items = (input.value || "").split(";").map((s) => s.trim()).filter(Boolean);
+    selectedIdx = items.length ? 0 : -1;
+    editingIdx = -1;
+    renderList();
+    dlg.showModal();
+  }
+  function initFolderSetupEvents() {
+    const dlg = $("folderSetupDialog");
+    if (!dlg) return;
+    $("fsAddBtn")?.addEventListener("click", () => {
+      const insertAt = selectedIdx >= 0 ? selectedIdx + 1 : items.length;
+      items.splice(insertAt, 0, "");
+      selectedIdx = insertAt;
+      editingIdx = insertAt;
+      renderList();
+    });
+    $("fsDelBtn")?.addEventListener("click", () => {
+      if (selectedIdx < 0 || selectedIdx >= items.length) return;
+      items.splice(selectedIdx, 1);
+      editingIdx = -1;
+      if (selectedIdx >= items.length) selectedIdx = items.length - 1;
+      renderList();
+    });
+    $("fsUpBtn")?.addEventListener("click", () => {
+      if (selectedIdx <= 0 || selectedIdx >= items.length) return;
+      editingIdx = -1;
+      [items[selectedIdx - 1], items[selectedIdx]] = [items[selectedIdx], items[selectedIdx - 1]];
+      selectedIdx -= 1;
+      renderList();
+    });
+    $("fsDownBtn")?.addEventListener("click", () => {
+      if (selectedIdx < 0 || selectedIdx >= items.length - 1) return;
+      editingIdx = -1;
+      [items[selectedIdx + 1], items[selectedIdx]] = [items[selectedIdx], items[selectedIdx + 1]];
+      selectedIdx += 1;
+      renderList();
+    });
+    $("fsCancelBtn")?.addEventListener("click", () => dlg.close());
+    $("fsOkBtn")?.addEventListener("click", () => {
+      if (activeOpts) {
+        const input = document.getElementById(activeOpts.inputId);
+        if (input) {
+          input.value = items.map((s) => s.trim()).filter(Boolean).join(";");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        activeOpts.onApply?.();
+      }
+      dlg.close();
+    });
+  }
+
   // src/project/fileOptions.ts
   var activeCtx = null;
   function triLabel(val) {
@@ -1977,6 +2125,13 @@
     });
     $("foptDefaultsBtn").addEventListener("click", resetFileOptionsToDefaults);
     $("fopt_file_type").addEventListener("change", syncComprImgEnabled);
+    $("fopt_c_includes_btn")?.addEventListener("click", () => {
+      openFolderSetupDialog({
+        inputId: "fopt_c_includes",
+        subtitle: "Setup File Compiler Include Paths:",
+        onApply: updateFileCCppPreview
+      });
+    });
     for (const [id] of [...PROP_TRI_IDS.map(([i]) => [i]), ...CCPP_TRI_IDS.map(([i]) => [i])]) {
       const chk = document.getElementById(id);
       if (!chk) continue;
@@ -3103,6 +3258,20 @@
     $("openDriverSetupBtn").addEventListener("click", () => openDriverSetup("tds-tab-debug"));
     $("openFlashSetupBtn").addEventListener("click", () => openDriverSetup("tds-tab-flash"));
     $("refreshProbesBtn").addEventListener("click", refreshProbeDropdowns);
+    $("opt_c_includes_btn")?.addEventListener("click", () => {
+      openFolderSetupDialog({
+        inputId: "opt_c_includes",
+        subtitle: "Setup Compiler Include Paths:",
+        onApply: updateControlPreviews
+      });
+    });
+    $("opt_a_includes_btn")?.addEventListener("click", () => {
+      openFolderSetupDialog({
+        inputId: "opt_a_includes",
+        subtitle: "Setup Assembler Include Paths:",
+        onApply: updateControlPreviews
+      });
+    });
     for (const id of [
       "opt_use_ac6",
       "opt_c_optim",
@@ -4448,6 +4617,85 @@
   var loadSymbolsSeq = 0;
   function invalidatePendingSymbolLoads() {
     loadSymbolsSeq += 1;
+    addrSymbolCache.clear();
+    addrLookupInFlight.clear();
+  }
+  var addrSymbolCache = /* @__PURE__ */ new Map();
+  var addrLookupInFlight = /* @__PURE__ */ new Set();
+  var addrLookupTimer = null;
+  function addrCacheKey(addr) {
+    return `${state.elfPath}|${addr >>> 0}`;
+  }
+  function lookupCachedAddrSymbol(addr) {
+    if (!state.elfPath || addr === null || addr === void 0 || addr >>> 0 === 0) return null;
+    return addrSymbolCache.get(addrCacheKey(addr)) || null;
+  }
+  function formatAddrWithHint(addr, prefixData) {
+    const u = addr >>> 0;
+    const hex = `0x${u.toString(16).toUpperCase().padStart(8, "0")}`;
+    const hint = lookupCachedAddrSymbol(u);
+    if (!hint) return hex;
+    const off = hint.offset ? `+0x${hint.offset.toString(16)}` : "";
+    if (hint.kind === "function") return `${hex} ${hint.name}${off}`;
+    return `${hex} ${prefixData ? "&" : ""}${hint.name}${off}`;
+  }
+  function scheduleWatchAddressLookups() {
+    if (!state.elfPath || addrLookupTimer !== null) return;
+    addrLookupTimer = window.setTimeout(async () => {
+      addrLookupTimer = null;
+      if (!state.elfPath) return;
+      const reqElf = state.elfPath;
+      const pending = [];
+      const seen = /* @__PURE__ */ new Set();
+      const collect = (nodes) => {
+        for (const w of nodes) {
+          let candidate = null;
+          if (w.is_pointer && w.rawBits !== null && w.rawBits !== void 0 && w.rawBits >>> 0 !== 0) {
+            candidate = w.rawBits >>> 0;
+          } else if (w.has_children && !scalarTypeForPoll(w) && w.address !== null && w.address !== void 0 && w.address >>> 0 !== 0) {
+            candidate = w.address >>> 0;
+          }
+          if (candidate !== null && !seen.has(candidate)) {
+            const key = `${reqElf}|${candidate}`;
+            if (!addrSymbolCache.has(key) && !addrLookupInFlight.has(key)) {
+              seen.add(candidate);
+              pending.push(candidate);
+              addrLookupInFlight.add(key);
+            }
+          }
+          if (w.expanded && w.children?.length) collect(w.children);
+        }
+      };
+      collect(state.watch1);
+      collect(state.watch2);
+      if (!pending.length) return;
+      try {
+        const { json } = await api("/api/symbols/lookup_addrs", {
+          method: "POST",
+          body: JSON.stringify({ elf_path: reqElf, addresses: pending })
+        });
+        const map = json.ok && json.data?.symbols || {};
+        let foundAny = false;
+        for (const addr of pending) {
+          const key = `${reqElf}|${addr}`;
+          const hexKey = `0x${(addr >>> 0).toString(16).padStart(8, "0")}`;
+          const hit = map[hexKey] || null;
+          addrSymbolCache.set(key, hit);
+          if (hit) foundAny = true;
+        }
+        if (foundAny && state.elfPath === reqElf) {
+          renderWatchTables();
+        }
+      } catch {
+        for (const addr of pending) {
+          addrSymbolCache.set(`${reqElf}|${addr}`, null);
+        }
+      } finally {
+        for (const addr of pending) {
+          addrLookupInFlight.delete(`${reqElf}|${addr}`);
+        }
+      }
+    }, 40);
   }
   async function loadSymbols() {
     if (!state.elfPath) return;
@@ -4569,7 +4817,9 @@
     const nextTypeId = sym.type_id ?? w.type_id ?? null;
     const nextHasChildren = Boolean(sym.has_children) || Boolean(w.has_children);
     const nextBitfield = Boolean(sym.is_bitfield) || Boolean(w.is_bitfield);
-    const changed = nextAddr !== w.address || nextScalar !== w.scalar_type || nextTypeName !== w.type_name || nextTypeId !== w.type_id || nextHasChildren !== Boolean(w.has_children) || isPtr !== Boolean(w.is_pointer) || nextBitfield !== Boolean(w.is_bitfield);
+    const nextFnPtr = Boolean(sym.is_function_pointer) || Boolean(w.is_function_pointer);
+    const nextEnums = Array.isArray(sym.enum_values) && sym.enum_values.length ? sym.enum_values : w.enum_values;
+    const changed = nextAddr !== w.address || nextScalar !== w.scalar_type || nextTypeName !== w.type_name || nextTypeId !== w.type_id || nextHasChildren !== Boolean(w.has_children) || isPtr !== Boolean(w.is_pointer) || nextBitfield !== Boolean(w.is_bitfield) || nextFnPtr !== Boolean(w.is_function_pointer) || nextEnums !== w.enum_values;
     w.address = nextAddr;
     w.scalar_type = nextScalar;
     w.type_name = nextTypeName;
@@ -4577,6 +4827,8 @@
     w.has_children = nextHasChildren;
     w.is_pointer = isPtr;
     w.is_bitfield = nextBitfield;
+    w.is_function_pointer = nextFnPtr;
+    w.enum_values = nextEnums;
     return changed;
   }
   function isWatchUnresolved(w) {
@@ -4649,6 +4901,8 @@
         has_children: Boolean(m.has_children),
         is_pointer: Boolean(m.is_pointer),
         is_bitfield: Boolean(m.is_bitfield),
+        is_function_pointer: Boolean(m.is_function_pointer),
+        enum_values: Array.isArray(m.enum_values) && m.enum_values.length ? m.enum_values : void 0,
         expanded: Boolean(prev?.expanded),
         loading: false,
         children: prev?.children,
@@ -4739,6 +4993,8 @@
       has_children: Boolean(symObj.has_children),
       is_pointer: isPtr,
       is_bitfield: Boolean(symObj.is_bitfield),
+      is_function_pointer: Boolean(symObj.is_function_pointer),
+      enum_values: Array.isArray(symObj.enum_values) && symObj.enum_values.length ? symObj.enum_values : void 0,
       expanded: false,
       loading: false,
       children: void 0,
@@ -4869,6 +5125,8 @@
         has_children: Boolean(m.has_children),
         is_pointer: Boolean(m.is_pointer),
         is_bitfield: Boolean(m.is_bitfield),
+        is_function_pointer: Boolean(m.is_function_pointer),
+        enum_values: Array.isArray(m.enum_values) && m.enum_values.length ? m.enum_values : void 0,
         expanded: false,
         loading: false,
         children: void 0,
@@ -4882,23 +5140,71 @@
       };
     });
     renderWatchTables();
+    scheduleWatchAddressLookups();
     pollOnce();
   }
-  function formatVal(w) {
+  function findEnumLabel(w) {
+    const enums = w.enum_values;
+    if (!enums || !enums.length) return null;
+    let numVal = typeof w.latestVal === "number" ? w.latestVal : null;
+    if (numVal === null && w.rawBits !== null && w.rawBits !== void 0) {
+      numVal = w.rawBits;
+    }
+    if (numVal === null) return null;
+    const target = Math.trunc(numVal);
+    const hit = enums.find(([v]) => v === target);
+    return hit ? hit[1] : null;
+  }
+  function formatHexByScalar(rawBits, scalarType) {
+    if (rawBits === null || rawBits === void 0) return "\u2014";
+    const st = (scalarType || "").toLowerCase();
+    const width = st === "u8" || st === "i8" ? 2 : st === "u16" || st === "i16" ? 4 : 8;
+    return `0x${(rawBits >>> 0).toString(16).toUpperCase().padStart(width, "0")}`;
+  }
+  function formatEditableVal(w) {
     if (w.is_pointer) {
-      if (w.rawBits !== null && w.rawBits !== void 0) return w.rawHex || `0x${(w.rawBits >>> 0).toString(16).padStart(8, "0")}`;
+      if (w.rawBits !== null && w.rawBits !== void 0) {
+        return `0x${(w.rawBits >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+      }
       return "\u2014";
     }
     if (w.has_children && !scalarTypeForPoll(w)) {
-      return w.address !== null && w.address !== void 0 ? `0x${w.address.toString(16).toUpperCase().padStart(8, "0")}` : "\u2014";
+      return w.address !== null && w.address !== void 0 ? `0x${(w.address >>> 0).toString(16).toUpperCase().padStart(8, "0")}` : "\u2014";
     }
-    if (state.hexDisplay && w.rawBits !== null && w.rawBits !== void 0) return w.rawHex || "\u2014";
+    if (state.hexDisplay && w.rawBits !== null && w.rawBits !== void 0) {
+      return formatHexByScalar(w.rawBits, w.scalar_type);
+    }
     if (typeof w.latestVal === "number") return Number(w.latestVal.toPrecision(6)).toString();
     return "\u2014";
   }
-  function parseWatchInputValue(raw, scalarType) {
+  function formatVal(w) {
+    if (w.is_pointer) {
+      if (w.rawBits !== null && w.rawBits !== void 0) {
+        return formatAddrWithHint(w.rawBits, true);
+      }
+      return "\u2014";
+    }
+    if (w.has_children && !scalarTypeForPoll(w)) {
+      return w.address !== null && w.address !== void 0 ? formatAddrWithHint(w.address, true) : "\u2014";
+    }
+    const enumLabel = findEnumLabel(w);
+    if (state.hexDisplay && w.rawBits !== null && w.rawBits !== void 0) {
+      const hex = formatHexByScalar(w.rawBits, w.scalar_type);
+      return enumLabel ? `${hex} ${enumLabel}` : hex;
+    }
+    if (typeof w.latestVal === "number") {
+      const num = Number(w.latestVal.toPrecision(6)).toString();
+      return enumLabel ? `${num} (${enumLabel})` : num;
+    }
+    return "\u2014";
+  }
+  function parseWatchInputValue(raw, scalarType, enumValues) {
     const s = raw.trim();
     if (!s) return null;
+    if (enumValues?.length) {
+      const exact = enumValues.find(([, name]) => name.toLowerCase() === s.toLowerCase());
+      if (exact) return exact[0];
+    }
     if (/^0x[0-9a-f]+$/i.test(s)) {
       const bits = Number.parseInt(s, 16);
       if (!Number.isFinite(bits)) return null;
@@ -5003,7 +5309,7 @@
       return;
     }
     if (state.editingWatch && state.editingWatch.idx === idx && state.editingWatch.name === (w.path || w.name)) return;
-    const formatted = formatVal(w);
+    const formatted = formatEditableVal(w);
     const initialText = formatted === "\u2014" ? "" : formatted;
     state.editingWatch = { idx, name: w.path || w.name, initialText };
     const input = el("input", {
@@ -5025,7 +5331,7 @@
       if (!shouldCommit || text === "" || text === initialText) {
         return;
       }
-      const parsed = parseWatchInputValue(text, w.scalar_type);
+      const parsed = parseWatchInputValue(text, w.scalar_type, w.enum_values);
       if (parsed === null) {
         logEvent(`\u65E0\u6548\u6570\u503C: '${text}' (${w.name})`, "error");
         return;
@@ -5256,6 +5562,8 @@
         w.type_id = null;
         w.type_name = null;
         w.has_children = false;
+        w.is_function_pointer = false;
+        w.enum_values = void 0;
         w.expanded = false;
         w.loading = false;
         w.children = [];
@@ -5367,6 +5675,7 @@
       const cutoff = Date.now() - 15 * 1e3;
       while (state.samples.length && state.samples[0].t < cutoff) state.samples.shift();
       renderWatchTables();
+      scheduleWatchAddressLookups();
     } catch (err) {
       logEvent(`Poll error: ${err}`, "error");
       stopPolling();
@@ -8018,13 +8327,13 @@ ${c.author} \xB7 ${c.relative_time}`,
     const focusEl = body.querySelector("[autofocus]");
     if (focusEl && !danger) window.setTimeout(() => focusEl.focus(), 0);
   }
-  function showTreeContextMenu(anchorEl, x, y, items) {
+  function showTreeContextMenu(anchorEl, x, y, items2) {
     const menu = $("treeContextMenu");
     const inner = $("treeContextMenuInner");
     const ctxAnchor = $("treeCtxAnchor");
     if (!menu || !inner) return;
     inner.replaceChildren();
-    for (const it of items) {
+    for (const it of items2) {
       if (it.sep) {
         inner.appendChild(el("hr", { "aria-hidden": "true" }));
         continue;
@@ -8477,6 +8786,52 @@ ${c.author} \xB7 ${c.relative_time}`,
     applyUpdatedProject(json.data?.project);
     logEvent(`${!f.excluded ? "Excluded" : "Included"} '${f.path}' in build`, "ok");
   }
+  async function toggleGroupExcluded(groupName, excluded) {
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/toggle_exclude", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: state.project.project_path,
+        target: state.activeTarget.name,
+        group_name: groupName,
+        excluded
+      })
+    }));
+    if (!json.ok) {
+      logEvent(`Toggle group exclude failed: ${json.error?.message || "error"}`, "error");
+      return;
+    }
+    applyUpdatedProject(json.data?.project);
+    logEvent(`${excluded ? "Excluded" : "Included"} group '${groupName}' in build`, "ok");
+  }
+  function makeExcludeSvgIcon(excluded) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    if (excluded) {
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("fill", "currentColor");
+      path.setAttribute("d", "M9 3H7v4H3v2h4v4h2V9h4V7H9V3z");
+      svg.appendChild(path);
+    } else {
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", "8");
+      circle.setAttribute("cy", "8");
+      circle.setAttribute("r", "6");
+      circle.setAttribute("fill", "none");
+      circle.setAttribute("stroke", "currentColor");
+      circle.setAttribute("stroke-width", "1.6");
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", "3.8");
+      line.setAttribute("y1", "12.2");
+      line.setAttribute("x2", "12.2");
+      line.setAttribute("y2", "3.8");
+      line.setAttribute("stroke", "currentColor");
+      line.setAttribute("stroke-width", "1.6");
+      svg.append(circle, line);
+    }
+    return svg;
+  }
   function initTreeEvents() {
     $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
     $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(void 0, true));
@@ -8826,15 +9181,33 @@ ${c.author} \xB7 ${c.relative_time}`,
           folderIconEl = null;
         }
       });
+      const groupExcluded = (t2.excluded_groups || []).some(
+        (eg) => eg.toLowerCase() === gName.toLowerCase()
+      );
       const groupMenuItems = () => [
         { label: "\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6\u2026", run: () => openAddFileDialog(gName, true) },
         { label: "\u6DFB\u52A0\u5DF2\u6709\u6587\u4EF6\u2026", run: () => openAddFileDialog(gName, false) },
         { label: "", sep: true, run: () => {
         } },
+        {
+          label: groupExcluded ? "\u6062\u590D Group \u53C2\u4E0E\u7F16\u8BD1" : "\u6392\u9664\u6574\u4E2A Group \u7F16\u8BD1",
+          run: () => void toggleGroupExcluded(gName, !groupExcluded)
+        },
         { label: "\u91CD\u547D\u540D Group\u2026", run: () => openRenameGroupDialog(gName) },
         { label: "\u5220\u9664 Group\u2026", danger: true, run: () => openDeleteGroupDialog(gName, files.length) }
       ];
       if (keil) {
+        const gExBtn = el("button", {
+          type: "button",
+          class: groupExcluded ? "tree-act-btn tree-act-include" : "tree-act-btn tree-act-exclude",
+          title: groupExcluded ? "\u6062\u590D Group \u53C2\u4E0E\u7F16\u8BD1 (Include in Build)" : "\u6392\u9664\u6574\u4E2A Group \u7F16\u8BD1 (Exclude from Build)",
+          "aria-label": groupExcluded ? `\u6062\u590D Group ${gName} \u7F16\u8BD1` : `\u6392\u9664 Group ${gName} \u7F16\u8BD1`,
+          onclick: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void toggleGroupExcluded(gName, !groupExcluded);
+          }
+        }, [makeExcludeSvgIcon(groupExcluded)]);
         const moreBtn = el("button", {
           type: "button",
           class: "tree-more-btn",
@@ -8850,7 +9223,8 @@ ${c.author} \xB7 ${c.relative_time}`,
           e.preventDefault();
           showTreeContextMenu(null, e.clientX, e.clientY, groupMenuItems());
         });
-        summary.className = "tree-group-head";
+        summary.className = groupExcluded ? "tree-group-head excluded" : "tree-group-head";
+        summary.appendChild(gExBtn);
         summary.appendChild(moreBtn);
         det.appendChild(summary);
       } else {
@@ -8858,13 +9232,16 @@ ${c.author} \xB7 ${c.relative_time}`,
       }
       for (const f of files) {
         const base = f.path.split(/[\\/]/).pop() || f.path;
+        const iconWrap = el("span", { class: f.excluded ? "tree-icon-wrap is-excluded" : "tree-icon-wrap" }, [
+          createFileIcon(base)
+        ]);
         const fBtn = el("button", {
           type: "button",
           class: f.excluded ? "tree-file excluded" : "tree-file",
           title: f.resolved_path,
           onclick: () => openEditorFile(f.resolved_path, null, null)
         }, [
-          createFileIcon(base),
+          iconWrap,
           el("span", { class: "tree-file-name", text: base })
         ]);
         if (keil) {
@@ -8880,6 +9257,17 @@ ${c.author} \xB7 ${c.relative_time}`,
             } },
             { label: "\u4ECE\u5DE5\u7A0B\u79FB\u9664\u2026", danger: true, run: () => openRemoveFileDialog(f) }
           ];
+          const fExBtn = el("button", {
+            type: "button",
+            class: f.excluded ? "tree-act-btn tree-act-include" : "tree-act-btn tree-act-exclude",
+            title: f.excluded ? "\u6062\u590D\u53C2\u4E0E\u7F16\u8BD1 (Include in Build)" : "\u6392\u9664\u7F16\u8BD1 (Exclude from Build)",
+            "aria-label": f.excluded ? `\u6062\u590D ${base} \u7F16\u8BD1` : `\u6392\u9664 ${base} \u7F16\u8BD1`,
+            onclick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void toggleFileExcluded(f);
+            }
+          }, [makeExcludeSvgIcon(Boolean(f.excluded))]);
           const fMore = el("button", {
             type: "button",
             class: "tree-more-btn",
@@ -8895,7 +9283,7 @@ ${c.author} \xB7 ${c.relative_time}`,
             e.preventDefault();
             showTreeContextMenu(null, e.clientX, e.clientY, fileMenuItems());
           });
-          det.appendChild(el("div", { class: "tree-file-row" }, [fBtn, fMore]));
+          det.appendChild(el("div", { class: "tree-file-row" }, [fBtn, fExBtn, fMore]));
         } else {
           det.appendChild(fBtn);
         }
@@ -10579,9 +10967,9 @@ Target: ${target || "default"}`)) {
               textDocument: { uri },
               position: { line: position.lineNumber - 1, character: position.column - 1 }
             });
-            const items = Array.isArray(res) ? res : res?.items || [];
+            const items2 = Array.isArray(res) ? res : res?.items || [];
             return {
-              suggestions: items.map((it) => ({
+              suggestions: items2.map((it) => ({
                 label: it.label,
                 kind: mapLspCompletionKind(M, it.kind),
                 detail: it.detail || void 0,
@@ -11651,7 +12039,7 @@ ${c.value}
     const cmdOnly = raw.startsWith(">");
     const symOnly = raw.startsWith("@");
     const q = (cmdOnly || symOnly ? raw.slice(1) : raw).trim().toLowerCase();
-    const items = [];
+    const items2 = [];
     if (symOnly) {
       const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
       if (tab) {
@@ -11661,7 +12049,7 @@ ${c.value}
         });
         for (const s of json.ok && Array.isArray(json.data) ? json.data : []) {
           if (!q || s.name.toLowerCase().includes(q)) {
-            items.push({ kind: s.kind.toUpperCase(), label: s.name, hint: `Ln ${s.line}`, run: () => jumpToLine(s.line) });
+            items2.push({ kind: s.kind.toUpperCase(), label: s.name, hint: `Ln ${s.line}`, run: () => jumpToLine(s.line) });
           }
         }
       }
@@ -11669,19 +12057,19 @@ ${c.value}
       for (const c of commandRegistry.listCommands()) {
         const fullLabel = c.category ? `${c.category}: ${c.title}` : c.title;
         if (!q || fullLabel.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) {
-          items.push({ kind: "CMD", label: fullLabel, hint: c.shortcut || "", run: () => commandRegistry.execute(c.id) });
+          items2.push({ kind: "CMD", label: fullLabel, hint: c.shortcut || "", run: () => commandRegistry.execute(c.id) });
         }
       }
       if (!cmdOnly) {
         for (const f of state.activeTarget?.files || []) {
           const base = f.path.split(/[\\/]/).pop() || f.path;
           if (!q || base.toLowerCase().includes(q) || f.group.toLowerCase().includes(q)) {
-            items.push({ kind: "FILE", label: base, hint: f.group, run: () => openEditorFile(f.resolved_path, null, null) });
+            items2.push({ kind: "FILE", label: base, hint: f.group, run: () => openEditorFile(f.resolved_path, null, null) });
           }
         }
         for (const v of state.symbolsCache.slice(0, 80)) {
           if (!q || v.name.toLowerCase().includes(q)) {
-            items.push({
+            items2.push({
               kind: "SYM",
               label: v.name,
               hint: v.address != null ? `0x${v.address.toString(16)} \u2192 W1` : "W1",
@@ -11691,7 +12079,7 @@ ${c.value}
         }
       }
     }
-    state.paletteItems = items.slice(0, 40);
+    state.paletteItems = items2.slice(0, 40);
     state.paletteIndex = 0;
     const box = $("paletteResults");
     box.replaceChildren();
@@ -12501,12 +12889,12 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
         group.querySelectorAll("button:not([role])").forEach((item) => item.setAttribute("role", "menuitem"));
         group.addEventListener("keydown", (event) => {
           if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-          const items = [...group.querySelectorAll("button")].filter((x) => !x.disabled);
-          const cur = items.indexOf(document.activeElement);
+          const items2 = [...group.querySelectorAll("button")].filter((x) => !x.disabled);
+          const cur = items2.indexOf(document.activeElement);
           if (cur < 0) return;
-          const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (cur + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+          const next = event.key === "Home" ? 0 : event.key === "End" ? items2.length - 1 : (cur + (event.key === "ArrowUp" ? -1 : 1) + items2.length) % items2.length;
           event.preventDefault();
-          items[next].focus({ preventScroll: true });
+          items2[next].focus({ preventScroll: true });
         });
       });
     }
@@ -12623,6 +13011,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     initFindEvents();
     initTargetOptionsEvents();
     initFileOptionsEvents();
+    initFolderSetupEvents();
     initDriverSetupEvents();
     initFlashEraseEvents();
     initFlashDownloadEvents();

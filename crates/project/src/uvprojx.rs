@@ -7,8 +7,9 @@ use quick_xml::Reader;
 use std::path::Path;
 
 pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<ProjectModel> {
-    let content = std::fs::read_to_string(path).map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
-    let base_dir = path
+    let clean_path = strip_verbatim_path(path);
+    let content = std::fs::read_to_string(&clean_path).map_err(|e| McuError::io(FailureStage::ProjectInspect, e))?;
+    let base_dir = clean_path
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| Path::new(".").to_path_buf());
@@ -56,6 +57,7 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                             include_paths: Vec::new(),
                             misc_controls: Vec::new(),
                             groups: Vec::new(),
+                            excluded_groups: Vec::new(),
                             files: Vec::new(),
                             scripts: Vec::new(),
                             packs: Vec::new(),
@@ -83,7 +85,7 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                             defines: cur_group_defines.clone(),
                             include_paths: cur_group_includes.clone(),
                             misc_controls: Vec::new(),
-                            provenance: format!("{}:{}", path.display(), cur_group_name),
+                            provenance: format!("{}:{}", clean_path.display(), cur_group_name),
                         });
                     }
                     "package" => {
@@ -253,6 +255,14 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                                 if !t.groups.iter().any(|g| g.eq_ignore_ascii_case(&cur_group_name)) {
                                     t.groups.push(cur_group_name.clone());
                                 }
+                                if cur_group_excluded
+                                    && !t
+                                        .excluded_groups
+                                        .iter()
+                                        .any(|g| g.eq_ignore_ascii_case(&cur_group_name))
+                                {
+                                    t.excluded_groups.push(cur_group_name.clone());
+                                }
                             }
                         }
                     }
@@ -344,12 +354,21 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
 
     Ok(ProjectModel {
         kind: ProjectKind::KeilUvprojx,
-        project_path: path.to_string_lossy().into_owned(),
+        project_path: clean_path.to_string_lossy().into_owned(),
         base_dir: base_dir.to_string_lossy().into_owned(),
         targets,
         compatibility_notes: notes,
         unknown_fields: project_unknown,
     })
+}
+
+fn strip_verbatim_path(path: &Path) -> std::path::PathBuf {
+    let s = path.to_string_lossy();
+    let stripped = s
+        .strip_prefix(r"\\?\")
+        .or_else(|| s.strip_prefix("//?/"))
+        .unwrap_or(&s);
+    std::path::PathBuf::from(stripped)
 }
 
 fn resolve_rel(base: &Path, raw: &str) -> String {
@@ -366,8 +385,9 @@ fn resolve_rel(base: &Path, raw: &str) -> String {
 
 fn normalize_lexical_path(path: &Path) -> std::path::PathBuf {
     use std::path::Component;
+    let clean = strip_verbatim_path(path);
     let mut out = std::path::PathBuf::new();
-    for comp in path.components() {
+    for comp in clean.components() {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {

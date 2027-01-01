@@ -43,6 +43,7 @@ import { initMigrateEvents } from "./project/migrate";
 import { cancelActiveBuild, consumePendingTrustBuildMode, requestBuild } from "./project/build";
 import { initTargetOptionsEvents, openTargetOptions } from "./project/options";
 import { initFileOptionsEvents } from "./project/fileOptions";
+import { initFolderSetupEvents } from "./project/folderSetup";
 import { initDriverSetupEvents } from "./project/driverSetup";
 import { initTerminal } from "./terminal/terminal";
 import { initScope } from "./scope/scope";
@@ -135,6 +136,7 @@ function initEvents(): void {
   initFindEvents();
   initTargetOptionsEvents();
   initFileOptionsEvents();
+  initFolderSetupEvents();
   initDriverSetupEvents();
   initFlashEraseEvents();
   initFlashDownloadEvents();

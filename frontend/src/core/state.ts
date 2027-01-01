@@ -278,7 +278,7 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
 }
 
 export function displayPath(p: string | null | undefined): string {
-  return (p || "").replace(/^\\\\\?\\/, "");
+  return (p || "").replace(/^(?:\\\\\?\\|\/\/\?\/)/, "");
 }
 
 export function normalizePathKey(p: string | null | undefined): string {
