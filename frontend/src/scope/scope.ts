@@ -1,8 +1,10 @@
 import { $, PALETTE, STUDIO_TOKEN, api, el, logEvent, state } from "../core/state";
 import type { WatchVar } from "../core/types";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
+import { markTabSaving, resetProjectConfigTracking, unmarkTabSaving } from "../editor/externalSync";
 import { getSelectedExpressionForScope } from "../editor/monaco";
 import { SCOPE_TAB_PATH, openScopeTab } from "../editor/tabs";
+import { inspectProject } from "../project/project";
 
 interface ScopeChannel {
   id: string;
@@ -1031,6 +1033,235 @@ export function initScope(): void {
   $("scopeBlackboxDumpBtn")?.addEventListener("click", async () => {
     const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
     if (json.ok) logEvent(`黑匣子已导出: ${json.data.path}`, "ok");
+  });
+
+  // Axon C99 Firmware SDK Generator & One-Click Installer
+  let sdkInstallDir = "";
+  let sdkRamRegions: Array<{ name: string; start: number; end: number }> = [];
+  let sdkPreviewFiles: Record<string, string> = {};
+  let sdkActiveFile = "examples/axon_example_freertos.c";
+  let sdkPreviewTimer = 0;
+
+  const fmtHex32 = (n: number) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+  const parseHexOrDec = (raw: string): number | null => {
+    const s = raw.trim();
+    if (!s) return null;
+    const v = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
+    return Number.isFinite(v) && v >= 0 && v <= 0xffffffff ? v : null;
+  };
+
+  const collectSdkOptions = () => ({
+    port: ($("scopeSdkPort") as HTMLSelectElement)?.value || "bare_metal",
+    header: (($("scopeSdkHeader") as HTMLInputElement)?.value || "AA55").trim(),
+    max_channels: Number(($("scopeSdkMaxCh") as HTMLInputElement)?.value) || 12,
+    frame_timeout_ms: Number(($("scopeSdkTimeout") as HTMLInputElement)?.value) || 500,
+    rx_ring_size: Number(($("scopeSdkRing") as HTMLSelectElement)?.value) || 256,
+    ram_regions: sdkRamRegions,
+    include_justfloat: Boolean(($("scopeSdkJustFloat") as HTMLInputElement)?.checked),
+    enable_cmd_reset: Boolean(($("scopeSdkCmdReset") as HTMLInputElement)?.checked),
+    allow_zero_fingerprint: Boolean(($("scopeSdkZeroFp") as HTMLInputElement)?.checked),
+    strict_alignment: Boolean(($("scopeSdkStrictAlign") as HTMLInputElement)?.checked),
+  });
+
+  const renderSdkPreview = () => {
+    const pre = $("scopeSdkPreviewCode");
+    if (pre) pre.textContent = sdkPreviewFiles[sdkActiveFile] || "// 暂无预览内容";
+    document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+      const f = (btn as HTMLElement).dataset.sdkFile || "";
+      btn.classList.toggle("is-active", f === sdkActiveFile);
+    });
+  };
+
+  const refreshSdkPreview = async () => {
+    const st = $("scopeSdkStatus");
+    const { json } = await api("/api/telemetry/sdk/preview", {
+      method: "POST",
+      body: JSON.stringify({ options: collectSdkOptions() }),
+    });
+    if (json.ok && json.data?.files) {
+      sdkPreviewFiles = json.data.files;
+      renderSdkPreview();
+      if (st && st.dataset.err === "1") {
+        st.textContent = "仅写入 Middlewares/AxonTelemetry/，不修改 main.c 或中断文件。";
+        st.style.color = "";
+        st.dataset.err = "0";
+      }
+    } else if (st) {
+      st.textContent = `参数错误: ${json.error?.message || "无效参数"}`;
+      st.style.color = "var(--err)";
+      st.dataset.err = "1";
+    }
+  };
+
+  const scheduleSdkPreview = () => {
+    if (sdkPreviewTimer) window.clearTimeout(sdkPreviewTimer);
+    sdkPreviewTimer = window.setTimeout(() => void refreshSdkPreview(), 180);
+  };
+
+  const renderSdkRamRows = () => {
+    const host = $("scopeSdkRamList");
+    if (!host) return;
+    host.replaceChildren();
+    sdkRamRegions.forEach((reg, idx) => {
+      const nameInput = el("input", { type: "text", value: reg.name, title: "区域名" }) as HTMLInputElement;
+      const startInput = el("input", { type: "text", value: fmtHex32(reg.start), title: "起始地址 (包含)" }) as HTMLInputElement;
+      const endInput = el("input", { type: "text", value: fmtHex32(reg.end), title: "结束地址 (不包含)" }) as HTMLInputElement;
+      nameInput.addEventListener("input", () => { reg.name = nameInput.value; scheduleSdkPreview(); });
+      startInput.addEventListener("change", () => {
+        const v = parseHexOrDec(startInput.value);
+        if (v !== null) { reg.start = v; scheduleSdkPreview(); }
+      });
+      endInput.addEventListener("change", () => {
+        const v = parseHexOrDec(endInput.value);
+        if (v !== null) { reg.end = v; scheduleSdkPreview(); }
+      });
+      const delBtn = el("button", {
+        type: "button",
+        class: "btn btn-xs",
+        text: "×",
+        title: "删除区域",
+        onclick: () => {
+          if (sdkRamRegions.length <= 1) return;
+          sdkRamRegions.splice(idx, 1);
+          renderSdkRamRows();
+          scheduleSdkPreview();
+        },
+      });
+      host.appendChild(el("div", { class: "sdk-ram-row" }, [nameInput, startInput, endInput, delBtn]));
+    });
+  };
+
+  $("scopeSdkBtn")?.addEventListener("click", async () => {
+    const dlg = $("scopeSdkDialog") as HTMLDialogElement | null;
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    const info = $("scopeSdkDetectInfo");
+    const st = $("scopeSdkStatus");
+    if (info) info.textContent = "正在探测当前工程与板级信息…";
+    if (st) {
+      st.textContent = "仅写入 Middlewares/AxonTelemetry/，不修改 main.c 或中断文件。";
+      st.style.color = "";
+      st.dataset.err = "0";
+    }
+    const { json } = await api("/api/telemetry/sdk/detect", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: state.project?.project_path || undefined,
+        target_name: state.activeTarget?.name || undefined,
+        elf_path: currentElfPath() || undefined,
+      }),
+    });
+    if (!json.ok) {
+      if (info) info.textContent = `探测失败: ${json.error?.message || "未知错误"}`;
+      return;
+    }
+    const d = json.data;
+    sdkInstallDir = d.install_dir || "";
+    const opts = d.options;
+    ($("scopeSdkPort") as HTMLSelectElement).value = opts.port || "bare_metal";
+    ($("scopeSdkHeader") as HTMLInputElement).value = opts.header || "AA55";
+    ($("scopeSdkMaxCh") as HTMLInputElement).value = String(opts.max_channels ?? 12);
+    ($("scopeSdkTimeout") as HTMLInputElement).value = String(opts.frame_timeout_ms ?? 500);
+    ($("scopeSdkRing") as HTMLSelectElement).value = String(opts.rx_ring_size ?? 256);
+    ($("scopeSdkJustFloat") as HTMLInputElement).checked = Boolean(opts.include_justfloat);
+    ($("scopeSdkCmdReset") as HTMLInputElement).checked = Boolean(opts.enable_cmd_reset);
+    ($("scopeSdkZeroFp") as HTMLInputElement).checked = Boolean(opts.allow_zero_fingerprint);
+    ($("scopeSdkStrictAlign") as HTMLInputElement).checked = Boolean(opts.strict_alignment);
+    sdkRamRegions = Array.isArray(opts.ram_regions) ? opts.ram_regions : [];
+    renderSdkRamRows();
+
+    sdkActiveFile = opts.port === "freertos"
+      ? "examples/axon_example_freertos.c"
+      : "examples/axon_example_baremetal.c";
+
+    if (info) {
+      const chip = d.device ? `芯片: ${d.device}` : "未绑定芯片";
+      const installed = d.already_installed ? " · 已安装(可覆盖升级)" : "";
+      info.textContent = `${chip} · ${d.detection_reason}${installed}${sdkInstallDir ? ` · 目标: ${sdkInstallDir}` : ""}`;
+    }
+    await refreshSdkPreview();
+  });
+
+  [
+    "scopeSdkPort",
+    "scopeSdkHeader",
+    "scopeSdkMaxCh",
+    "scopeSdkTimeout",
+    "scopeSdkRing",
+    "scopeSdkJustFloat",
+    "scopeSdkCmdReset",
+    "scopeSdkZeroFp",
+    "scopeSdkStrictAlign",
+  ].forEach((id) => {
+    $(id)?.addEventListener("change", scheduleSdkPreview);
+    $(id)?.addEventListener("input", scheduleSdkPreview);
+  });
+
+  $("scopeSdkAddRamBtn")?.addEventListener("click", () => {
+    sdkRamRegions.push({ name: `RAM_${sdkRamRegions.length}`, start: 0x24000000, end: 0x24080000 });
+    renderSdkRamRows();
+    scheduleSdkPreview();
+  });
+
+  document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      sdkActiveFile = (btn as HTMLElement).dataset.sdkFile || "axon_config.h";
+      renderSdkPreview();
+    });
+  });
+
+  $("scopeSdkCopyBtn")?.addEventListener("click", async () => {
+    const txt = sdkPreviewFiles[sdkActiveFile] || "";
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      const st = $("scopeSdkStatus");
+      if (st) { st.textContent = `已复制 ${sdkActiveFile}`; st.style.color = "var(--ok)"; }
+    } catch {
+      logEvent("剪贴板不可用，请手动选中复制。", "error");
+    }
+  });
+
+  const closeSdkDlg = () => ($("scopeSdkDialog") as HTMLDialogElement | null)?.close();
+  $("scopeSdkCloseBtn")?.addEventListener("click", closeSdkDlg);
+  $("scopeSdkCloseTopBtn")?.addEventListener("click", closeSdkDlg);
+
+  $("scopeSdkInstallBtn")?.addEventListener("click", async () => {
+    const projPath = state.project?.project_path || "";
+    const st = $("scopeSdkStatus");
+    const btn = $("scopeSdkInstallBtn") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    if (projPath) markTabSaving(projPath);
+    try {
+      const { json } = await api("/api/telemetry/sdk/install", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: projPath || undefined,
+          target_name: state.activeTarget?.name || undefined,
+          install_dir: sdkInstallDir || undefined,
+          options: collectSdkOptions(),
+          register_in_project: true,
+        }),
+      });
+      if (!json.ok) {
+        const msg = json.error?.message || "安装失败";
+        if (st) { st.textContent = msg; st.style.color = "var(--err)"; st.dataset.err = "1"; }
+        logEvent(`Axon SDK 添加失败: ${msg}`, "error");
+        return;
+      }
+      resetProjectConfigTracking();
+      const d = json.data;
+      const msg = `已写入 ${d.files_written?.length || 0} 个文件到 ${d.install_dir}`
+        + (d.uvprojx_updated ? " · 已注册 .uvprojx (AxonTelemetry 组 + AlwaysBuild + IncludePath)" : "");
+      if (st) { st.textContent = msg; st.style.color = "var(--ok)"; st.dataset.err = "0"; }
+      logEvent(msg, "ok");
+      if (projPath && d.uvprojx_updated) {
+        await inspectProject(projPath, state.activeTarget?.name);
+      }
+    } finally {
+      if (projPath) unmarkTabSaving(projPath);
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Restore Axon keyboard shortcuts while the oscilloscope tab is active.

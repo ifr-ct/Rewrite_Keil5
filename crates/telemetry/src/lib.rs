@@ -2,6 +2,7 @@ pub mod channels;
 pub mod justfloat;
 pub mod protocol;
 pub mod recorder;
+pub mod sdk_generator;
 pub mod serial;
 pub mod udp;
 

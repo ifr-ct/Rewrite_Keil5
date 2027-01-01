@@ -733,6 +733,7 @@ export function initMonacoEditor(): void {
   });
 
   // Delegate IDE shortcuts inside Monaco through unified CommandRegistry.
+  monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyN, () => commandRegistry.execute("file.new"));
   monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyS, () => commandRegistry.execute("file.save"));
   monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyMod.Alt | M.KeyCode.KeyF, () => commandRegistry.execute("edit.findInFiles"));
   monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyP, () => commandRegistry.execute("tools.quickOpen"));

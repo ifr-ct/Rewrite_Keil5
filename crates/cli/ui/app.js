@@ -1724,6 +1724,288 @@
     return out;
   }
 
+  // src/project/fileOptions.ts
+  var activeCtx = null;
+  function triLabel(val) {
+    if (val === 1) return "\u542F\u7528";
+    if (val === 0) return "\u7981\u7528";
+    return "\u9ED8\u8BA4";
+  }
+  function setTriState(id, rawVal, fallback = 2) {
+    const chk = document.getElementById(id);
+    if (!chk) return;
+    const v = rawVal === 0 || rawVal === 1 || rawVal === 2 ? rawVal : fallback;
+    chk.dataset.tristate = String(v);
+    chk.checked = v === 1;
+    chk.indeterminate = v === 2;
+    const label = chk.closest("label");
+    const tag = label?.querySelector(".fopt-tri-tag");
+    if (tag) tag.textContent = triLabel(v);
+    chk.title = `\u5F53\u524D\uFF1A${triLabel(v)}\uFF08\u70B9\u51FB\u5728 \u9ED8\u8BA4 / \u542F\u7528 / \u7981\u7528 \u95F4\u5207\u6362\uFF09`;
+  }
+  function getTriState(id, fallback = 2) {
+    const chk = document.getElementById(id);
+    if (!chk) return fallback;
+    const v = Number(chk.dataset.tristate);
+    return v === 0 || v === 1 || v === 2 ? v : fallback;
+  }
+  var PROP_TRI_IDS = [
+    ["fopt_include_build", "include_in_build", 2],
+    ["fopt_always_build", "always_build", 2],
+    ["fopt_gen_asm", "generate_assembly_file", 2],
+    ["fopt_asm_src", "assemble_assembly_file", 2],
+    ["fopt_compr_img", "compr_img", 1]
+  ];
+  var CCPP_TRI_IDS = [
+    ["fopt_c_otime", "optimize_for_time"],
+    ["fopt_c_one_elf", "one_elf_section_per_func"],
+    ["fopt_c_c99", "c99_mode"],
+    ["fopt_c_gnu", "gnu_extensions"],
+    ["fopt_c_strict", "strict_ansi"],
+    ["fopt_c_enum_int", "enum_is_int"],
+    ["fopt_c_plain_ch", "plain_char_is_signed"],
+    ["fopt_c_split_ls", "split_ldm_stm"],
+    ["fopt_c_ropi", "ropi"],
+    ["fopt_c_rwpi", "rwpi"],
+    ["fopt_c_thumb", "thumb_mode"],
+    ["fopt_c_xo", "execute_only"]
+  ];
+  function fillRegionSelect(selectId, regions, selectedVal) {
+    const sel = $(selectId);
+    if (!sel) return;
+    sel.replaceChildren(el("option", { value: "0", text: "<default>" }));
+    for (const r of regions || []) {
+      sel.appendChild(el("option", { value: String(r.value), text: r.label }));
+    }
+    sel.value = String(selectedVal ?? 0);
+  }
+  function syncComprImgEnabled() {
+    const ft = $("fopt_file_type")?.value;
+    const chk = $("fopt_compr_img");
+    if (chk) chk.disabled = ft !== "9";
+  }
+  function updateFileCCppPreview() {
+    const pre = $("fopt_c_preview");
+    if (!pre) return;
+    const flags = [];
+    const optim = Number($("fopt_c_optim").value);
+    if (optim > 0) {
+      flags.push(["", "-O0", "-O1", "-O2", "-O3", "-Obalanced", "-Oz", "-Ofast"][optim] || "");
+    }
+    const c99 = getTriState("fopt_c_c99");
+    if (c99 === 1) flags.push(activeCtx?.useAc6 ? "-std=c99" : "--c99");
+    else if (c99 === 0) flags.push("(no-c99)");
+    const oneElf = getTriState("fopt_c_one_elf");
+    if (oneElf === 1) flags.push(activeCtx?.useAc6 ? "-ffunction-sections" : "--split_sections");
+    if (getTriState("fopt_c_otime") === 1) flags.push("-Otime");
+    if (getTriState("fopt_c_gnu") === 1) flags.push("--gnu");
+    const defs = $("fopt_c_defines").value.split(/[,;\s]+/).filter(Boolean);
+    for (const d of defs) flags.push(`-D${d}`);
+    const undefs = $("fopt_c_undefines").value.split(/[,;\s]+/).filter(Boolean);
+    for (const u of undefs) flags.push(`-U${u}`);
+    const incs = $("fopt_c_includes").value.split(";").map((s) => s.trim()).filter(Boolean);
+    for (const inc of incs) flags.push(`-I${inc}`);
+    const misc = $("fopt_c_misc").value.trim();
+    if (misc) flags.push(misc);
+    pre.textContent = flags.filter(Boolean).join(" ") || "(\u7EE7\u627F Target \u8BBE\u7F6E)";
+  }
+  function fillFileOptionsForm(opts, useAc6, romRegions, ramRegions) {
+    $("file-options-title").textContent = `Options for File '${opts.file_name || opts.file_path}'`;
+    $("foptGroupBadge").textContent = `Group: ${opts.group_name}`;
+    $("fopt_path").value = opts.file_path || "";
+    $("fopt_file_type").value = String(opts.file_type || "1");
+    $("fopt_size").value = opts.exists_on_disk && opts.size_bytes != null ? `${opts.size_bytes} Bytes (${fmtBytes(opts.size_bytes)})` : "\u6587\u4EF6\u4E0D\u5B58\u5728";
+    $("fopt_mtime").value = opts.exists_on_disk && opts.last_modified_ms != null ? new Date(opts.last_modified_ms).toLocaleString() : "\u2014";
+    $("fopt_stop_exit").value = String(opts.properties?.stop_on_exit_code ?? 11);
+    $("fopt_custom_arg").value = opts.properties?.custom_argument || "";
+    for (const [id, key, fb] of PROP_TRI_IDS) {
+      setTriState(id, opts.properties?.[key], fb);
+    }
+    syncComprImgEnabled();
+    fillRegionSelect("fopt_mem_code", romRegions, opts.properties?.code_const_region ?? 0);
+    fillRegionSelect("fopt_mem_zi", ramRegions, opts.properties?.zi_region ?? 0);
+    fillRegionSelect("fopt_mem_other", ramRegions, opts.properties?.other_data_region ?? 0);
+    const c = opts.c_cpp || {};
+    $("fopt_c_defines").value = c.defines || "";
+    $("fopt_c_undefines").value = c.undefines || "";
+    $("fopt_c_optim").value = String(c.optim ?? 0);
+    $("fopt_c_warnings").value = String(c.warnings ?? 0);
+    $("fopt_c_v6lang").value = String(c.ac6_c_lang ?? 0);
+    $("fopt_c_v6langp").value = String(c.ac6_cpp_lang ?? 0);
+    const ac6Row = document.getElementById("foptAc6LangRow");
+    if (ac6Row) ac6Row.hidden = !useAc6 && !c.ac6_c_lang && !c.ac6_cpp_lang;
+    for (const [id, key] of CCPP_TRI_IDS) {
+      setTriState(id, c[key], 2);
+    }
+    $("fopt_c_includes").value = c.include_paths || "";
+    $("fopt_c_misc").value = c.misc_controls || "";
+    $("foptStatusMsg").textContent = "";
+    updateFileCCppPreview();
+  }
+  function readFileOptionsForm() {
+    const base = activeCtx?.initial || {};
+    const properties = {
+      ...base.properties || {},
+      stop_on_exit_code: Number($("fopt_stop_exit").value),
+      custom_argument: $("fopt_custom_arg").value,
+      code_const_region: Number($("fopt_mem_code").value) || 0,
+      zi_region: Number($("fopt_mem_zi").value) || 0,
+      other_data_region: Number($("fopt_mem_other").value) || 0
+    };
+    for (const [id, key, fb] of PROP_TRI_IDS) {
+      properties[key] = getTriState(id, fb);
+    }
+    const c_cpp = {
+      ...base.c_cpp || {},
+      optim: Number($("fopt_c_optim").value) || 0,
+      warnings: Number($("fopt_c_warnings").value) || 0,
+      ac6_c_lang: Number($("fopt_c_v6lang").value) || 0,
+      ac6_cpp_lang: Number($("fopt_c_v6langp").value) || 0,
+      defines: $("fopt_c_defines").value,
+      undefines: $("fopt_c_undefines").value,
+      include_paths: $("fopt_c_includes").value,
+      misc_controls: $("fopt_c_misc").value
+    };
+    for (const [id, key] of CCPP_TRI_IDS) {
+      c_cpp[key] = getTriState(id, 2);
+    }
+    return {
+      ...base,
+      file_path: $("fopt_path").value.trim(),
+      file_type: $("fopt_file_type").value,
+      properties,
+      c_cpp
+    };
+  }
+  async function openFileOptionsDialog(f) {
+    if (!state.project?.project_path || !state.activeTarget) {
+      logEvent("\u8BF7\u5148\u6253\u5F00 Keil .uvprojx \u5DE5\u7A0B\u3002", "error");
+      return;
+    }
+    const { json } = await api("/api/project/file-options/load", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: state.project.project_path,
+        target: state.activeTarget.name,
+        group_name: f.group,
+        file_path: f.resolved_path || f.path
+      })
+    });
+    if (!json.ok || !json.data?.options) {
+      logEvent(`\u52A0\u8F7D\u6587\u4EF6\u7F16\u8BD1\u9009\u9879\u5931\u8D25: ${json.error?.message || "error"}`, "error");
+      return;
+    }
+    activeCtx = {
+      projectPath: state.project.project_path,
+      targetName: state.activeTarget.name,
+      groupName: f.group,
+      oldFilePath: json.data.options.file_path || f.path,
+      useAc6: Boolean(json.data.use_ac6),
+      initial: json.data.options
+    };
+    fillFileOptionsForm(
+      json.data.options,
+      Boolean(json.data.use_ac6),
+      json.data.rom_regions || [],
+      json.data.ram_regions || []
+    );
+    $("fopt-tab-props")?.click();
+    $("fileOptionsDialog").showModal();
+  }
+  async function saveFileOptions() {
+    if (!activeCtx) return;
+    const updated = readFileOptionsForm();
+    $("foptStatusMsg").textContent = "\u4FDD\u5B58\u4E2D\u2026";
+    markTabSaving(activeCtx.projectPath);
+    try {
+      const { json } = await api("/api/project/file-options/save", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: activeCtx.projectPath,
+          target: activeCtx.targetName,
+          group_name: activeCtx.groupName,
+          old_file_path: activeCtx.oldFilePath,
+          options: updated
+        })
+      });
+      if (!json.ok) {
+        $("foptStatusMsg").textContent = `\u4FDD\u5B58\u5931\u8D25: ${json.error?.message || "error"}`;
+        return;
+      }
+      resetProjectConfigTracking();
+      if (json.data?.project) {
+        state.project = json.data.project;
+        state.activeTarget = (state.project.targets || []).find((t2) => t2.name === activeCtx.targetName) || state.project.targets?.[0] || null;
+        renderProjectTree();
+      }
+      $("fileOptionsDialog").close();
+      logEvent(`\u5DF2\u4FDD\u5B58\u6587\u4EF6\u7F16\u8BD1\u9009\u9879: ${updated.file_name || updated.file_path}`, "ok");
+    } finally {
+      unmarkTabSaving(activeCtx.projectPath);
+    }
+  }
+  function resetFileOptionsToDefaults() {
+    if (!activeCtx) return;
+    $("fopt_stop_exit").value = "11";
+    $("fopt_custom_arg").value = "";
+    $("fopt_mem_code").value = "0";
+    $("fopt_mem_zi").value = "0";
+    $("fopt_mem_other").value = "0";
+    for (const [id, , fb] of PROP_TRI_IDS) {
+      setTriState(id, fb, fb);
+    }
+    $("fopt_c_defines").value = "";
+    $("fopt_c_undefines").value = "";
+    $("fopt_c_optim").value = "0";
+    $("fopt_c_warnings").value = "0";
+    $("fopt_c_v6lang").value = "0";
+    $("fopt_c_v6langp").value = "0";
+    for (const [id] of CCPP_TRI_IDS) {
+      setTriState(id, 2, 2);
+    }
+    $("fopt_c_includes").value = "";
+    $("fopt_c_misc").value = "";
+    $("foptStatusMsg").textContent = "\u5DF2\u91CD\u7F6E\u4E3A\u7EE7\u627F Target \u9ED8\u8BA4\u503C\uFF08\u70B9\u51FB OK \u4FDD\u5B58\u751F\u6548\uFF09\u3002";
+    updateFileCCppPreview();
+  }
+  function initFileOptionsEvents() {
+    const dlg = $("fileOptionsDialog");
+    if (!dlg) return;
+    $("foptCancelBtn").addEventListener("click", () => dlg.close());
+    $("foptOkBtn").addEventListener("click", () => {
+      void saveFileOptions();
+    });
+    $("foptDefaultsBtn").addEventListener("click", resetFileOptionsToDefaults);
+    $("fopt_file_type").addEventListener("change", syncComprImgEnabled);
+    for (const [id] of [...PROP_TRI_IDS.map(([i]) => [i]), ...CCPP_TRI_IDS.map(([i]) => [i])]) {
+      const chk = document.getElementById(id);
+      if (!chk) continue;
+      chk.addEventListener("click", (e) => {
+        e.preventDefault();
+        const cur = getTriState(id);
+        const next = cur === 2 ? 1 : cur === 1 ? 0 : 2;
+        setTriState(id, next);
+        updateFileCCppPreview();
+      });
+    }
+    for (const id of [
+      "fopt_c_defines",
+      "fopt_c_undefines",
+      "fopt_c_optim",
+      "fopt_c_warnings",
+      "fopt_c_v6lang",
+      "fopt_c_v6langp",
+      "fopt_c_includes",
+      "fopt_c_misc"
+    ]) {
+      const node = document.getElementById(id);
+      if (node) {
+        node.addEventListener("input", updateFileCCppPreview);
+        node.addEventListener("change", updateFileCCppPreview);
+      }
+    }
+  }
+
   // src/project/driverSetup.ts
   function syncDebuggerPresetSelect(dll) {
     const sel = $("opt_d_preset");
@@ -2779,10 +3061,17 @@
       }
     }
     $("optStatusMsg").textContent = "\u4FDD\u5B58\u4E2D\u2026";
-    const { json } = await api("/api/project/options/save", {
-      method: "POST",
-      body: JSON.stringify({ path: updated.project_path, options: updated })
-    });
+    markTabSaving(updated.project_path);
+    let json;
+    try {
+      ({ json } = await api("/api/project/options/save", {
+        method: "POST",
+        body: JSON.stringify({ path: updated.project_path, options: updated })
+      }));
+      if (json?.ok) resetProjectConfigTracking();
+    } finally {
+      unmarkTabSaving(updated.project_path);
+    }
     if (!json.ok) {
       $("optStatusMsg").textContent = `\u4FDD\u5B58\u5931\u8D25: ${json.error?.message || "error"}`;
       return;
@@ -3834,6 +4123,235 @@
     $("scopeBlackboxDumpBtn")?.addEventListener("click", async () => {
       const { json } = await api("/api/telemetry/blackbox/dump", { method: "POST", body: "{}" });
       if (json.ok) logEvent(`\u9ED1\u5323\u5B50\u5DF2\u5BFC\u51FA: ${json.data.path}`, "ok");
+    });
+    let sdkInstallDir = "";
+    let sdkRamRegions = [];
+    let sdkPreviewFiles = {};
+    let sdkActiveFile = "examples/axon_example_freertos.c";
+    let sdkPreviewTimer = 0;
+    const fmtHex32 = (n) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
+    const parseHexOrDec = (raw) => {
+      const s = raw.trim();
+      if (!s) return null;
+      const v = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
+      return Number.isFinite(v) && v >= 0 && v <= 4294967295 ? v : null;
+    };
+    const collectSdkOptions = () => ({
+      port: $("scopeSdkPort")?.value || "bare_metal",
+      header: ($("scopeSdkHeader")?.value || "AA55").trim(),
+      max_channels: Number($("scopeSdkMaxCh")?.value) || 12,
+      frame_timeout_ms: Number($("scopeSdkTimeout")?.value) || 500,
+      rx_ring_size: Number($("scopeSdkRing")?.value) || 256,
+      ram_regions: sdkRamRegions,
+      include_justfloat: Boolean($("scopeSdkJustFloat")?.checked),
+      enable_cmd_reset: Boolean($("scopeSdkCmdReset")?.checked),
+      allow_zero_fingerprint: Boolean($("scopeSdkZeroFp")?.checked),
+      strict_alignment: Boolean($("scopeSdkStrictAlign")?.checked)
+    });
+    const renderSdkPreview = () => {
+      const pre = $("scopeSdkPreviewCode");
+      if (pre) pre.textContent = sdkPreviewFiles[sdkActiveFile] || "// \u6682\u65E0\u9884\u89C8\u5185\u5BB9";
+      document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+        const f = btn.dataset.sdkFile || "";
+        btn.classList.toggle("is-active", f === sdkActiveFile);
+      });
+    };
+    const refreshSdkPreview = async () => {
+      const st = $("scopeSdkStatus");
+      const { json } = await api("/api/telemetry/sdk/preview", {
+        method: "POST",
+        body: JSON.stringify({ options: collectSdkOptions() })
+      });
+      if (json.ok && json.data?.files) {
+        sdkPreviewFiles = json.data.files;
+        renderSdkPreview();
+        if (st && st.dataset.err === "1") {
+          st.textContent = "\u4EC5\u5199\u5165 Middlewares/AxonTelemetry/\uFF0C\u4E0D\u4FEE\u6539 main.c \u6216\u4E2D\u65AD\u6587\u4EF6\u3002";
+          st.style.color = "";
+          st.dataset.err = "0";
+        }
+      } else if (st) {
+        st.textContent = `\u53C2\u6570\u9519\u8BEF: ${json.error?.message || "\u65E0\u6548\u53C2\u6570"}`;
+        st.style.color = "var(--err)";
+        st.dataset.err = "1";
+      }
+    };
+    const scheduleSdkPreview = () => {
+      if (sdkPreviewTimer) window.clearTimeout(sdkPreviewTimer);
+      sdkPreviewTimer = window.setTimeout(() => void refreshSdkPreview(), 180);
+    };
+    const renderSdkRamRows = () => {
+      const host = $("scopeSdkRamList");
+      if (!host) return;
+      host.replaceChildren();
+      sdkRamRegions.forEach((reg, idx) => {
+        const nameInput = el("input", { type: "text", value: reg.name, title: "\u533A\u57DF\u540D" });
+        const startInput = el("input", { type: "text", value: fmtHex32(reg.start), title: "\u8D77\u59CB\u5730\u5740 (\u5305\u542B)" });
+        const endInput = el("input", { type: "text", value: fmtHex32(reg.end), title: "\u7ED3\u675F\u5730\u5740 (\u4E0D\u5305\u542B)" });
+        nameInput.addEventListener("input", () => {
+          reg.name = nameInput.value;
+          scheduleSdkPreview();
+        });
+        startInput.addEventListener("change", () => {
+          const v = parseHexOrDec(startInput.value);
+          if (v !== null) {
+            reg.start = v;
+            scheduleSdkPreview();
+          }
+        });
+        endInput.addEventListener("change", () => {
+          const v = parseHexOrDec(endInput.value);
+          if (v !== null) {
+            reg.end = v;
+            scheduleSdkPreview();
+          }
+        });
+        const delBtn = el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "\xD7",
+          title: "\u5220\u9664\u533A\u57DF",
+          onclick: () => {
+            if (sdkRamRegions.length <= 1) return;
+            sdkRamRegions.splice(idx, 1);
+            renderSdkRamRows();
+            scheduleSdkPreview();
+          }
+        });
+        host.appendChild(el("div", { class: "sdk-ram-row" }, [nameInput, startInput, endInput, delBtn]));
+      });
+    };
+    $("scopeSdkBtn")?.addEventListener("click", async () => {
+      const dlg = $("scopeSdkDialog");
+      if (!dlg) return;
+      if (!dlg.open) dlg.showModal();
+      const info = $("scopeSdkDetectInfo");
+      const st = $("scopeSdkStatus");
+      if (info) info.textContent = "\u6B63\u5728\u63A2\u6D4B\u5F53\u524D\u5DE5\u7A0B\u4E0E\u677F\u7EA7\u4FE1\u606F\u2026";
+      if (st) {
+        st.textContent = "\u4EC5\u5199\u5165 Middlewares/AxonTelemetry/\uFF0C\u4E0D\u4FEE\u6539 main.c \u6216\u4E2D\u65AD\u6587\u4EF6\u3002";
+        st.style.color = "";
+        st.dataset.err = "0";
+      }
+      const { json } = await api("/api/telemetry/sdk/detect", {
+        method: "POST",
+        body: JSON.stringify({
+          project_path: state.project?.project_path || void 0,
+          target_name: state.activeTarget?.name || void 0,
+          elf_path: currentElfPath() || void 0
+        })
+      });
+      if (!json.ok) {
+        if (info) info.textContent = `\u63A2\u6D4B\u5931\u8D25: ${json.error?.message || "\u672A\u77E5\u9519\u8BEF"}`;
+        return;
+      }
+      const d = json.data;
+      sdkInstallDir = d.install_dir || "";
+      const opts = d.options;
+      $("scopeSdkPort").value = opts.port || "bare_metal";
+      $("scopeSdkHeader").value = opts.header || "AA55";
+      $("scopeSdkMaxCh").value = String(opts.max_channels ?? 12);
+      $("scopeSdkTimeout").value = String(opts.frame_timeout_ms ?? 500);
+      $("scopeSdkRing").value = String(opts.rx_ring_size ?? 256);
+      $("scopeSdkJustFloat").checked = Boolean(opts.include_justfloat);
+      $("scopeSdkCmdReset").checked = Boolean(opts.enable_cmd_reset);
+      $("scopeSdkZeroFp").checked = Boolean(opts.allow_zero_fingerprint);
+      $("scopeSdkStrictAlign").checked = Boolean(opts.strict_alignment);
+      sdkRamRegions = Array.isArray(opts.ram_regions) ? opts.ram_regions : [];
+      renderSdkRamRows();
+      sdkActiveFile = opts.port === "freertos" ? "examples/axon_example_freertos.c" : "examples/axon_example_baremetal.c";
+      if (info) {
+        const chip = d.device ? `\u82AF\u7247: ${d.device}` : "\u672A\u7ED1\u5B9A\u82AF\u7247";
+        const installed = d.already_installed ? " \xB7 \u5DF2\u5B89\u88C5(\u53EF\u8986\u76D6\u5347\u7EA7)" : "";
+        info.textContent = `${chip} \xB7 ${d.detection_reason}${installed}${sdkInstallDir ? ` \xB7 \u76EE\u6807: ${sdkInstallDir}` : ""}`;
+      }
+      await refreshSdkPreview();
+    });
+    [
+      "scopeSdkPort",
+      "scopeSdkHeader",
+      "scopeSdkMaxCh",
+      "scopeSdkTimeout",
+      "scopeSdkRing",
+      "scopeSdkJustFloat",
+      "scopeSdkCmdReset",
+      "scopeSdkZeroFp",
+      "scopeSdkStrictAlign"
+    ].forEach((id) => {
+      $(id)?.addEventListener("change", scheduleSdkPreview);
+      $(id)?.addEventListener("input", scheduleSdkPreview);
+    });
+    $("scopeSdkAddRamBtn")?.addEventListener("click", () => {
+      sdkRamRegions.push({ name: `RAM_${sdkRamRegions.length}`, start: 603979776, end: 604504064 });
+      renderSdkRamRows();
+      scheduleSdkPreview();
+    });
+    document.querySelectorAll(".sdk-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sdkActiveFile = btn.dataset.sdkFile || "axon_config.h";
+        renderSdkPreview();
+      });
+    });
+    $("scopeSdkCopyBtn")?.addEventListener("click", async () => {
+      const txt = sdkPreviewFiles[sdkActiveFile] || "";
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        const st = $("scopeSdkStatus");
+        if (st) {
+          st.textContent = `\u5DF2\u590D\u5236 ${sdkActiveFile}`;
+          st.style.color = "var(--ok)";
+        }
+      } catch {
+        logEvent("\u526A\u8D34\u677F\u4E0D\u53EF\u7528\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u590D\u5236\u3002", "error");
+      }
+    });
+    const closeSdkDlg = () => $("scopeSdkDialog")?.close();
+    $("scopeSdkCloseBtn")?.addEventListener("click", closeSdkDlg);
+    $("scopeSdkCloseTopBtn")?.addEventListener("click", closeSdkDlg);
+    $("scopeSdkInstallBtn")?.addEventListener("click", async () => {
+      const projPath = state.project?.project_path || "";
+      const st = $("scopeSdkStatus");
+      const btn = $("scopeSdkInstallBtn");
+      if (btn) btn.disabled = true;
+      if (projPath) markTabSaving(projPath);
+      try {
+        const { json } = await api("/api/telemetry/sdk/install", {
+          method: "POST",
+          body: JSON.stringify({
+            project_path: projPath || void 0,
+            target_name: state.activeTarget?.name || void 0,
+            install_dir: sdkInstallDir || void 0,
+            options: collectSdkOptions(),
+            register_in_project: true
+          })
+        });
+        if (!json.ok) {
+          const msg2 = json.error?.message || "\u5B89\u88C5\u5931\u8D25";
+          if (st) {
+            st.textContent = msg2;
+            st.style.color = "var(--err)";
+            st.dataset.err = "1";
+          }
+          logEvent(`Axon SDK \u6DFB\u52A0\u5931\u8D25: ${msg2}`, "error");
+          return;
+        }
+        resetProjectConfigTracking();
+        const d = json.data;
+        const msg = `\u5DF2\u5199\u5165 ${d.files_written?.length || 0} \u4E2A\u6587\u4EF6\u5230 ${d.install_dir}` + (d.uvprojx_updated ? " \xB7 \u5DF2\u6CE8\u518C .uvprojx (AxonTelemetry \u7EC4 + AlwaysBuild + IncludePath)" : "");
+        if (st) {
+          st.textContent = msg;
+          st.style.color = "var(--ok)";
+          st.dataset.err = "0";
+        }
+        logEvent(msg, "ok");
+        if (projPath && d.uvprojx_updated) {
+          await inspectProject(projPath, state.activeTarget?.name);
+        }
+      } finally {
+        if (projPath) unmarkTabSaving(projPath);
+        if (btn) btn.disabled = false;
+      }
     });
     window.addEventListener("keydown", (e) => {
       if (!scopeState.tabOpen || state.activeTabPath !== SCOPE_TAB_PATH) return;
@@ -6289,11 +6807,11 @@ Target: ${d.target_or_preset || ""}
       logEvent(`Build error: ${json.error?.message || "failed"}`, "error");
       return;
     }
-    const activeCtx = () => isBuildContextActive(buildProjectKey, buildTargetName);
+    const activeCtx2 = () => isBuildContextActive(buildProjectKey, buildTargetName);
     const sameProject = () => normalizePathKey(state.project?.project_path || "") === buildProjectKey;
     if (json.data?.completed && json.data?.record) {
       const rec = json.data.record;
-      if (activeCtx()) {
+      if (activeCtx2()) {
         state.lastBuildLog = rec.raw_log || "";
         setOutputText(header + autoSaveLine + state.lastBuildLog);
         renderDiagnostics(rec.diagnostics);
@@ -6302,7 +6820,7 @@ Target: ${d.target_or_preset || ""}
         $("buildOutputStatus").textContent = rec.succeeded ? "OK" : "ERR";
       }
       applyBuildRecordResult(rec, buildMode, buildProjectKey, buildTargetName);
-      if (activeCtx()) {
+      if (activeCtx2()) {
         refreshMemoryUsage();
       }
       return;
@@ -6335,13 +6853,13 @@ Target: ${d.target_or_preset || ""}
         return;
       }
       const data = stJson.data;
-      if (data.live_log && activeCtx()) setOutputText(startBanner + data.live_log);
+      if (data.live_log && activeCtx2()) setOutputText(startBanner + data.live_log);
       if (!data.running) {
         clearBuildTimers();
         activeBuildJobId = null;
         setBuildingUi(false);
         if (data.cancelled) {
-          if (activeCtx()) {
+          if (activeCtx2()) {
             appendOutputLine(`
 *** Build CANCELLED by user ***`);
             $("buildOutputStatus").textContent = "Cancelled";
@@ -6351,7 +6869,7 @@ Target: ${d.target_or_preset || ""}
         } else if (data.record) {
           const rec = data.record;
           const sec = (rec.duration_ms / 1e3).toFixed(2);
-          if (activeCtx()) {
+          if (activeCtx2()) {
             state.lastBuildLog = rec.raw_log || data.live_log || "";
             setOutputText(startBanner + state.lastBuildLog);
             renderDiagnostics(rec.diagnostics);
@@ -6363,11 +6881,11 @@ Target: ${d.target_or_preset || ""}
           }
           logEvent(`Build ${rec.succeeded ? "SUCCEEDED" : "FAILED"} (${sec}s)`, rec.succeeded ? "ok" : "error");
           applyBuildRecordResult(rec, buildMode, buildProjectKey, buildTargetName);
-          if (activeCtx()) {
+          if (activeCtx2()) {
             refreshMemoryUsage();
           }
         } else {
-          if (activeCtx()) {
+          if (activeCtx2()) {
             appendOutputLine(`
 *** Build ERROR: ${data.error?.message || "unknown"} ***`);
             $("buildOutputStatus").textContent = "Failed";
@@ -7459,20 +7977,46 @@ ${c.author} \xB7 ${c.relative_time}`,
   }
   var pendingTreeAction = null;
   var expandedGroups = /* @__PURE__ */ new Set();
+  function setTreeActionError(msg) {
+    const errEl = document.getElementById("treeActionError");
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
+  }
+  async function withUvprojxSaving(fn) {
+    const projPath = state.project?.project_path || "";
+    if (projPath) markTabSaving(projPath);
+    try {
+      const res = await fn();
+      resetProjectConfigTracking();
+      return res;
+    } finally {
+      if (projPath) unmarkTabSaving(projPath);
+    }
+  }
   function openTreeModal(title, bodyNodes, okLabel, danger, onConfirm) {
     const dlg = $("treeActionDialog");
     if (!dlg) return;
     $("tree-action-title").textContent = title;
     const body = $("treeActionBody");
     body.replaceChildren(...bodyNodes);
+    setTreeActionError(null);
     const okBtn = $("treeActionOkBtn");
     okBtn.textContent = okLabel;
+    okBtn.disabled = false;
     okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
     const cancelBtn = $("treeActionCancelBtn");
     if (danger) cancelBtn.setAttribute("autofocus", "");
     else cancelBtn.removeAttribute("autofocus");
     pendingTreeAction = onConfirm;
     dlg.showModal();
+    const focusEl = body.querySelector("[autofocus]");
+    if (focusEl && !danger) window.setTimeout(() => focusEl.focus(), 0);
   }
   function showTreeContextMenu(anchorEl, x, y, items) {
     const menu = $("treeContextMenu");
@@ -7534,14 +8078,15 @@ ${c.author} \xB7 ${c.relative_time}`,
     const input = el("input", { type: "text", class: "mono", placeholder: "\u4F8B\u5982 Drivers \u6216 BSP", autofocus: "" });
     openTreeModal("\u65B0\u5EFA Group", [el("label", {}, ["Group \u540D\u79F0", input])], "\u521B\u5EFA", false, async () => {
       const group_name = input.value.trim();
-      if (!group_name) return;
-      const { json } = await api("/api/project/tree/group/add", {
+      if (!group_name) return "\u8BF7\u8F93\u5165 Group \u540D\u79F0\u3002";
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/add", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Add group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Add group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.add(group_name);
       applyUpdatedProject(json.data?.project);
@@ -7553,13 +8098,14 @@ ${c.author} \xB7 ${c.relative_time}`,
     openTreeModal(`\u91CD\u547D\u540D Group: ${oldName}`, [el("label", {}, ["\u65B0 Group \u540D\u79F0", input])], "\u91CD\u547D\u540D", false, async () => {
       const new_name = input.value.trim();
       if (!new_name || new_name === oldName) return;
-      const { json } = await api("/api/project/tree/group/rename", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/rename", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, old_name: oldName, new_name })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Rename group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Rename group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.delete(oldName);
       expandedGroups.add(new_name);
@@ -7573,13 +8119,14 @@ ${c.author} \xB7 ${c.relative_time}`,
       text: fileCount > 0 ? `\u786E\u5B9A\u4ECE .uvprojx \u5220\u9664 Group "${groupName}"\uFF1F\u5176\u4E2D ${fileCount} \u4E2A\u6587\u4EF6\u5F15\u7528\u5C06\u4E00\u5E76\u79FB\u9664\uFF08\u4E0D\u4F1A\u5220\u9664\u78C1\u76D8\u6587\u4EF6\uFF09\u3002` : `\u786E\u5B9A\u4ECE .uvprojx \u5220\u9664\u7A7A Group "${groupName}"\uFF1F`
     });
     openTreeModal("\u5220\u9664 Group", [note], "\u786E\u8BA4\u5220\u9664", true, async () => {
-      const { json } = await api("/api/project/tree/group/delete", {
+      const { json } = await withUvprojxSaving(() => api("/api/project/tree/group/delete", {
         method: "POST",
         body: JSON.stringify({ project_path: state.project.project_path, target: state.activeTarget.name, group_name: groupName })
-      });
+      }));
       if (!json.ok) {
-        logEvent(`Delete group failed: ${json.error?.message || "error"}`, "error");
-        return;
+        const msg = json.error?.message || "error";
+        logEvent(`Delete group failed: ${msg}`, "error");
+        return msg;
       }
       expandedGroups.delete(groupName);
       applyUpdatedProject(json.data?.project);
@@ -7593,31 +8140,108 @@ ${c.author} \xB7 ${c.relative_time}`,
     for (const f of t2.files || []) if (f.group) names.add(f.group);
     return Array.from(names);
   }
-  function openAddFileDialog(defaultGroup, createOnDisk = true) {
-    if (!isKeilProject() || !state.activeTarget) {
+  function inferGroupDefaultDir(groupName) {
+    const files = (state.activeTarget?.files || []).filter((f) => f.group === groupName && f.path);
+    for (const f of files) {
+      const p = String(f.path).replace(/\//g, "\\");
+      const idx = p.lastIndexOf("\\");
+      if (idx > 0) return p.slice(0, idx);
+    }
+    return ".";
+  }
+  function combineNewFilePath(dirRaw, nameRaw, extRaw, useExt) {
+    const name = nameRaw.trim().replace(/\//g, "\\");
+    if (!name) return "";
+    const isAbs = /^[a-zA-Z]:\\/.test(name) || name.startsWith("\\\\");
+    if (isAbs) return name;
+    const baseIdx = name.lastIndexOf("\\");
+    const filePart = baseIdx >= 0 ? name.slice(baseIdx + 1) : name;
+    const hasExplicitExt = filePart.includes(".") && !filePart.startsWith(".");
+    let finalName = name;
+    if (useExt && !hasExplicitExt) {
+      let ext = extRaw.trim();
+      if (ext && !ext.startsWith(".")) ext = `.${ext}`;
+      finalName = `${name}${ext}`;
+    }
+    const dir = dirRaw.trim().replace(/\//g, "\\").replace(/[\\]+$/, "");
+    if (baseIdx >= 0 || !dir || dir === ".") return finalName;
+    return `${dir}\\${finalName}`;
+  }
+  function openNewFileDialog() {
+    if (!state.project?.base_dir) {
+      logEvent("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u5DE5\u7A0B\u3002", "error");
+      return;
+    }
+    openAddFileDialog(void 0, true, true);
+  }
+  function openAddFileDialog(defaultGroup, createOnDisk = true, allowStandalone = false) {
+    const keil = isKeilProject() && Boolean(state.activeTarget);
+    if (!keil && !allowStandalone) {
       logEvent("\u4EC5\u652F\u6301\u5411 Keil .uvprojx \u5DE5\u7A0B\u6DFB\u52A0\u6587\u4EF6\u3002", "error");
       return;
     }
-    const groups = getAllGroupNames();
-    if (!groups.length) {
+    const groups = keil ? getAllGroupNames() : [];
+    if (keil && !groups.length && !allowStandalone) {
       logEvent("\u5DE5\u7A0B\u6682\u65E0 Group\uFF0C\u8BF7\u5148\u65B0\u5EFA\u4E00\u4E2A Group\u3002", "error");
       openAddGroupDialog();
       return;
     }
     const gSel = el("select", {});
-    for (const g of groups) {
-      const opt = el("option", { value: g, text: g });
-      if (defaultGroup === g) opt.selected = true;
-      gSel.appendChild(opt);
+    if (keil) {
+      for (const g of groups) {
+        const opt = el("option", { value: g, text: g });
+        if (defaultGroup === g) opt.selected = true;
+        gSel.appendChild(opt);
+      }
+      if (allowStandalone) {
+        gSel.appendChild(el("option", { value: "", text: "\u4EC5\u521B\u5EFA\u78C1\u76D8\u6587\u4EF6\uFF08\u4E0D\u52A0\u5165\u5DE5\u7A0B\u6811\uFF09" }));
+        if (!groups.length) gSel.value = "";
+      }
     }
-    const pathInput = el("input", {
+    let dirEditedManually = false;
+    const dirInput = el("input", {
       type: "text",
       class: "mono",
-      placeholder: "\u76F8\u5BF9\u4E8E .uvprojx \u76EE\u5F55\uFF0C\u5982 ..\\Core\\Src\\foo.c \u6216 .\\bar.h",
+      value: keil && gSel.value ? inferGroupDefaultDir(gSel.value) : ".",
+      placeholder: "\u76F8\u5BF9\u4E8E\u5DE5\u7A0B\u76EE\u5F55\uFF0C\u5982 ..\\App \u6216 ."
+    });
+    dirInput.addEventListener("input", () => {
+      dirEditedManually = true;
+      updatePreview();
+    });
+    const nameInput = el("input", {
+      type: "text",
+      class: "mono",
+      placeholder: createOnDisk ? "\u4F8B\u5982 motor_ctrl \u6216 readme.txt" : "\u9009\u62E9\u6216\u8F93\u5165\u5DF2\u6709\u6587\u4EF6\u8DEF\u5F84",
       autofocus: ""
     });
+    const extInput = el("input", {
+      type: "text",
+      class: "mono",
+      list: "newFileExtList",
+      value: ".c",
+      placeholder: "\u7559\u7A7A\u6216\u81EA\u5B9A\u4E49"
+    });
+    const previewEl = el("div", { class: "small muted mono", text: "\u8DEF\u5F84\u9884\u89C8: \u2014" });
     const createChk = el("input", { type: "checkbox" });
     createChk.checked = createOnDisk;
+    const extLabel = el("label", {}, ["\u540E\u7F00 (\u53EF\u81EA\u5B9A\u4E49)", extInput]);
+    extLabel.hidden = !createOnDisk;
+    const updatePreview = () => {
+      const useExt = createChk.checked && !extLabel.hidden;
+      const combined = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, useExt);
+      previewEl.textContent = combined ? `\u8DEF\u5F84\u9884\u89C8: ${combined}` : "\u8DEF\u5F84\u9884\u89C8: \u2014";
+    };
+    gSel.addEventListener("change", () => {
+      if (!dirEditedManually) dirInput.value = gSel.value ? inferGroupDefaultDir(gSel.value) : ".";
+      updatePreview();
+    });
+    nameInput.addEventListener("input", updatePreview);
+    extInput.addEventListener("input", updatePreview);
+    createChk.addEventListener("change", () => {
+      extLabel.hidden = !createChk.checked;
+      updatePreview();
+    });
     const browseBtn = el("button", {
       type: "button",
       class: "btn btn-xs",
@@ -7628,45 +8252,77 @@ ${c.author} \xB7 ${c.relative_time}`,
           body: JSON.stringify({ kind: "file", initial_dir: state.project?.base_dir || void 0 })
         });
         if (json.ok && !json.data?.cancelled && json.data?.path) {
-          pathInput.value = json.data.path;
+          nameInput.value = json.data.path;
           createChk.checked = false;
+          extLabel.hidden = true;
+          updatePreview();
         }
       }
     });
+    const nodes = [];
+    if (keil) nodes.push(el("label", {}, ["\u6240\u5C5E Group", gSel]));
+    nodes.push(
+      el("label", {}, ["\u76EE\u6807\u76EE\u5F55", dirInput]),
+      el("div", { class: "new-file-name-row" }, [
+        el("label", {}, ["\u6587\u4EF6\u540D", nameInput]),
+        extLabel
+      ]),
+      previewEl,
+      el("div", { class: "opt-row-inline" }, [
+        el("label", { class: "inline-check small" }, [createChk, "\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA\u7A7A\u6587\u4EF6"]),
+        browseBtn
+      ])
+    );
     openTreeModal(
-      createOnDisk ? "\u65B0\u5EFA/\u6DFB\u52A0\u6587\u4EF6\u5230\u5DE5\u7A0B" : "\u6DFB\u52A0\u5DF2\u6709\u6587\u4EF6\u5230\u5DE5\u7A0B",
-      [
-        el("label", {}, ["\u6240\u5C5E Group", gSel]),
-        el("label", {}, ["\u6587\u4EF6\u8DEF\u5F84", pathInput]),
-        el("div", { class: "opt-row-inline" }, [
-          el("label", { class: "inline-check small" }, [createChk, "\u82E5\u78C1\u76D8\u4E0D\u5B58\u5728\u5219\u81EA\u52A8\u521B\u5EFA"]),
-          browseBtn
-        ])
-      ],
-      "\u6DFB\u52A0",
+      createOnDisk ? "\u65B0\u5EFA\u6587\u4EF6" : "\u6DFB\u52A0\u5DF2\u6709\u6587\u4EF6\u5230\u5DE5\u7A0B",
+      nodes,
+      createOnDisk ? "\u521B\u5EFA\u5E76\u6253\u5F00" : "\u6DFB\u52A0",
       false,
       async () => {
-        const file_path = pathInput.value.trim();
-        const group_name = gSel.value;
-        if (!file_path || !group_name) return;
-        const { json } = await api("/api/project/tree/file/add", {
-          method: "POST",
-          body: JSON.stringify({
-            project_path: state.project.project_path,
-            target: state.activeTarget.name,
-            group_name,
-            file_path,
-            create_on_disk: createChk.checked
-          })
-        });
-        if (!json.ok) {
-          logEvent(`Add file failed: ${json.error?.message || "error"}`, "error");
+        const file_path = combineNewFilePath(dirInput.value, nameInput.value, extInput.value, createChk.checked && !extLabel.hidden);
+        if (!file_path) return "\u8BF7\u8F93\u5165\u6587\u4EF6\u540D\u3002";
+        const group_name = keil ? gSel.value : "";
+        if (keil && group_name) {
+          const { json: json2 } = await withUvprojxSaving(() => api("/api/project/tree/file/add", {
+            method: "POST",
+            body: JSON.stringify({
+              project_path: state.project.project_path,
+              target: state.activeTarget.name,
+              group_name,
+              file_path,
+              create_on_disk: createChk.checked,
+              content: ""
+            })
+          }));
+          if (!json2.ok) {
+            const msg = json2.error?.message || "\u6DFB\u52A0\u6587\u4EF6\u5931\u8D25";
+            logEvent(`Add file failed: ${msg}`, "error");
+            return msg;
+          }
+          expandedGroups.add(group_name);
+          applyUpdatedProject(json2.data?.project);
+          logEvent(`Created file '${file_path}' in '${group_name}'`, "ok");
+          if (json2.data?.added_path) {
+            await openEditorFile(json2.data.added_path, 1, null, true);
+            getMonacoEditor()?.focus();
+          }
           return;
         }
-        expandedGroups.add(group_name);
-        applyUpdatedProject(json.data?.project);
-        logEvent(`Added file '${file_path}' to '${group_name}'`, "ok");
-        if (json.data?.added_path) await openEditorFile(json.data.added_path, 1, null, true);
+        const isAbs = /^[a-zA-Z]:[\\/]/.test(file_path) || file_path.startsWith("\\\\");
+        const fullPath = isAbs ? file_path : `${state.project.base_dir}\\${file_path.replace(/\//g, "\\")}`;
+        const { json } = await api("/api/project/file/create", {
+          method: "POST",
+          body: JSON.stringify({ path: fullPath, content: "" })
+        });
+        if (!json.ok) {
+          const msg = json.error?.message || "\u521B\u5EFA\u6587\u4EF6\u5931\u8D25";
+          logEvent(`Create failed: ${msg}`, "error");
+          return msg;
+        }
+        logEvent(`Created empty file '${json.data.path}'`, "ok");
+        await openEditorFile(json.data.path, 1, null, true);
+        getMonacoEditor()?.focus();
+        indexCppProject(true);
       }
     );
   }
@@ -7686,7 +8342,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       async () => {
         const new_name = nameInput.value.trim();
         if (!new_name || new_name === baseName) return;
-        const { json } = await api("/api/project/tree/file/rename", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/rename", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -7696,10 +8352,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             new_name,
             rename_on_disk: diskChk.checked
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Rename file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Rename file failed: ${msg}`, "error");
+          return msg;
         }
         const oldKey = normalizePathKey(json.data?.old_path || f.resolved_path);
         const tab = state.openTabs.find((t2) => normalizePathKey(t2.path) === oldKey);
@@ -7738,7 +8395,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       false,
       async () => {
         const to_group = sel.value;
-        const { json } = await api("/api/project/tree/file/move", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/move", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -7747,10 +8404,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             to_group,
             file_path: f.resolved_path || f.path
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Move file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Move file failed: ${msg}`, "error");
+          return msg;
         }
         expandedGroups.add(to_group);
         applyUpdatedProject(json.data?.project);
@@ -7770,7 +8428,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       "\u786E\u8BA4\u79FB\u9664",
       true,
       async () => {
-        const { json } = await api("/api/project/tree/file/remove", {
+        const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/remove", {
           method: "POST",
           body: JSON.stringify({
             project_path: state.project.project_path,
@@ -7779,10 +8437,11 @@ ${c.author} \xB7 ${c.relative_time}`,
             file_path: f.resolved_path || f.path,
             delete_from_disk: diskChk.checked
           })
-        });
+        }));
         if (!json.ok) {
-          logEvent(`Remove file failed: ${json.error?.message || "error"}`, "error");
-          return;
+          const msg = json.error?.message || "error";
+          logEvent(`Remove file failed: ${msg}`, "error");
+          return msg;
         }
         if (diskChk.checked && json.data?.removed_path) {
           const key = normalizePathKey(json.data.removed_path);
@@ -7801,7 +8460,7 @@ ${c.author} \xB7 ${c.relative_time}`,
     );
   }
   async function toggleFileExcluded(f) {
-    const { json } = await api("/api/project/tree/file/toggle_exclude", {
+    const { json } = await withUvprojxSaving(() => api("/api/project/tree/file/toggle_exclude", {
       method: "POST",
       body: JSON.stringify({
         project_path: state.project.project_path,
@@ -7810,7 +8469,7 @@ ${c.author} \xB7 ${c.relative_time}`,
         file_path: f.resolved_path || f.path,
         excluded: !f.excluded
       })
-    });
+    }));
     if (!json.ok) {
       logEvent(`Toggle exclude failed: ${json.error?.message || "error"}`, "error");
       return;
@@ -7822,12 +8481,34 @@ ${c.author} \xB7 ${c.relative_time}`,
     $("treeAddGroupBtn")?.addEventListener("click", openAddGroupDialog);
     $("treeAddFileBtn")?.addEventListener("click", () => openAddFileDialog(void 0, true));
     const dlg = $("treeActionDialog");
-    dlg?.addEventListener("close", async () => {
-      const val = dlg.returnValue;
-      dlg.returnValue = "";
+    const form = document.getElementById("treeActionForm");
+    form?.addEventListener("submit", async (e) => {
+      const submitter = e.submitter;
+      if (submitter?.value === "cancel") return;
+      e.preventDefault();
       const fn = pendingTreeAction;
+      if (!fn || !dlg) return;
+      const okBtn = $("treeActionOkBtn");
+      okBtn.disabled = true;
+      setTreeActionError(null);
+      try {
+        const errMsg = await fn();
+        if (errMsg) {
+          setTreeActionError(errMsg);
+          return;
+        }
+        pendingTreeAction = null;
+        dlg.close("ok");
+      } catch (err) {
+        setTreeActionError(String(err));
+      } finally {
+        okBtn.disabled = false;
+      }
+    });
+    dlg?.addEventListener("close", () => {
+      dlg.returnValue = "";
       pendingTreeAction = null;
-      if (val === "ok" && fn) await fn();
+      setTreeActionError(null);
     });
   }
   var inspectProjectInFlight = false;
@@ -8161,6 +8842,7 @@ ${c.author} \xB7 ${c.relative_time}`,
             } },
             { label: "\u91CD\u547D\u540D\u2026", run: () => openRenameFileDialog(f) },
             { label: "\u79FB\u52A8\u5230\u5176\u4ED6 Group\u2026", run: () => openMoveFileDialog(f) },
+            { label: "\u7F16\u8F91\u7F16\u8BD1\u9009\u9879 (Options for File)\u2026", run: () => void openFileOptionsDialog(f) },
             { label: f.excluded ? "\u6062\u590D\u53C2\u4E0E\u7F16\u8BD1" : "\u6392\u9664\u7F16\u8BD1 (Exclude)", run: () => toggleFileExcluded(f) },
             { label: "", sep: true, run: () => {
             } },
@@ -8614,6 +9296,9 @@ Target: ${target || "default"}`)) {
   }
   function unmarkTabSaving(path) {
     savingPaths.delete(normalizePathKey(path));
+  }
+  function resetProjectConfigTracking() {
+    trackedProjectConfig = null;
   }
   async function reloadTabFromDisk(tab, preloaded) {
     let content = "";
@@ -9259,23 +9944,29 @@ Target: ${target || "default"}`)) {
       unmarkTabSaving(tab.path);
     }
   }
-  async function saveActiveFile() {
-    const tab = state.openTabs.find((t2) => t2.path === state.activeTabPath);
-    if (!tab) return;
-    if (await saveTab(tab)) {
-      renderEditorTabs();
-      $("editorDirtyHint").textContent = tab.dirty ? "\u672A\u4FDD\u5B58 (Ctrl+S)" : "\u5DF2\u4FDD\u5B58";
-    }
-  }
   async function saveAllDirtyTabs(filter) {
     const dirtyTabs = state.openTabs.filter((t2) => t2.dirty && (!filter || filter(t2)));
     const savedNames = [];
     const failedNames = [];
+    let firstConflictTab = null;
     for (const t2 of dirtyTabs) {
-      if (await saveTab(t2)) savedNames.push(t2.name);
-      else failedNames.push(t2.name);
+      if (await saveTab(t2)) {
+        savedNames.push(t2.name);
+      } else {
+        failedNames.push(t2.name);
+        if (!firstConflictTab && (t2.externalConflict || t2.externalDeleted)) {
+          firstConflictTab = t2;
+        }
+      }
     }
-    if (dirtyTabs.length) {
+    if (firstConflictTab) {
+      const active = state.openTabs.find((t2) => t2.path === state.activeTabPath);
+      if (!active?.externalConflict && !active?.externalDeleted) {
+        state.activeTabPath = firstConflictTab.path;
+      }
+      renderEditorTabs();
+      syncEditorView(null);
+    } else if (dirtyTabs.length) {
       renderEditorTabs();
       if (state.activeTabPath) {
         const cur = state.openTabs.find((t2) => t2.path === state.activeTabPath);
@@ -9283,6 +9974,20 @@ Target: ${target || "default"}`)) {
       }
     }
     return { savedNames, failedNames };
+  }
+  async function saveAllDirtyFilesCommand() {
+    const dirty = state.openTabs.filter((t2) => t2.kind !== "scope" && t2.dirty);
+    if (dirty.length === 0) {
+      $("editorDirtyHint").textContent = "\u65E0\u672A\u4FDD\u5B58\u66F4\u6539";
+      return;
+    }
+    const { savedNames, failedNames } = await saveAllDirtyTabs((t2) => t2.kind !== "scope");
+    if (failedNames.length > 0) {
+      $("editorDirtyHint").textContent = "\u5B58\u5728\u5916\u90E8\u4FEE\u6539\u51B2\u7A81\u6216\u4FDD\u5B58\u5931\u8D25";
+      logEvent(`\u90E8\u5206\u6587\u4EF6\u672A\u4FDD\u5B58\u6216\u5B58\u5728\u5916\u90E8\u4FEE\u6539\u51B2\u7A81: ${failedNames.join(", ")}`, "error");
+    } else {
+      $("editorDirtyHint").textContent = savedNames.length > 1 ? `\u5DF2\u4FDD\u5B58 ${savedNames.length} \u4E2A\u6587\u4EF6` : "\u5DF2\u4FDD\u5B58";
+    }
   }
   function promptGoToLine() {
     if (!state.activeTabPath) return;
@@ -9978,6 +10683,7 @@ ${c.value}
         return true;
       }
     });
+    monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyN, () => commandRegistry.execute("file.new"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyS, () => commandRegistry.execute("file.save"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyMod.Alt | M.KeyCode.KeyF, () => commandRegistry.execute("edit.findInFiles"));
     monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyCode.KeyP, () => commandRegistry.execute("tools.quickOpen"));
@@ -11373,22 +12079,13 @@ ${c.value}
         id: "file.new",
         category: "File",
         title: "New File\u2026",
-        run: () => {
-          const name = window.prompt("\u8F93\u5165\u65B0\u5EFA\u6587\u4EF6\u540D\uFF08\u76F8\u5BF9\u4E8E\u5DE5\u7A0B\u6839\u76EE\u5F55\uFF0C\u4F8B\u5982 Core/Src/foo.c\uFF09:");
-          if (!name?.trim() || !state.project?.base_dir) return;
-          const full = `${state.project.base_dir}\\${name.trim().replace(/\//g, "\\")}`;
-          api("/api/project/file/create", { method: "POST", body: JSON.stringify({ path: full }) }).then(({ json }) => {
-            if (json.ok) {
-              openEditorFile(json.data.path, 1, null, true);
-              indexCppProject(true);
-            } else logEvent(`Create failed: ${json.error?.message || "error"}`, "error");
-          });
-        }
+        shortcut: "Ctrl+N",
+        run: () => openNewFileDialog()
       },
       { id: "file.open", category: "File", title: "Open Project\u2026", run: () => openNativeDialog("project") },
       { id: "file.openProject", category: "File", title: "Open Project\u2026", run: () => openNativeDialog("project") },
       { id: "file.openFile", category: "File", title: "Open File\u2026", shortcut: "Ctrl+O", run: () => openNativeDialog("file") },
-      { id: "file.save", category: "File", title: "Save", shortcut: "Ctrl+S", run: () => saveActiveFile() },
+      { id: "file.save", category: "File", title: "Save All Modified", shortcut: "Ctrl+S", run: () => saveAllDirtyFilesCommand() },
       { id: "file.saveAll", category: "File", title: "Save All", run: () => saveAllDirtyTabs() },
       { id: "file.closeTab", category: "File", title: "Close Current Tab", run: () => closeActiveTab() },
       { id: "file.closeAllTabs", category: "File", title: "Close All Tabs", run: () => closeAllTabs() },
@@ -11660,6 +12357,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     commandRegistry.registerKeybinding({ key: "h", code: "KeyH", ctrl: true, command: "edit.replace", when: notInMonaco });
     commandRegistry.registerKeybinding({ key: "F3", command: "edit.findNext" });
     commandRegistry.registerKeybinding({ key: "F3", shift: true, command: "edit.findPrev" });
+    commandRegistry.registerKeybinding({ key: "n", code: "KeyN", ctrl: true, command: "file.new" });
     commandRegistry.registerKeybinding({ key: "o", code: "KeyO", ctrl: true, command: "file.openFile" });
     commandRegistry.registerKeybinding({ key: "s", code: "KeyS", ctrl: true, command: "file.save" });
     commandRegistry.registerKeybinding({ key: "j", code: "KeyJ", ctrl: true, command: "view.togglePanel" });
@@ -11885,6 +12583,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     $("findBtn").addEventListener("click", () => openFindInFilesDialog());
     initFindEvents();
     initTargetOptionsEvents();
+    initFileOptionsEvents();
     initDriverSetupEvents();
     initFlashEraseEvents();
     initFlashDownloadEvents();

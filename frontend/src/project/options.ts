@@ -2,6 +2,7 @@ import { $, activateTab, api, appendOutputLine, el, logEvent, openOutputPanel, r
 import { syncDebugModeUi } from "../core/shell";
 import { openDriverSetup, refreshProbeDropdowns, syncDebuggerPresetSelect } from "./driverSetup";
 import { refreshMemoryUsage, renderPacks, renderProjectTree } from "./project";
+import { markTabSaving, resetProjectConfigTracking, unmarkTabSaving } from "../editor/externalSync";
 import { scheduleSaveWorkspaceMemory } from "../core/workspaceMemory";
 
 function fillStudioRunConfigInputs(): void {
@@ -469,10 +470,17 @@ export async function saveTargetOptions(): Promise<void> {
   }
 
   $("optStatusMsg").textContent = "保存中…";
-  const { json } = await api("/api/project/options/save", {
-    method: "POST",
-    body: JSON.stringify({ path: updated.project_path, options: updated }),
-  });
+  markTabSaving(updated.project_path);
+  let json: any;
+  try {
+    ({ json } = await api("/api/project/options/save", {
+      method: "POST",
+      body: JSON.stringify({ path: updated.project_path, options: updated }),
+    }));
+    if (json?.ok) resetProjectConfigTracking();
+  } finally {
+    unmarkTabSaving(updated.project_path);
+  }
   if (!json.ok) {
     $("optStatusMsg").textContent = `保存失败: ${json.error?.message || "error"}`;
     return;

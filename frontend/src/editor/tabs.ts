@@ -474,11 +474,25 @@ export async function saveAllDirtyTabs(
   const dirtyTabs = state.openTabs.filter((t) => t.dirty && (!filter || filter(t)));
   const savedNames: string[] = [];
   const failedNames: string[] = [];
+  let firstConflictTab: OpenTab | null = null;
   for (const t of dirtyTabs) {
-    if (await saveTab(t)) savedNames.push(t.name);
-    else failedNames.push(t.name);
+    if (await saveTab(t)) {
+      savedNames.push(t.name);
+    } else {
+      failedNames.push(t.name);
+      if (!firstConflictTab && (t.externalConflict || t.externalDeleted)) {
+        firstConflictTab = t;
+      }
+    }
   }
-  if (dirtyTabs.length) {
+  if (firstConflictTab) {
+    const active = state.openTabs.find((t) => t.path === state.activeTabPath);
+    if (!active?.externalConflict && !active?.externalDeleted) {
+      state.activeTabPath = firstConflictTab.path;
+    }
+    renderEditorTabs();
+    syncEditorView(null);
+  } else if (dirtyTabs.length) {
     renderEditorTabs();
     if (state.activeTabPath) {
       const cur = state.openTabs.find((t) => t.path === state.activeTabPath);
@@ -486,6 +500,21 @@ export async function saveAllDirtyTabs(
     }
   }
   return { savedNames, failedNames };
+}
+
+export async function saveAllDirtyFilesCommand(): Promise<void> {
+  const dirty = state.openTabs.filter((t) => t.kind !== "scope" && t.dirty);
+  if (dirty.length === 0) {
+    $("editorDirtyHint").textContent = "无未保存更改";
+    return;
+  }
+  const { savedNames, failedNames } = await saveAllDirtyTabs((t) => t.kind !== "scope");
+  if (failedNames.length > 0) {
+    $("editorDirtyHint").textContent = "存在外部修改冲突或保存失败";
+    logEvent(`部分文件未保存或存在外部修改冲突: ${failedNames.join(", ")}`, "error");
+  } else {
+    $("editorDirtyHint").textContent = savedNames.length > 1 ? `已保存 ${savedNames.length} 个文件` : "已保存";
+  }
 }
 
 export function promptGoToLine(): void {
