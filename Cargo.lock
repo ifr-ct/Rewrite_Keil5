@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "mcu-daemon",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "mcu-engine",
  "mcu-live",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "mcu-cli",
  "mcu-daemon",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-live"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "mcu-engine",
@@ -2413,7 +2413,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-probe"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "hidapi",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-project"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "mcu-engine",
  "mcu-symbols",
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-symbols"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "gimli",
@@ -2455,7 +2455,7 @@ dependencies = [
 
 [[package]]
 name = "mcu-telemetry"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "mcu-engine",
