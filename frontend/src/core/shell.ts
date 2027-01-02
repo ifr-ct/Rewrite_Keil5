@@ -284,7 +284,64 @@ export function showDiagBanner(
   banner.hidden = false;
 }
 
+let mcpCopyWired = false;
+let lastMcpInfo: {
+  pipe_name?: string;
+  agy_add_cmd?: string;
+  mcp_json?: string;
+  connect_prompt?: string;
+} = {};
+
+function wireMcpCopyButtons(): void {
+  if (mcpCopyWired) return;
+  mcpCopyWired = true;
+  const bind = (btnId: string, getter: () => string, label: string) => {
+    const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      const text = getter();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent || label;
+        btn.textContent = "已复制";
+        window.setTimeout(() => {
+          btn.textContent = orig;
+        }, 1200);
+      } catch {
+        // Fallback when clipboard API is unavailable in restricted webview contexts.
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+    });
+  };
+  bind("mcpCopyAgyBtn", () => lastMcpInfo.agy_add_cmd || "", "复制 agy 命令");
+  bind("mcpCopyJsonBtn", () => lastMcpInfo.mcp_json || "", "复制 MCP JSON");
+  bind("mcpCopyPromptBtn", () => lastMcpInfo.connect_prompt || "", "复制连接提示词");
+}
+
+export async function refreshMcpInfo(): Promise<void> {
+  wireMcpCopyButtons();
+  const pipeEl = document.getElementById("mcpPipeLabel");
+  const prevEl = document.getElementById("mcpPromptPreview");
+  if (!pipeEl && !prevEl) return;
+  const { json } = await api("/api/mcp/info");
+  if (!json.ok || !json.data) return;
+  lastMcpInfo = json.data;
+  if (pipeEl) pipeEl.textContent = json.data.pipe_name ? `(${json.data.pipe_name})` : "";
+  if (prevEl) {
+    prevEl.textContent = `${json.data.agy_add_cmd || ""}\n\n${json.data.connect_prompt || ""}`;
+  }
+}
+
 export async function refreshGrants(): Promise<void> {
+  void refreshMcpInfo();
   const { json } = await api("/api/auth/grants");
   const tbody = $("authTableBody");
   tbody.replaceChildren();

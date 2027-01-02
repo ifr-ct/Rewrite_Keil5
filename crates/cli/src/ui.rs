@@ -4676,6 +4676,75 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
             }
         }
+        ("GET", "/api/mcp/info") => {
+            let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mcu.exe"));
+            let exe_path = if current_exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("mcu-desktop.exe"))
+            {
+                let sibling = current_exe.with_file_name("mcu.exe");
+                if sibling.is_file() {
+                    sibling
+                } else {
+                    current_exe
+                }
+            } else {
+                current_exe
+            };
+            let exe_str = exe_path.to_string_lossy().into_owned();
+            let pipe_name = state.pipe_name.clone();
+            let active_project_root = state
+                .active_project_root
+                .lock()
+                .await
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let agy_add_cmd = format!(
+                "agy mcp add rust-mcu-studio -- \"{exe_str}\" --pipe \"{pipe_name}\" mcp --stdio"
+            );
+            let mcp_json = serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "rust-mcu-studio": {
+                        "command": exe_str,
+                        "args": ["--pipe", pipe_name, "mcp", "--stdio"]
+                    }
+                }
+            }))
+            .unwrap_or_default();
+            let proj_line = active_project_root
+                .as_deref()
+                .map(|p| format!("当前工程目录：{p}\n"))
+                .unwrap_or_default();
+            let connect_prompt = format!(
+                "你已接入 Rust MCU Studio MCP 服务（server: rust-mcu-studio）。\n\
+                 {proj_line}\
+                 常用工具（下划线命名）：\n\
+                 - session_status: 查看当前调试会话与停核计数\n\
+                 - project_inspect: 检查当前工作区内的 .uvprojx 或 CMake 工程\n\
+                 - watch_poll: 非侵入式按需采样 DWARF 变量（支持 count/hz/duration_ms/save_csv）\n\
+                 - memory_read: 安全读取 RAM/Flash（外设 MMIO/PPB 请改用 register_read + SVD）\n\
+                 - scope_status / scope_capture / scope_measure: 查看、无侵入录制并分析示波器波形与超调量\n\
+                 - tune_propose / build_propose / flash_propose: 写操作仅提交申请，需用户在本机 MCP 授权面板批准\n\
+                 请先调用 session_status 确认连接状态。"
+            );
+            write_json(
+                &mut stream,
+                200,
+                &json!({
+                    "ok": true,
+                    "data": {
+                        "exe_path": exe_str,
+                        "pipe_name": state.pipe_name,
+                        "active_project_root": active_project_root,
+                        "agy_add_cmd": agy_add_cmd,
+                        "mcp_json": mcp_json,
+                        "connect_prompt": connect_prompt,
+                    }
+                }),
+            )
+            .await
+        }
         ("GET", "/api/auth/grants") => proxy_ipc(&mut stream, &state.pipe_name, &IpcRequest::AuthList).await,
         ("POST", "/api/auth/approve") => {
             #[derive(Deserialize)]

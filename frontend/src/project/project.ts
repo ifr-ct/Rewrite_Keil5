@@ -26,6 +26,7 @@ import {
 import { refreshProbeDropdowns } from "./driverSetup";
 import { loadGitStatus } from "./git";
 import { loadPacks, renderPacks } from "./packs";
+import { refreshMcpInfo } from "../core/shell";
 import { openTargetOptions } from "./options";
 import { rebindScopeChannelsForElf } from "../scope/scope";
 
@@ -858,6 +859,7 @@ export async function inspectProject(path: string, target?: string): Promise<voi
     renderProjectTree();
     loadPacks();
     loadGitStatus();
+    void refreshMcpInfo();
     setProjectLoadProgress(70, "正在加载符号与内存分布…");
     syncTargetArtifactState();
     await refreshMemoryUsage();

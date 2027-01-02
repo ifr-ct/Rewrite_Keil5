@@ -520,8 +520,8 @@ fn matrix_06_07_e2e_daemon_cli_and_mcp_stdio() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(tool_names.contains(&"tune.propose"));
-    assert!(!tool_names.contains(&"auth.approve"), "Agent must NOT have approve tool");
+    assert!(tool_names.contains(&"tune_propose"));
+    assert!(!tool_names.contains(&"auth_approve"), "Agent must NOT have approve tool");
 
     // Unapproved apply MUST fail
     let unapproved = rpc(json!({
@@ -1617,12 +1617,12 @@ async fn stage2_mcp_scope_capture_measure_overshoot_and_tune_gate() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"scope.status"));
-    assert!(names.contains(&"scope.capture"));
-    assert!(names.contains(&"scope.measure"));
-    assert!(!names.contains(&"auth.approve"));
-    assert!(!names.contains(&"scope.connect"));
-    assert!(!names.contains(&"scope.set_channels"));
+    assert!(names.contains(&"scope_status"));
+    assert!(names.contains(&"scope_capture"));
+    assert!(names.contains(&"scope_measure"));
+    assert!(!names.contains(&"auth_approve"));
+    assert!(!names.contains(&"scope_connect"));
+    assert!(!names.contains(&"scope_set_channels"));
 
     let st = rpc(json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call",
@@ -1810,8 +1810,8 @@ async fn stage2_mcp_swd_memory_read_and_watch_poll() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"memory.read"));
-    assert!(names.contains(&"watch.poll"));
+    assert!(names.contains(&"memory_read"));
+    assert!(names.contains(&"watch_poll"));
 
     // Single-shot watch.poll
     let wp_one = rpc(json!({

@@ -204,7 +204,15 @@ fn make_flash_backend(probe_serial: String, options: &FlashOptions) -> McuResult
     }
 }
 
-pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcResponse {
+pub fn effective_workspace<'a>(service: &'a StudioService, client_workspace: Option<&'a str>) -> &'a Path {
+    client_workspace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+        .unwrap_or_else(|| service.workspace_root())
+}
+
+async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcResponse {
     match req {
         IpcRequest::Ping => IpcResponse::ok(serde_json::json!({ "pong": true })),
         IpcRequest::LiveOpen {
@@ -351,10 +359,11 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
             Ok(g) => IpcResponse::ok(g),
             Err(e) => IpcResponse::err(e),
         },
-        IpcRequest::ProjectInspect { path, target, enforce_workspace } => {
+        IpcRequest::ProjectInspect { path, target, enforce_workspace, client_workspace } => {
+            let ws = effective_workspace(service, client_workspace.as_deref());
             let raw_path = Path::new(&path);
             let checked = if enforce_workspace {
-                match StudioService::check_path_in_workspace(service.workspace_root(), raw_path) {
+                match StudioService::check_path_in_workspace(ws, raw_path) {
                     Ok(p) => p,
                     Err(e) => return IpcResponse::err(e),
                 }
@@ -371,8 +380,9 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
                 Err(e) => IpcResponse::err(e),
             }
         }
-        IpcRequest::BuildPropose { project_path, target_or_preset, operator, ttl_ms } => {
-            let checked = match StudioService::check_path_in_workspace(service.workspace_root(), Path::new(&project_path)) {
+        IpcRequest::BuildPropose { project_path, target_or_preset, operator, ttl_ms, client_workspace } => {
+            let ws = effective_workspace(service, client_workspace.as_deref());
+            let checked = match StudioService::check_path_in_workspace(ws, Path::new(&project_path)) {
                 Ok(p) => p,
                 Err(e) => return IpcResponse::err(e),
             };
@@ -404,8 +414,9 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
                 Err(e) => IpcResponse::err(e),
             }
         }
-        IpcRequest::BuildRun { project_path, target_or_preset, grant_id } => {
-            let checked = match StudioService::check_path_in_workspace(service.workspace_root(), Path::new(&project_path)) {
+        IpcRequest::BuildRun { project_path, target_or_preset, grant_id, client_workspace } => {
+            let ws_ref = effective_workspace(service, client_workspace.as_deref());
+            let checked = match StudioService::check_path_in_workspace(ws_ref, Path::new(&project_path)) {
                 Ok(p) => p,
                 Err(e) => return IpcResponse::err(e),
             };
@@ -436,7 +447,7 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
                 Ok(v) => v,
                 Err(e) => return IpcResponse::err(e),
             };
-            let ws = service.workspace_root().to_path_buf();
+            let ws = ws_ref.to_path_buf();
             let res = tokio::task::spawn_blocking(move || {
                 let tool_path = std::path::PathBuf::from(&approved_tool);
                 if is_keil {
@@ -831,9 +842,11 @@ async fn dispatch_request_with_telemetry(
             baseline_value,
             target_value,
             sample_limit,
+            client_workspace,
         } => {
+            let ws = effective_workspace(service, client_workspace.as_deref());
             let path = if let Some(raw_csv) = csv_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                match StudioService::check_path_in_workspace(service.workspace_root(), Path::new(raw_csv)) {
+                match StudioService::check_path_in_workspace(ws, Path::new(raw_csv)) {
                     Ok(p) => p,
                     Err(e) => return IpcResponse::err(e),
                 }
@@ -850,13 +863,21 @@ async fn dispatch_request_with_telemetry(
                 match telemetry.resolve_recording_path(rid) {
                     Ok(p) => p,
                     Err(msg) => {
-                        return IpcResponse::err(McuError::new(
-                            ErrorCode::NotFound,
-                            FailureStage::Mcp,
-                            msg,
-                            false,
-                            "Call scope.status to list available recordings.",
-                        ));
+                        let fallback = ws
+                            .join(".mcu-studio")
+                            .join("recordings")
+                            .join(format!("{rid}.csv"));
+                        if fallback.is_file() {
+                            fallback
+                        } else {
+                            return IpcResponse::err(McuError::new(
+                                ErrorCode::NotFound,
+                                FailureStage::Mcp,
+                                msg,
+                                false,
+                                "Call scope_status to list available recordings.",
+                            ));
+                        }
                     }
                 }
             } else {

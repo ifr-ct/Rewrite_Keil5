@@ -63,6 +63,7 @@ pub async fn run_mcp_stdio(pipe_name: &str) -> Result<(), String> {
                 }
             }),
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "notifications/initialized" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
             "tools/list" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -95,7 +96,7 @@ fn tool_definitions() -> Value {
     // Note: Intentionally NO auth.approve tool — Agent can NEVER approve its own grants.
     json!([
         {
-            "name": "project.inspect",
+            "name": "project_inspect",
             "description": "Read-only inspection of a Keil .uvprojx or CMake project inside the workspace.",
             "inputSchema": {
                 "type": "object",
@@ -107,7 +108,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "build.diagnostics",
+            "name": "build_diagnostics",
             "description": "Read structured diagnostics for a recorded build ID or latest build inside the workspace.",
             "inputSchema": {
                 "type": "object",
@@ -121,7 +122,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "build.diff",
+            "name": "build_diff",
             "description": "Compare Flash/RAM and Code/RO/RW/ZI size deltas between two recorded builds.",
             "inputSchema": {
                 "type": "object",
@@ -134,7 +135,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "symbols.top",
+            "name": "symbols_top",
             "description": "List top-N largest ELF/AXF sections or symbols inside the workspace (read-only).",
             "inputSchema": {
                 "type": "object",
@@ -147,7 +148,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "session.status",
+            "name": "session_status",
             "description": "Read status of the active live debug session.",
             "inputSchema": {
                 "type": "object",
@@ -155,7 +156,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "watch.summary",
+            "name": "watch_summary",
             "description": "Read aggregated summary of recent live watch samples.",
             "inputSchema": {
                 "type": "object",
@@ -163,7 +164,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "watch.stats",
+            "name": "watch_stats",
             "description": "Compute min/max/mean/stddev statistics over a live watch sequence range.",
             "inputSchema": {
                 "type": "object",
@@ -175,15 +176,15 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "memory.read",
+            "name": "memory_read",
             "description": "Non-intrusive, side-effect-safe SWD memory read from RAM or Flash on the active live debug session. Rejects Peripheral MMIO and System PPB ranges (use register.read with SVD for peripherals).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string" },
                     "address": {
-                        "description": "32-bit target address as hex string (e.g. '0x20000000') or integer.",
-                        "oneOf": [{ "type": "string" }, { "type": "integer" }]
+                        "type": "string",
+                        "description": "32-bit target address as hex string (e.g. '0x20000000') or decimal string."
                     },
                     "length": { "type": "integer", "minimum": 1, "maximum": 4096 },
                     "decode_as": {
@@ -195,7 +196,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "watch.poll",
+            "name": "watch_poll",
             "description": "Active on-demand non-intrusive SWD sampling of DWARF variables, struct members, or '<addr|sym>:<type>' expressions on the active live debug session. Supports single-shot reads and bounded multi-sample bursts with optional CSV recording compatible with scope.measure.",
             "inputSchema": {
                 "type": "object",
@@ -217,7 +218,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "scope.status",
+            "name": "scope_status",
             "description": "Inspect the active oscilloscope telemetry session, firmware fingerprint, bound channels (with units), and recent CSV recordings (read-only).",
             "inputSchema": {
                 "type": "object",
@@ -227,7 +228,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "scope.capture",
+            "name": "scope_capture",
             "description": "Record a bounded waveform window from the already-connected oscilloscope session to CSV and return a summary. Never flashes, writes parameters, or reconfigures the device.",
             "inputSchema": {
                 "type": "object",
@@ -242,7 +243,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "scope.measure",
+            "name": "scope_measure",
             "description": "Compute local waveform statistics and step-response metrics (peak, overshoot %, rise/settling time, units, sampling gaps, and limitations) on an existing recording by record_id or workspace csv_path.",
             "inputSchema": {
                 "type": "object",
@@ -263,7 +264,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "tune.propose",
+            "name": "tune_propose",
             "description": "Propose a parameter change. Creates a pending one-time grant requiring local user approval via `mcu auth approve`.",
             "inputSchema": {
                 "type": "object",
@@ -281,7 +282,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "tune.apply",
+            "name": "tune_apply",
             "description": "Execute a proposed parameter change using a locally approved one-time grant_id bound to exact parameters.",
             "inputSchema": {
                 "type": "object",
@@ -300,7 +301,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "register.describe",
+            "name": "register_describe",
             "description": "Describe a peripheral register and its side-effect metadata from CMSIS-SVD.",
             "inputSchema": {
                 "type": "object",
@@ -313,7 +314,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "build.propose",
+            "name": "build_propose",
             "description": "Propose a build of a Keil target or CMake preset inside the workspace. Requires local user approval.",
             "inputSchema": {
                 "type": "object",
@@ -326,7 +327,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "build.run",
+            "name": "build_run",
             "description": "Execute a previously approved build grant inside the workspace.",
             "inputSchema": {
                 "type": "object",
@@ -340,7 +341,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "flash.plan",
+            "name": "flash_plan",
             "description": "Show erase/write ranges for flashing an artifact without modifying the target.",
             "inputSchema": {
                 "type": "object",
@@ -358,7 +359,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "flash.propose",
+            "name": "flash_propose",
             "description": "Propose a firmware flash bound to exact ELF/FLM/dbgconf SHA-256 digests, probe, chip, and erase mode. Requires local user approval before flash.apply.",
             "inputSchema": {
                 "type": "object",
@@ -377,7 +378,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "flash.apply",
+            "name": "flash_apply",
             "description": "Execute a proposed firmware flash using a locally approved one-time grant_id bound to exact ELF/FLM/dbgconf SHA-256 and target parameters.",
             "inputSchema": {
                 "type": "object",
@@ -397,7 +398,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "trace.read",
+            "name": "trace_read",
             "description": "Read captured SWO/ITM console text and decoded trace packets from an active Live Debug session.",
             "inputSchema": {
                 "type": "object",
@@ -410,7 +411,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "register.read",
+            "name": "register_read",
             "description": "Read a safe peripheral register (blocks read-to-clear/FIFO pop side-effect registers).",
             "inputSchema": {
                 "type": "object",
@@ -424,7 +425,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "register.propose_write",
+            "name": "register_propose_write",
             "description": "Propose a masked SVD-guarded register write requiring local user approval.",
             "inputSchema": {
                 "type": "object",
@@ -440,7 +441,7 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "register.write",
+            "name": "register_write",
             "description": "Write a safe peripheral register using a locally approved one-time grant_id bound to SVD, mask, and value.",
             "inputSchema": {
                 "type": "object",
@@ -635,8 +636,9 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 }
 
 async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, args: Value) -> Value {
-    let req = match name {
-        "project.inspect" => {
+    let canonical_name = name.replace('.', "_");
+    let req = match canonical_name.as_str() {
+        "project_inspect" => {
             let raw = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let checked = match check_ws(workspace_root, raw) {
                 Ok(p) => p,
@@ -647,9 +649,10 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 path: checked.to_string_lossy().into_owned(),
                 target,
                 enforce_workspace: true,
+                client_workspace: Some(workspace_root.to_string_lossy().into_owned()),
             }
         }
-        "build.diagnostics" => {
+        "build_diagnostics" => {
             let raw_ws = args.get("workspace").and_then(|v| v.as_str()).unwrap_or(".");
             let ws_path = match check_ws(workspace_root, raw_ws) {
                 Ok(p) => p,
@@ -675,7 +678,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 Err(e) => tool_err(&e),
             };
         }
-        "build.diff" => {
+        "build_diff" => {
             let raw_ws = args.get("workspace").and_then(|v| v.as_str()).unwrap_or(".");
             let ws_path = match check_ws(workspace_root, raw_ws) {
                 Ok(p) => p,
@@ -707,7 +710,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 "zi_delta_bytes": hm.zi_data_bytes.zip(bm.zi_data_bytes).map(|(h, b)| h as i64 - b as i64),
             }));
         }
-        "symbols.top" => {
+        "symbols_top" => {
             let raw_elf = args.get("elf_path").and_then(|v| v.as_str()).unwrap_or("");
             let elf_path = match check_ws(workspace_root, raw_elf) {
                 Ok(p) => p,
@@ -754,13 +757,13 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 "top_symbols": items,
             }));
         }
-        "session.status" => IpcRequest::LiveStatus {
+        "session_status" => IpcRequest::LiveStatus {
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
         },
-        "watch.summary" => IpcRequest::WatchSummary {
+        "watch_summary" => IpcRequest::WatchSummary {
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
         },
-        "memory.read" => {
+        "memory_read" => {
             let Some(address) = parse_address_arg(args.get("address")) else {
                 return tool_err(&McuError::new(
                     ErrorCode::InvalidInput,
@@ -816,7 +819,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 Err(e) => tool_err(&e),
             };
         }
-        "watch.poll" => {
+        "watch_poll" => {
             let sid = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
             let vars: Vec<String> = args
                 .get("vars")
@@ -1064,14 +1067,14 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
             }
             return tool_ok(out);
         }
-        "scope.status" => IpcRequest::ScopeStatus {
+        "scope_status" => IpcRequest::ScopeStatus {
             recent_limit: args
                 .get("recent_limit")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(20)
                 .clamp(1, 100) as usize,
         },
-        "scope.capture" => {
+        "scope_capture" => {
             let channels = args.get("channels").and_then(|v| v.as_array()).map(|arr| {
                 arr.iter()
                     .filter_map(|x| x.as_str().map(|s| s.to_string()))
@@ -1093,7 +1096,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 sample_preview_limit,
             }
         }
-        "scope.measure" => {
+        "scope_measure" => {
             let record_id = args
                 .get("record_id")
                 .and_then(|v| v.as_str())
@@ -1145,9 +1148,10 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0)
                     .min(200) as usize,
+                client_workspace: Some(workspace_root.to_string_lossy().into_owned()),
             }
         }
-        "watch.stats" => {
+        "watch_stats" => {
             let sid = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
             let from_seq = args.get("from_seq").and_then(|v| v.as_u64()).unwrap_or(0);
             let to_seq = args.get("to_seq").and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
@@ -1192,7 +1196,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 Err(e) => tool_err(&e),
             };
         }
-        "tune.propose" => IpcRequest::TunePropose {
+        "tune_propose" => IpcRequest::TunePropose {
             request_id: args.get("request_id").and_then(|v| v.as_str()).unwrap_or("mcp-req").to_string(),
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
             variable: args.get("variable").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -1204,7 +1208,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
             ttl_ms: Some(60_000),
             operating_mode: args.get("operating_mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
         },
-        "tune.apply" => IpcRequest::TuneApply {
+        "tune_apply" => IpcRequest::TuneApply {
             request_id: args.get("request_id").and_then(|v| v.as_str()).unwrap_or("mcp-req").to_string(),
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
             variable: args.get("variable").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -1217,7 +1221,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
             require_grant: true,
             operating_mode: args.get("operating_mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
         },
-        "register.describe" => {
+        "register_describe" => {
             let raw_svd = args.get("svd_path").and_then(|v| v.as_str()).unwrap_or("");
             let svd_checked = match check_ws(workspace_root, raw_svd) {
                 Ok(p) => p,
@@ -1229,7 +1233,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 register: args.get("register").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             }
         }
-        "build.propose" => {
+        "build_propose" => {
             let raw_proj = args.get("project").and_then(|v| v.as_str()).unwrap_or("");
             let proj_checked = match check_ws(workspace_root, raw_proj) {
                 Ok(p) => p,
@@ -1246,9 +1250,10 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 target_or_preset,
                 operator: "mcp_agent".into(),
                 ttl_ms: Some(120_000),
+                client_workspace: Some(workspace_root.to_string_lossy().into_owned()),
             }
         }
-        "build.run" => {
+        "build_run" => {
             let raw_proj = args.get("project").and_then(|v| v.as_str()).unwrap_or("");
             let proj_checked = match check_ws(workspace_root, raw_proj) {
                 Ok(p) => p,
@@ -1274,9 +1279,10 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 project_path: proj_checked.to_string_lossy().into_owned(),
                 target_or_preset,
                 grant_id,
+                client_workspace: Some(workspace_root.to_string_lossy().into_owned()),
             }
         }
-        "flash.plan" => {
+        "flash_plan" => {
             let raw_art = args.get("artifact").and_then(|v| v.as_str()).unwrap_or("");
             let art_checked = match check_ws(workspace_root, raw_art) {
                 Ok(p) => p,
@@ -1295,7 +1301,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 options,
             }
         }
-        "flash.propose" => {
+        "flash_propose" => {
             let raw_art = args.get("artifact").and_then(|v| v.as_str()).unwrap_or("");
             let art_checked = match check_ws(workspace_root, raw_art) {
                 Ok(p) => p,
@@ -1316,7 +1322,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 ttl_ms: Some(120_000),
             }
         }
-        "flash.apply" => {
+        "flash_apply" => {
             let grant_id = args.get("grant_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if grant_id.is_empty() {
                 return tool_err(&McuError::new(
@@ -1349,13 +1355,13 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 confirm: false,
             }
         }
-        "trace.read" => IpcRequest::TracePoll {
+        "trace_read" => IpcRequest::TracePoll {
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
             after_seq: args.get("after_seq").and_then(|v| v.as_u64()).unwrap_or(0),
             port_filter: args.get("port").and_then(|v| v.as_u64()).map(|p| p as u8),
             limit: args.get("limit").and_then(|v| v.as_u64()).unwrap_or(200) as usize,
         },
-        "register.read" => {
+        "register_read" => {
             let raw_svd = args.get("svd_path").and_then(|v| v.as_str()).unwrap_or("");
             let svd_checked = match check_ws(workspace_root, raw_svd) {
                 Ok(p) => p,
@@ -1369,7 +1375,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 is_polling: false,
             }
         }
-        "register.propose_write" => {
+        "register_propose_write" => {
             let raw_svd = args.get("svd_path").and_then(|v| v.as_str()).unwrap_or("");
             let svd_checked = match check_ws(workspace_root, raw_svd) {
                 Ok(p) => p,
@@ -1386,7 +1392,7 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
                 ttl_ms: Some(60_000),
             }
         }
-        "register.write" => {
+        "register_write" => {
             let grant_id = args.get("grant_id").and_then(|v| v.as_str()).unwrap_or("");
             if grant_id.is_empty() {
                 return tool_err(&McuError::new(

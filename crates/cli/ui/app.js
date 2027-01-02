@@ -9672,6 +9672,7 @@ ${c.author} \xB7 ${c.relative_time}`,
       renderProjectTree();
       loadPacks();
       loadGitStatus();
+      void refreshMcpInfo();
       setProjectLoadProgress(70, "\u6B63\u5728\u52A0\u8F7D\u7B26\u53F7\u4E0E\u5185\u5B58\u5206\u5E03\u2026");
       syncTargetArtifactState();
       await refreshMemoryUsage();
@@ -12686,7 +12687,57 @@ ${c.value}
     }
     banner.hidden = false;
   }
+  var mcpCopyWired = false;
+  var lastMcpInfo = {};
+  function wireMcpCopyButtons() {
+    if (mcpCopyWired) return;
+    mcpCopyWired = true;
+    const bind = (btnId, getter, label) => {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        const text = getter();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          const orig = btn.textContent || label;
+          btn.textContent = "\u5DF2\u590D\u5236";
+          window.setTimeout(() => {
+            btn.textContent = orig;
+          }, 1200);
+        } catch {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+      });
+    };
+    bind("mcpCopyAgyBtn", () => lastMcpInfo.agy_add_cmd || "", "\u590D\u5236 agy \u547D\u4EE4");
+    bind("mcpCopyJsonBtn", () => lastMcpInfo.mcp_json || "", "\u590D\u5236 MCP JSON");
+    bind("mcpCopyPromptBtn", () => lastMcpInfo.connect_prompt || "", "\u590D\u5236\u8FDE\u63A5\u63D0\u793A\u8BCD");
+  }
+  async function refreshMcpInfo() {
+    wireMcpCopyButtons();
+    const pipeEl = document.getElementById("mcpPipeLabel");
+    const prevEl = document.getElementById("mcpPromptPreview");
+    if (!pipeEl && !prevEl) return;
+    const { json } = await api("/api/mcp/info");
+    if (!json.ok || !json.data) return;
+    lastMcpInfo = json.data;
+    if (pipeEl) pipeEl.textContent = json.data.pipe_name ? `(${json.data.pipe_name})` : "";
+    if (prevEl) {
+      prevEl.textContent = `${json.data.agy_add_cmd || ""}
+
+${json.data.connect_prompt || ""}`;
+    }
+  }
   async function refreshGrants() {
+    void refreshMcpInfo();
     const { json } = await api("/api/auth/grants");
     const tbody = $("authTableBody");
     tbody.replaceChildren();
@@ -13784,6 +13835,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     $("svdFilterInput").addEventListener("input", renderSvdRegisters);
     $("refreshGitBtn").addEventListener("click", loadGitStatus);
     $("refreshGrantsBtn").addEventListener("click", refreshGrants);
+    $("btab-auth")?.addEventListener("click", () => void refreshGrants());
     $("lspStatus")?.addEventListener("click", async () => {
       if (state.project?.project_path && lspClient.available && !lspClient.ready) {
         await lspClient.connect(state.project.project_path, state.activeTarget?.name);

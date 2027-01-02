@@ -84,17 +84,23 @@ pub enum IpcRequest {
         target: Option<String>,
         #[serde(default)]
         enforce_workspace: bool,
+        #[serde(default)]
+        client_workspace: Option<String>,
     },
     BuildPropose {
         project_path: String,
         target_or_preset: String,
         operator: String,
         ttl_ms: Option<u64>,
+        #[serde(default)]
+        client_workspace: Option<String>,
     },
     BuildRun {
         project_path: String,
         target_or_preset: String,
         grant_id: String,
+        #[serde(default)]
+        client_workspace: Option<String>,
     },
     RegisterDescribe {
         svd_path: String,
@@ -328,6 +334,8 @@ pub enum IpcRequest {
         target_value: Option<f64>,
         #[serde(default)]
         sample_limit: usize,
+        #[serde(default)]
+        client_workspace: Option<String>,
     },
     // Local-only daemon/CLI/test control ops (never exposed via MCP).
     ScopeSetChannels {

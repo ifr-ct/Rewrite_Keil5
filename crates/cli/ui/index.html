@@ -960,7 +960,18 @@
         </div>
 
         <div role="tabpanel" aria-labelledby="btab-auth" class="tabpanel" hidden>
-          <div class="panel-inner">
+          <div class="panel-inner" style="gap:6px">
+            <div style="border:1px solid var(--border);border-radius:4px;padding:6px 8px;background:var(--bg-2);display:flex;flex-direction:column;gap:5px">
+              <div class="section-row" style="gap:6px;flex-wrap:wrap">
+                <span class="small"><strong>MCP 接入指南</strong> <span id="mcpPipeLabel" class="muted mono small"></span></span>
+                <div class="toolbar-group" style="gap:4px">
+                  <button id="mcpCopyAgyBtn" type="button" class="btn btn-xs">复制 agy 命令</button>
+                  <button id="mcpCopyJsonBtn" type="button" class="btn btn-xs">复制 MCP JSON</button>
+                  <button id="mcpCopyPromptBtn" type="button" class="btn btn-xs btn-primary">复制连接提示词</button>
+                </div>
+              </div>
+              <pre id="mcpPromptPreview" class="raw-log mono small" style="margin:0;max-height:110px;overflow:auto;white-space:pre-wrap;padding:5px 6px;border:1px solid var(--border);border-radius:3px;background:var(--bg-1)">加载 MCP 连接信息中…</pre>
+            </div>
             <div class="section-row">
               <span class="small muted">Agent 调参申请需本机一次性批准。</span>
               <button id="refreshGrantsBtn" type="button" class="btn btn-xs">刷新</button>

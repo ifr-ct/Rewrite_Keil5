@@ -181,6 +181,7 @@ function initEvents(): void {
   $("svdFilterInput").addEventListener("input", renderSvdRegisters);
   $("refreshGitBtn").addEventListener("click", loadGitStatus);
   $("refreshGrantsBtn").addEventListener("click", refreshGrants);
+  $("btab-auth")?.addEventListener("click", () => void refreshGrants());
 
   // LSP status badge
   $("lspStatus")?.addEventListener("click", async () => {
