@@ -58,6 +58,20 @@ impl BuildStore {
     }
 
     pub fn get(&self, build_id: &str) -> McuResult<BuildRecord> {
+        if build_id.is_empty()
+            || build_id.contains("..")
+            || !build_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(McuError::new(
+                ErrorCode::Unauthorized,
+                FailureStage::Build,
+                format!("Invalid build_id '{build_id}'"),
+                false,
+                "Provide a valid build ID without path separators.",
+            ));
+        }
         let path = self.root.join(format!("{build_id}.json"));
         let raw = std::fs::read_to_string(&path).map_err(|_| {
             McuError::new(

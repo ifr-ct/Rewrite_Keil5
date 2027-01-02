@@ -1,7 +1,7 @@
 use mcu_cli::{mcp, ui};
 
 use clap::{Parser, Subcommand};
-use mcu_daemon::{default_pipe_name, run_pipe_server, send_request, IpcRequest};
+use mcu_daemon::{default_pipe_name, run_pipe_server_with_telemetry, send_request, IpcRequest};
 use mcu_engine::{SampleBatch, TuneMode};
 use mcu_live::{replay_csv, CsvRecorder, StudioService};
 use std::path::PathBuf;
@@ -613,6 +613,10 @@ async fn main() {
         },
         Commands::Daemon => {
             let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let telemetry = Arc::new(mcu_telemetry::TelemetryManager::with_dirs(
+                ws.join(".mcu-studio/recordings"),
+                ws.join(".mcu-studio/blackbox"),
+            ));
             let service = Arc::new(StudioService::with_workspace_root(
                 Some(ws.join(".mcu-studio/audit.jsonl")),
                 ws,
@@ -621,7 +625,7 @@ async fn main() {
             eprintln!("Rust MCU Studio daemon listening on {pipe}");
             #[cfg(windows)]
             {
-                if let Err(e) = run_pipe_server(&pipe, service, shutdown).await {
+                if let Err(e) = run_pipe_server_with_telemetry(&pipe, service, telemetry, shutdown).await {
                     eprintln!("Daemon error: {e}");
                     std::process::exit(1);
                 }

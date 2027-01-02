@@ -4,6 +4,17 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecordedChannelMeta {
+    pub name: String,
+    #[serde(default)]
+    pub qualified_name: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub type_name: Option<String>,
+}
+
 pub struct TelemetryCsvRecorder {
     writer: BufWriter<File>,
     path: PathBuf,
@@ -19,17 +30,45 @@ impl TelemetryCsvRecorder {
         fingerprint: Option<u32>,
         channel_names: &[String],
     ) -> Result<Self, String> {
+        let meta: Vec<RecordedChannelMeta> = channel_names
+            .iter()
+            .map(|n| RecordedChannelMeta {
+                name: n.clone(),
+                qualified_name: n.clone(),
+                unit: String::new(),
+                type_name: None,
+            })
+            .collect();
+        Self::create_with_meta(path, None, source, fingerprint, &meta)
+    }
+
+    pub fn create_with_meta(
+        path: &Path,
+        record_id: Option<&str>,
+        source: &str,
+        fingerprint: Option<u32>,
+        channels: &[RecordedChannelMeta],
+    ) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create recording dir: {e}"))?;
         }
         let file = File::create(path).map_err(|e| format!("Failed to create CSV: {e}"))?;
         let mut writer = BufWriter::with_capacity(32 * 1024, file);
+        if let Some(rid) = record_id.filter(|s| !s.is_empty()) {
+            writeln!(writer, "# record_id={rid}").map_err(|e| e.to_string())?;
+        }
         writeln!(writer, "# source={source}").map_err(|e| e.to_string())?;
         let fp_text = fingerprint
             .map(|f| format!("0x{f:08X}"))
             .unwrap_or_else(|| "none".to_string());
         writeln!(writer, "# fingerprint={fp_text}").map_err(|e| e.to_string())?;
+        if !channels.is_empty() {
+            if let Ok(meta_json) = serde_json::to_string(channels) {
+                writeln!(writer, "# channels_meta={meta_json}").map_err(|e| e.to_string())?;
+            }
+        }
+        let channel_names: Vec<String> = channels.iter().map(|c| c.name.clone()).collect();
         let mut header = vec![
             "seq".to_string(),
             "t_ms".to_string(),
@@ -42,7 +81,7 @@ impl TelemetryCsvRecorder {
         Ok(Self {
             writer,
             path: path.to_path_buf(),
-            channel_names: channel_names.to_vec(),
+            channel_names,
             sample_count: 0,
             last_flush_at: 0,
         })
@@ -71,6 +110,12 @@ impl TelemetryCsvRecorder {
     pub fn flush(&mut self) -> Result<(), String> {
         self.writer.flush().map_err(|e| e.to_string())
     }
+
+    pub fn finish_with_counters(&mut self, dropped_chunks: u64, sync_errors: u64) -> Result<(), String> {
+        writeln!(self.writer, "# dropped_chunks={dropped_chunks}").map_err(|e| e.to_string())?;
+        writeln!(self.writer, "# sync_errors={sync_errors}").map_err(|e| e.to_string())?;
+        self.writer.flush().map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,24 +136,36 @@ pub struct ChannelStats {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryReplayData {
+    #[serde(default)]
+    pub record_id: Option<String>,
     pub path: String,
     pub source: String,
     pub fingerprint: Option<String>,
     pub channels: Vec<String>,
+    #[serde(default)]
+    pub channel_meta: Vec<RecordedChannelMeta>,
     pub frames: Vec<TelemetryReplayFrame>,
     pub duration_ms: f64,
     pub dropped_frames: u64,
+    #[serde(default)]
+    pub dropped_chunks: Option<u64>,
+    #[serde(default)]
+    pub sync_errors: Option<u64>,
     pub stats: Vec<ChannelStats>,
 }
 
 pub fn load_telemetry_csv(path: &Path) -> Result<TelemetryReplayData, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open CSV '{}': {e}", path.display()))?;
     let reader = BufReader::new(file);
+    let mut record_id: Option<String> = None;
     let mut source = "unknown".to_string();
     let mut fingerprint: Option<String> = None;
     let mut channels: Vec<String> = Vec::new();
+    let mut channel_meta: Vec<RecordedChannelMeta> = Vec::new();
+    let mut dropped_chunks: Option<u64> = None;
+    let mut sync_errors: Option<u64> = None;
     let mut header_seen = false;
-    let mut frames = Vec::new();
+    let mut frames: Vec<TelemetryReplayFrame> = Vec::new();
 
     for line_res in reader.lines() {
         let line = line_res.map_err(|e| e.to_string())?;
@@ -118,12 +175,25 @@ pub fn load_telemetry_csv(path: &Path) -> Result<TelemetryReplayData, String> {
         }
         if let Some(meta) = trimmed.strip_prefix('#') {
             let meta = meta.trim();
-            if let Some(s) = meta.strip_prefix("source=") {
+            if let Some(rid) = meta.strip_prefix("record_id=") {
+                let rid = rid.trim();
+                if !rid.is_empty() {
+                    record_id = Some(rid.to_string());
+                }
+            } else if let Some(s) = meta.strip_prefix("source=") {
                 source = s.trim().to_string();
             } else if let Some(fp) = meta.strip_prefix("fingerprint=") {
                 if fp.trim() != "none" {
                     fingerprint = Some(fp.trim().to_string());
                 }
+            } else if let Some(raw_meta) = meta.strip_prefix("channels_meta=") {
+                if let Ok(parsed) = serde_json::from_str::<Vec<RecordedChannelMeta>>(raw_meta.trim()) {
+                    channel_meta = parsed;
+                }
+            } else if let Some(raw_dc) = meta.strip_prefix("dropped_chunks=") {
+                dropped_chunks = raw_dc.trim().parse::<u64>().ok();
+            } else if let Some(raw_se) = meta.strip_prefix("sync_errors=") {
+                sync_errors = raw_se.trim().parse::<u64>().ok();
             }
             continue;
         }
@@ -153,12 +223,29 @@ pub fn load_telemetry_csv(path: &Path) -> Result<TelemetryReplayData, String> {
         _ => 0.0,
     };
 
+    let mut dropped_frames = 0u64;
+    for pair in frames.windows(2) {
+        if pair[1].seq > pair[0].seq.saturating_add(1) {
+            dropped_frames = dropped_frames.saturating_add(pair[1].seq - pair[0].seq - 1);
+        }
+    }
+
     let ch_count = channels
         .len()
         .max(frames.first().map(|f| f.values.len()).unwrap_or(0));
     if channels.len() < ch_count {
         for i in channels.len()..ch_count {
             channels.push(format!("CH{i}"));
+        }
+    }
+    if channel_meta.len() < channels.len() {
+        for name in channels.iter().skip(channel_meta.len()) {
+            channel_meta.push(RecordedChannelMeta {
+                name: name.clone(),
+                qualified_name: name.clone(),
+                unit: String::new(),
+                type_name: None,
+            });
         }
     }
 
@@ -193,13 +280,17 @@ pub fn load_telemetry_csv(path: &Path) -> Result<TelemetryReplayData, String> {
     }
 
     Ok(TelemetryReplayData {
+        record_id,
         path: path.to_string_lossy().into_owned(),
         source,
         fingerprint,
         channels,
+        channel_meta,
         frames,
         duration_ms,
-        dropped_frames: 0,
+        dropped_frames,
+        dropped_chunks,
+        sync_errors,
         stats,
     })
 }

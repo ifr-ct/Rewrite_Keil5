@@ -4614,6 +4614,82 @@ impl StudioService {
             region_kind,
         })
     }
+
+    /// Non-intrusive, side-effect-safe SWD memory read for MCP/external clients.
+    /// Allows ONLY RAM and Flash ranges; rejects Peripheral MMIO and System PPB ranges
+    /// before touching the SWD bus so read-to-clear registers cannot be triggered.
+    pub async fn read_memory_safe(
+        &self,
+        session_id: Option<&str>,
+        address: u64,
+        length: usize,
+    ) -> McuResult<MemoryDumpResponse> {
+        let length = length.clamp(1, 4096);
+        let end_addr = address
+            .checked_add((length - 1) as u64)
+            .filter(|&e| e <= u32::MAX as u64)
+            .ok_or_else(|| {
+                McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::BusRead,
+                    format!("Address range 0x{address:08X} ({length} bytes) overflows 32-bit address space."),
+                    false,
+                    "Pass a valid 32-bit RAM or Flash address and length <= 4096.",
+                )
+            })?;
+
+        let is_mmio_or_ppb = |a: u64| {
+            (0x4000_0000..0x6000_0000).contains(&a) || (0xE000_0000..=0xFFFF_FFFF).contains(&a)
+        };
+        if is_mmio_or_ppb(address) || is_mmio_or_ppb(end_addr) {
+            return Err(McuError::new(
+                ErrorCode::ForbiddenMemoryRegion,
+                FailureStage::BusRead,
+                format!(
+                    "Refused raw memory.read on MMIO/PPB range 0x{address:08X}..=0x{end_addr:08X}."
+                ),
+                false,
+                "Use register.read with a CMSIS-SVD file for peripheral MMIO registers to prevent read-to-clear side effects.",
+            ));
+        }
+
+        let inner = self.inner.lock().await;
+        let id = Self::pick_session_id(&inner, session_id)?;
+        let s = inner.sessions.get(&id).unwrap();
+        let (start_kind, region_name, _) =
+            mcu_symbols::elf::find_region_for(&s.symbols.regions, address, length as u64);
+        let (end_kind, _, _) =
+            mcu_symbols::elf::find_region_for(&s.symbols.regions, end_addr, 1);
+
+        let is_safe_kind = |k: MemoryRegionKind| {
+            matches!(
+                k,
+                MemoryRegionKind::LiveSharedRam
+                    | MemoryRegionKind::GeneralRam
+                    | MemoryRegionKind::FlashRo
+            )
+        };
+        if !is_safe_kind(start_kind) || !is_safe_kind(end_kind) {
+            return Err(McuError::new(
+                ErrorCode::ForbiddenMemoryRegion,
+                FailureStage::BusRead,
+                format!(
+                    "Address range 0x{address:08X}..=0x{end_addr:08X} maps to disallowed region ({start_kind:?} / {end_kind:?})."
+                ),
+                false,
+                "Use register.read with a CMSIS-SVD file for peripheral MMIO registers to prevent read-to-clear side effects.",
+            ));
+        }
+
+        let bytes = s.probe.read_memory_bytes(address, length).await?;
+        Ok(MemoryDumpResponse {
+            address,
+            length: bytes.len(),
+            bytes,
+            region_name,
+            region_kind: start_kind,
+        })
+    }
 }
 
 pub fn default_scalar_decode(st: ScalarType, word: u32) -> f64 {

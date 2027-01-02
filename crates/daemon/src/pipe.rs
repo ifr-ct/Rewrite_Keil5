@@ -114,6 +114,21 @@ pub async fn run_pipe_server(
     service: Arc<StudioService>,
     shutdown: Arc<Notify>,
 ) -> std::io::Result<()> {
+    let ws = service.workspace_root().to_path_buf();
+    let telemetry = Arc::new(mcu_telemetry::TelemetryManager::with_dirs(
+        ws.join(".mcu-studio/recordings"),
+        ws.join(".mcu-studio/blackbox"),
+    ));
+    run_pipe_server_with_telemetry(pipe_name, service, telemetry, shutdown).await
+}
+
+#[cfg(windows)]
+pub async fn run_pipe_server_with_telemetry(
+    pipe_name: &str,
+    service: Arc<StudioService>,
+    telemetry: Arc<mcu_telemetry::TelemetryManager>,
+    shutdown: Arc<Notify>,
+) -> std::io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let mut first = true;
@@ -140,6 +155,7 @@ pub async fn run_pipe_server(
             res = server.connect() => {
                 res?;
                 let svc = Arc::clone(&service);
+                let tel = Arc::clone(&telemetry);
                 let sd = Arc::clone(&shutdown);
                 tokio::spawn(async move {
                     let (reader, mut writer) = tokio::io::split(server);
@@ -153,7 +169,7 @@ pub async fn run_pipe_server(
                                 sd.notify_one();
                                 IpcResponse::ok(serde_json::json!({ "shutting_down": true }))
                             }
-                            Ok(req) => dispatch_request(&svc, req).await,
+                            Ok(req) => dispatch_request_with_telemetry(&svc, &tel, req).await,
                             Err(e) => IpcResponse::err(McuError::new(
                                 ErrorCode::InvalidInput,
                                 FailureStage::Ipc,
@@ -564,6 +580,10 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
             Ok(res) => IpcResponse::ok(res),
             Err(e) => IpcResponse::err(e),
         },
+        IpcRequest::MemoryReadSafe { session_id, address, length } => match service.read_memory_safe(session_id.as_deref(), address, length).await {
+            Ok(res) => IpcResponse::ok(res),
+            Err(e) => IpcResponse::err(e),
+        },
         IpcRequest::DebugWriteVariable { session_id, variable, new_value } => match service.debug_write_variable(session_id.as_deref(), &variable, new_value).await {
             Ok(res) => IpcResponse::ok(res),
             Err(e) => IpcResponse::err(e),
@@ -742,6 +762,195 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
             }
         }
         IpcRequest::FlashProgress => IpcResponse::ok(mcu_probe::get_flash_progress()),
+        IpcRequest::ScopeStatus { .. }
+        | IpcRequest::ScopeCapture { .. }
+        | IpcRequest::ScopeMeasure { .. }
+        | IpcRequest::ScopeSetChannels { .. }
+        | IpcRequest::ScopeSetFingerprint { .. }
+        | IpcRequest::ScopeConnect { .. }
+        | IpcRequest::ScopeDisconnect => IpcResponse::err(McuError::new(
+            ErrorCode::Internal,
+            FailureStage::Ipc,
+            "Telemetry manager not attached to this IPC dispatcher.",
+            false,
+            "Use run_pipe_server_with_telemetry.",
+        )),
         IpcRequest::Shutdown => IpcResponse::ok(serde_json::json!({ "shutting_down": true })),
+    }
+}
+
+async fn dispatch_request_with_telemetry(
+    service: &StudioService,
+    telemetry: &mcu_telemetry::TelemetryManager,
+    req: IpcRequest,
+) -> IpcResponse {
+    match req {
+        IpcRequest::ScopeStatus { recent_limit } => {
+            let status = telemetry.status().await;
+            let channels = telemetry.get_channels().await;
+            let recent_recordings = telemetry.list_recordings(recent_limit);
+            IpcResponse::ok(serde_json::json!({
+                "status": status,
+                "channels": channels,
+                "recent_recordings": recent_recordings,
+            }))
+        }
+        IpcRequest::ScopeCapture {
+            channels,
+            duration_ms,
+            sample_preview_limit,
+        } => match telemetry
+            .capture_window(channels, duration_ms, sample_preview_limit)
+            .await
+        {
+            Ok(report) => IpcResponse::ok(report),
+            Err(msg) => {
+                let code = if msg.contains("No active telemetry session") {
+                    ErrorCode::ProbeDisconnected
+                } else if msg.contains("not found") {
+                    ErrorCode::NotFound
+                } else {
+                    ErrorCode::InvalidInput
+                };
+                IpcResponse::err(McuError::new(
+                    code,
+                    FailureStage::Mcp,
+                    msg,
+                    false,
+                    "Ensure the oscilloscope is connected and requested channel names exist.",
+                ))
+            }
+        },
+        IpcRequest::ScopeMeasure {
+            record_id,
+            csv_path,
+            channels,
+            t_start_ms,
+            t_end_ms,
+            reference_channel,
+            baseline_value,
+            target_value,
+            sample_limit,
+        } => {
+            let path = if let Some(raw_csv) = csv_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                match StudioService::check_path_in_workspace(service.workspace_root(), Path::new(raw_csv)) {
+                    Ok(p) => p,
+                    Err(e) => return IpcResponse::err(e),
+                }
+            } else if let Some(rid) = record_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !mcu_telemetry::is_valid_record_id(rid) {
+                    return IpcResponse::err(McuError::new(
+                        ErrorCode::Unauthorized,
+                        FailureStage::Mcp,
+                        format!("Invalid record_id '{rid}'."),
+                        false,
+                        "Provide a valid record_id containing only letters, digits, '_' or '-'.",
+                    ));
+                }
+                match telemetry.resolve_recording_path(rid) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        return IpcResponse::err(McuError::new(
+                            ErrorCode::NotFound,
+                            FailureStage::Mcp,
+                            msg,
+                            false,
+                            "Call scope.status to list available recordings.",
+                        ));
+                    }
+                }
+            } else {
+                return IpcResponse::err(McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::Mcp,
+                    "Either record_id or csv_path is required.",
+                    false,
+                    "Pass record_id from scope.capture/scope.status or a workspace csv_path.",
+                ));
+            };
+
+            let replay = match mcu_telemetry::load_telemetry_csv(&path) {
+                Ok(r) => r,
+                Err(msg) => {
+                    return IpcResponse::err(McuError::new(
+                        ErrorCode::NotFound,
+                        FailureStage::Mcp,
+                        msg,
+                        false,
+                        "Check that the CSV recording exists and is readable.",
+                    ));
+                }
+            };
+            match mcu_telemetry::measure_replay(
+                &replay,
+                &mcu_telemetry::MeasureRequest {
+                    channels,
+                    t_start_ms,
+                    t_end_ms,
+                    reference_channel,
+                    baseline_value,
+                    target_value,
+                    sample_limit,
+                },
+            ) {
+                Ok(report) => IpcResponse::ok(report),
+                Err(msg) => IpcResponse::err(McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::Mcp,
+                    msg,
+                    false,
+                    "Check interval bounds and channel names against the recording.",
+                )),
+            }
+        }
+        IpcRequest::ScopeSetChannels { channels } => {
+            let saved = telemetry.set_channels(channels).await;
+            IpcResponse::ok(serde_json::json!({
+                "channels": saved,
+                "generation": telemetry.generation(),
+            }))
+        }
+        IpcRequest::ScopeSetFingerprint { fingerprint } => {
+            telemetry.set_fingerprint(fingerprint).await;
+            IpcResponse::ok(serde_json::json!({
+                "axon_fingerprint": fingerprint,
+            }))
+        }
+        IpcRequest::ScopeConnect {
+            source,
+            port,
+            baud,
+            mode,
+            channel_count,
+            demo_hz,
+            udp_bind,
+            udp_remote,
+        } => match telemetry
+            .connect(
+                source,
+                port,
+                baud,
+                mode,
+                channel_count,
+                demo_hz,
+                udp_bind,
+                udp_remote,
+            )
+            .await
+        {
+            Ok(st) => IpcResponse::ok(st),
+            Err(msg) => IpcResponse::err(McuError::new(
+                ErrorCode::IoError,
+                FailureStage::Ipc,
+                msg,
+                false,
+                "Check telemetry source configuration.",
+            )),
+        },
+        IpcRequest::ScopeDisconnect => {
+            telemetry.disconnect().await;
+            IpcResponse::ok(telemetry.status().await)
+        }
+        other => dispatch_request(service, other).await,
     }
 }

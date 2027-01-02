@@ -1489,3 +1489,389 @@ async fn debug_reset_surfaces_hw_breakpoint_restore_failure_warning() {
         "expected breakpoint to be marked enabled=true after recovery"
     );
 }
+
+#[tokio::test]
+async fn stage2_mcp_scope_capture_measure_overshoot_and_tune_gate() {
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let exe = env!("CARGO_BIN_EXE_mcu");
+    let ws_dir = tempfile::tempdir().unwrap();
+    let pipe = format!(r"\\.\pipe\rust-mcu-studio-scope-test-{}", std::process::id());
+
+    let daemon = Command::new(exe)
+        .args(["--pipe", &pipe, "daemon"])
+        .current_dir(ws_dir.path())
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon_guard = KillOnDrop(Some(daemon));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // Configure channels + fingerprint + live UDP link via local-only daemon IPC
+    let channels = vec![
+        mcu_telemetry::TelemetryChannel {
+            id: "target_rpm".into(),
+            name: "target_rpm".into(),
+            qualified_name: "motor.target_rpm".into(),
+            source_file: None,
+            address: Some(0x2000_0000),
+            scalar_type: Some(mcu_engine::ScalarType::F32),
+            axon_type_id: Some(mcu_telemetry::AxonTypeId::F32),
+            type_name: Some("f32".into()),
+            unit: "rpm".into(),
+            color: "#4f9cff".into(),
+            enabled: true,
+            status: mcu_telemetry::ChannelBindStatus::Bound,
+            note: None,
+        },
+        mcu_telemetry::TelemetryChannel {
+            id: "actual_rpm".into(),
+            name: "actual_rpm".into(),
+            qualified_name: "motor.actual_rpm".into(),
+            source_file: None,
+            address: Some(0x2000_0004),
+            scalar_type: Some(mcu_engine::ScalarType::F32),
+            axon_type_id: Some(mcu_telemetry::AxonTypeId::F32),
+            type_name: Some("f32".into()),
+            unit: "rpm".into(),
+            color: "#4ec9b0".into(),
+            enabled: true,
+            status: mcu_telemetry::ChannelBindStatus::Bound,
+            note: None,
+        },
+    ];
+    let r_fp = mcu_daemon::send_request(
+        &pipe,
+        &mcu_daemon::IpcRequest::ScopeSetFingerprint {
+            fingerprint: Some(0x14BA_1032),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r_fp.ok);
+
+    let r_ch = mcu_daemon::send_request(
+        &pipe,
+        &mcu_daemon::IpcRequest::ScopeSetChannels { channels },
+    )
+    .await
+    .unwrap();
+    assert!(r_ch.ok);
+
+    let r_conn = mcu_daemon::send_request(
+        &pipe,
+        &mcu_daemon::IpcRequest::ScopeConnect {
+            source: "udp".into(),
+            port: None,
+            baud: 921_600,
+            mode: "passive".into(),
+            channel_count: 2,
+            demo_hz: 100,
+            udp_bind: Some("127.0.0.1:0".into()),
+            udp_remote: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r_conn.ok, "scope connect failed: {:?}", r_conn.error);
+    let host_addr: std::net::SocketAddr = r_conn.data.unwrap()["udp_bind"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Spawn MCP stdio server rooted at ws_dir
+    let mut mcp = Command::new(exe)
+        .args(["--pipe", &pipe, "mcp", "--stdio"])
+        .current_dir(ws_dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut mcp_in = mcp.stdin.take().unwrap();
+    let mut mcp_out = BufReader::new(mcp.stdout.take().unwrap());
+    let _mcp_guard = KillOnDrop(Some(mcp));
+
+    let mut rpc = |req: Value| -> Value {
+        writeln!(mcp_in, "{req}").unwrap();
+        mcp_in.flush().unwrap();
+        let mut line = String::new();
+        mcp_out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid JSON-RPC response")
+    };
+
+    let list = rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"scope.status"));
+    assert!(names.contains(&"scope.capture"));
+    assert!(names.contains(&"scope.measure"));
+    assert!(!names.contains(&"auth.approve"));
+    assert!(!names.contains(&"scope.connect"));
+    assert!(!names.contains(&"scope.set_channels"));
+
+    let st = rpc(json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"scope.status","arguments":{}}
+    }));
+    assert_eq!(st["result"]["isError"], false);
+    assert_eq!(st["result"]["structuredContent"]["status"]["connected"], true);
+    assert_eq!(
+        st["result"]["structuredContent"]["status"]["axon_fingerprint"],
+        0x14BA_1032u64
+    );
+
+    // Stream virtual UDP motor step response on an OS thread so synchronous mcp_out.read_line cannot starve it.
+    let fw_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let streamer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        for i in 0..45u64 {
+            let target = if i < 6 { 0.0f32 } else { 1000.0f32 };
+            let actual = match i {
+                0..=5 => 0.0,
+                6 => 180.0,
+                7 => 520.0,
+                8 => 860.0,
+                9 => 1040.0,
+                10 => 1120.0,
+                11 => 1080.0,
+                12 => 1030.0,
+                13 => 1010.0,
+                _ => 1000.0,
+            };
+            let pkt = mcu_telemetry::encode_justfloat_frame(&[target, actual]);
+            let _ = fw_sock.send_to(&pkt, host_addr);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    });
+
+    let cap = rpc(json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"scope.capture","arguments":{"duration_ms":650,"sample_preview_limit":10}}
+    }));
+    assert_eq!(cap["result"]["isError"], false, "cap err: {}", cap);
+    let rec_id = cap["result"]["structuredContent"]["record_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let csv_path = cap["result"]["structuredContent"]["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _ = streamer.join();
+
+    // Parity with Desktop load_telemetry_csv
+    let desktop_replay = mcu_telemetry::load_telemetry_csv(Path::new(&csv_path)).unwrap();
+    let desktop_actual_max = desktop_replay.stats[1].max;
+    assert!((desktop_actual_max - 1120.0).abs() < 1e-3);
+
+    // MCP scope.measure step overshoot
+    let meas = rpc(json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"scope.measure","arguments":{"record_id":rec_id,"reference_channel":"target_rpm"}}
+    }));
+    assert_eq!(meas["result"]["isError"], false, "meas err: {}", meas);
+    let sc = &meas["result"]["structuredContent"];
+    let actual_ch = sc["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "actual_rpm")
+        .unwrap();
+    assert_eq!(actual_ch["unit"], "rpm");
+    assert!((actual_ch["max"].as_f64().unwrap() - desktop_actual_max).abs() < 1e-3);
+    assert_eq!(actual_ch["step_response"]["status"], "valid");
+    let overshoot = actual_ch["step_response"]["overshoot_pct"].as_f64().unwrap();
+    assert!((overshoot - 12.0).abs() < 1e-3, "expected 12.0% overshoot, got {overshoot}");
+
+    // Missing reference reports limitation
+    let no_ref = rpc(json!({
+        "jsonrpc":"2.0","id":5,"method":"tools/call",
+        "params":{"name":"scope.measure","arguments":{"record_id":rec_id}}
+    }));
+    assert_eq!(no_ref["result"]["isError"], false);
+    assert!(no_ref["result"]["structuredContent"]["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["code"] == "missing_step_reference"));
+
+    // Traversal rejections (#0014 + scope.measure record_id/csv_path)
+    let bad_rid = rpc(json!({
+        "jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"scope.measure","arguments":{"record_id":"../escape"}}
+    }));
+    assert_eq!(bad_rid["result"]["isError"], true);
+    assert_eq!(bad_rid["result"]["structuredContent"]["code"], "UNAUTHORIZED");
+
+    let bad_csv = rpc(json!({
+        "jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"scope.measure","arguments":{"csv_path":"C:\\Windows\\win.ini"}}
+    }));
+    assert_eq!(bad_csv["result"]["isError"], true);
+    assert_eq!(bad_csv["result"]["structuredContent"]["code"], "UNAUTHORIZED");
+
+    let bad_bid = rpc(json!({
+        "jsonrpc":"2.0","id":8,"method":"tools/call",
+        "params":{"name":"build.diagnostics","arguments":{"workspace":ws_dir.path().to_str().unwrap(),"build_id":"../escape"}}
+    }));
+    assert_eq!(bad_bid["result"]["isError"], true);
+    assert_eq!(bad_bid["result"]["structuredContent"]["code"], "UNAUTHORIZED");
+
+    // Unapproved tune.apply MUST still be rejected
+    let unauth_tune = rpc(json!({
+        "jsonrpc":"2.0","id":9,"method":"tools/call",
+        "params":{"name":"tune.apply","arguments":{"request_id":"s2-tune","variable":"kp","new_value":0.5,"grant_id":"bad"}}
+    }));
+    assert_eq!(unauth_tune["result"]["isError"], true);
+
+    drop(mcp_in);
+    drop(_mcp_guard);
+    let _ = mcu_daemon::send_request(&pipe, &mcu_daemon::IpcRequest::ScopeDisconnect).await;
+    drop(_daemon_guard);
+}
+
+#[tokio::test]
+async fn stage2_mcp_swd_memory_read_and_watch_poll() {
+    struct KillOnDrop(Option<std::process::Child>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let exe = env!("CARGO_BIN_EXE_mcu");
+    let ws_dir = tempfile::tempdir().unwrap();
+    let elf_path = ws_dir.path().join("demo.elf");
+    std::fs::write(&elf_path, build_demo_elf(DemoCompiler::Gcc, [0x55; 16], true)).unwrap();
+    let pipe = format!(r"\\.\pipe\rust-mcu-studio-swd-mcp-test-{}", std::process::id());
+
+    let daemon = Command::new(exe)
+        .args(["--pipe", &pipe, "daemon"])
+        .current_dir(ws_dir.path())
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon_guard = KillOnDrop(Some(daemon));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let open = Command::new(exe)
+        .args([
+            "--pipe", &pipe, "live", "open",
+            "--elf", elf_path.to_str().unwrap(),
+            "--probe", "sim-swd-mcp",
+        ])
+        .output()
+        .unwrap();
+    assert!(open.status.success(), "live open failed: {}", String::from_utf8_lossy(&open.stderr));
+
+    let mut mcp = Command::new(exe)
+        .args(["--pipe", &pipe, "mcp", "--stdio"])
+        .current_dir(ws_dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut mcp_in = mcp.stdin.take().unwrap();
+    let mut mcp_out = BufReader::new(mcp.stdout.take().unwrap());
+    let _mcp_guard = KillOnDrop(Some(mcp));
+
+    let mut rpc = |req: Value| -> Value {
+        writeln!(mcp_in, "{req}").unwrap();
+        mcp_in.flush().unwrap();
+        let mut line = String::new();
+        mcp_out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).expect("valid JSON-RPC response")
+    };
+
+    let list = rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"memory.read"));
+    assert!(names.contains(&"watch.poll"));
+
+    // Single-shot watch.poll
+    let wp_one = rpc(json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"watch.poll","arguments":{"vars":["tick","kp_shadow"]}}
+    }));
+    assert_eq!(wp_one["result"]["isError"], false, "watch.poll err: {}", wp_one);
+    let entries = wp_one["result"]["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    let tick_addr = entries[0]["address_hex"].as_str().unwrap().to_string();
+
+    // Safe RAM memory.read
+    let mr_ram = rpc(json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"memory.read","arguments":{"address":tick_addr,"length":4,"decode_as":"u32"}}
+    }));
+    assert_eq!(mr_ram["result"]["isError"], false, "memory.read RAM err: {}", mr_ram);
+    assert_eq!(mr_ram["result"]["structuredContent"]["decoded"].as_array().unwrap().len(), 1);
+
+    // Safe Flash memory.read
+    let mr_flash = rpc(json!({
+        "jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"memory.read","arguments":{"address":"0x08000000","length":8,"decode_as":"u32"}}
+    }));
+    assert_eq!(mr_flash["result"]["isError"], false, "memory.read Flash err: {}", mr_flash);
+
+    // Forbidden Peripheral MMIO & System PPB
+    let mr_mmio = rpc(json!({
+        "jsonrpc":"2.0","id":5,"method":"tools/call",
+        "params":{"name":"memory.read","arguments":{"address":"0x40004804","length":4}}
+    }));
+    assert_eq!(mr_mmio["result"]["isError"], true);
+    assert_eq!(mr_mmio["result"]["structuredContent"]["code"], "FORBIDDEN_MEMORY_REGION");
+
+    let mr_ppb = rpc(json!({
+        "jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"memory.read","arguments":{"address":"0xE000E010","length":4}}
+    }));
+    assert_eq!(mr_ppb["result"]["isError"], true);
+    assert_eq!(mr_ppb["result"]["structuredContent"]["code"], "FORBIDDEN_MEMORY_REGION");
+
+    // Multi-sample burst watch.poll with CSV compatible with scope.measure
+    let wp_burst = rpc(json!({
+        "jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"watch.poll","arguments":{"vars":["tick","kp_shadow"],"count":5,"hz":50,"save_csv":true}}
+    }));
+    assert_eq!(wp_burst["result"]["isError"], false, "burst err: {}", wp_burst);
+    let bsc = &wp_burst["result"]["structuredContent"];
+    assert_eq!(bsc["samples_collected"], 5);
+    let rec_id = bsc["record_id"].as_str().unwrap().to_string();
+
+    let meas = rpc(json!({
+        "jsonrpc":"2.0","id":8,"method":"tools/call",
+        "params":{"name":"scope.measure","arguments":{"record_id":rec_id}}
+    }));
+    assert_eq!(meas["result"]["isError"], false, "scope.measure on SWD CSV err: {}", meas);
+    assert_eq!(meas["result"]["structuredContent"]["source"], "swd_watch");
+
+    drop(mcp_in);
+    drop(_mcp_guard);
+    let _ = mcu_daemon::send_request(&pipe, &mcu_daemon::IpcRequest::LiveClose { session_id: None }).await;
+    drop(_daemon_guard);
+}

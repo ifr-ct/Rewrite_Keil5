@@ -1,4 +1,4 @@
-use mcu_daemon::{run_pipe_server, send_request, IpcRequest, IpcResponse};
+use mcu_daemon::{run_pipe_server_with_telemetry, send_request, IpcRequest, IpcResponse};
 use mcu_engine::{
     now_unix_ms, BuildRecord, ErrorCode, FailureStage, McuError, MemoryRegionKind, SampleBatch,
     TuneMode,
@@ -262,6 +262,8 @@ impl UiState {
                 .into_iter()
                 .map(|t| (t.id.clone(), t))
                 .collect();
+        let telemetry_rec_dir = workspace_root.join(".mcu-studio/recordings");
+        let telemetry_bb_dir = workspace_root.join(".mcu-studio/blackbox");
         Self {
             pipe_name,
             workspace_root,
@@ -276,7 +278,10 @@ impl UiState {
             build_jobs: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
             icon_themes: Mutex::new(initial_themes),
-            telemetry: Arc::new(mcu_telemetry::TelemetryManager::default()),
+            telemetry: Arc::new(mcu_telemetry::TelemetryManager::with_dirs(
+                telemetry_rec_dir,
+                telemetry_bb_dir,
+            )),
             updater: Mutex::new(None),
         }
     }
@@ -505,12 +510,16 @@ async fn prepare_ui_server(pipe_name: String, port: u16) -> Result<(TcpListener,
         Ok(resp) if resp.ok
     );
     if !daemon_running {
-        let service = Arc::new(StudioService::new(Some(PathBuf::from(".mcu-studio/audit.jsonl"))));
+        let service = Arc::new(StudioService::with_workspace_root(
+            Some(state.workspace_root.join(".mcu-studio/audit.jsonl")),
+            state.workspace_root.clone(),
+        ));
+        let telemetry = Arc::clone(&state.telemetry);
         let shutdown = Arc::new(Notify::new());
         let pipe_clone = pipe_name.clone();
         tokio::spawn(async move {
             #[cfg(windows)]
-            if let Err(e) = run_pipe_server(&pipe_clone, service, shutdown).await {
+            if let Err(e) = run_pipe_server_with_telemetry(&pipe_clone, service, telemetry, shutdown).await {
                 eprintln!("embedded daemon error: {e}");
             }
         });

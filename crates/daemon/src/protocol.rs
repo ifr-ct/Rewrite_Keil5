@@ -6,6 +6,10 @@ fn default_trace_limit() -> usize {
     200
 }
 
+fn default_recent_recordings() -> usize {
+    20
+}
+
 fn default_true_bool() -> bool {
     true
 }
@@ -210,6 +214,11 @@ pub enum IpcRequest {
         address: u64,
         length: usize,
     },
+    MemoryReadSafe {
+        session_id: Option<String>,
+        address: u64,
+        length: usize,
+    },
     DebugWriteVariable {
         session_id: Option<String>,
         variable: String,
@@ -289,7 +298,76 @@ pub enum IpcRequest {
         confirm: bool,
     },
     FlashProgress,
+    ScopeStatus {
+        #[serde(default = "default_recent_recordings")]
+        recent_limit: usize,
+    },
+    ScopeCapture {
+        #[serde(default)]
+        channels: Option<Vec<String>>,
+        duration_ms: u64,
+        #[serde(default)]
+        sample_preview_limit: usize,
+    },
+    ScopeMeasure {
+        #[serde(default)]
+        record_id: Option<String>,
+        #[serde(default)]
+        csv_path: Option<String>,
+        #[serde(default)]
+        channels: Option<Vec<String>>,
+        #[serde(default)]
+        t_start_ms: Option<f64>,
+        #[serde(default)]
+        t_end_ms: Option<f64>,
+        #[serde(default)]
+        reference_channel: Option<String>,
+        #[serde(default)]
+        baseline_value: Option<f64>,
+        #[serde(default)]
+        target_value: Option<f64>,
+        #[serde(default)]
+        sample_limit: usize,
+    },
+    // Local-only daemon/CLI/test control ops (never exposed via MCP).
+    ScopeSetChannels {
+        channels: Vec<mcu_telemetry::TelemetryChannel>,
+    },
+    ScopeSetFingerprint {
+        fingerprint: Option<u32>,
+    },
+    ScopeConnect {
+        source: String,
+        #[serde(default)]
+        port: Option<String>,
+        #[serde(default = "default_scope_baud")]
+        baud: u32,
+        #[serde(default = "default_scope_mode")]
+        mode: String,
+        #[serde(default = "default_scope_channels")]
+        channel_count: usize,
+        #[serde(default = "default_scope_demo_hz")]
+        demo_hz: u32,
+        #[serde(default)]
+        udp_bind: Option<String>,
+        #[serde(default)]
+        udp_remote: Option<String>,
+    },
+    ScopeDisconnect,
     Shutdown,
+}
+
+fn default_scope_baud() -> u32 {
+    921_600
+}
+fn default_scope_mode() -> String {
+    "passive".into()
+}
+fn default_scope_channels() -> usize {
+    1
+}
+fn default_scope_demo_hz() -> u32 {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

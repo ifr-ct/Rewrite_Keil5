@@ -175,6 +175,94 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "memory.read",
+            "description": "Non-intrusive, side-effect-safe SWD memory read from RAM or Flash on the active live debug session. Rejects Peripheral MMIO and System PPB ranges (use register.read with SVD for peripherals).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "address": {
+                        "description": "32-bit target address as hex string (e.g. '0x20000000') or integer.",
+                        "oneOf": [{ "type": "string" }, { "type": "integer" }]
+                    },
+                    "length": { "type": "integer", "minimum": 1, "maximum": 4096 },
+                    "decode_as": {
+                        "type": "string",
+                        "enum": ["raw", "u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64", "ascii"]
+                    }
+                },
+                "required": ["address"]
+            }
+        },
+        {
+            "name": "watch.poll",
+            "description": "Active on-demand non-intrusive SWD sampling of DWARF variables, struct members, or '<addr|sym>:<type>' expressions on the active live debug session. Supports single-shot reads and bounded multi-sample bursts with optional CSV recording compatible with scope.measure.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "vars": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 64
+                    },
+                    "count": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "hz": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "duration_ms": { "type": "integer", "minimum": 50, "maximum": 15000 },
+                    "save_csv": { "type": "boolean" },
+                    "sample_preview_limit": { "type": "integer", "minimum": 0, "maximum": 200 }
+                },
+                "required": ["vars"]
+            }
+        },
+        {
+            "name": "scope.status",
+            "description": "Inspect the active oscilloscope telemetry session, firmware fingerprint, bound channels (with units), and recent CSV recordings (read-only).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recent_limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                }
+            }
+        },
+        {
+            "name": "scope.capture",
+            "description": "Record a bounded waveform window from the already-connected oscilloscope session to CSV and return a summary. Never flashes, writes parameters, or reconfigures the device.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "channels": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "duration_ms": { "type": "integer", "minimum": 50, "maximum": 60000 },
+                    "sample_preview_limit": { "type": "integer", "minimum": 0, "maximum": 200 }
+                }
+            }
+        },
+        {
+            "name": "scope.measure",
+            "description": "Compute local waveform statistics and step-response metrics (peak, overshoot %, rise/settling time, units, sampling gaps, and limitations) on an existing recording by record_id or workspace csv_path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "record_id": { "type": "string" },
+                    "csv_path": { "type": "string" },
+                    "channels": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    },
+                    "t_start_ms": { "type": "number" },
+                    "t_end_ms": { "type": "number" },
+                    "reference_channel": { "type": "string" },
+                    "baseline_value": { "type": "number" },
+                    "target_value": { "type": "number" },
+                    "sample_limit": { "type": "integer", "minimum": 0, "maximum": 200 }
+                }
+            }
+        },
+        {
             "name": "tune.propose",
             "description": "Propose a parameter change. Creates a pending one-time grant requiring local user approval via `mcu auth approve`.",
             "inputSchema": {
@@ -475,6 +563,77 @@ fn parse_flash_options_from_args(workspace_root: &Path, args: &Value) -> Result<
     })
 }
 
+fn parse_address_arg(val: Option<&Value>) -> Option<u64> {
+    match val {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                u64::from_str_radix(hex, 16).ok()
+            } else if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+                t.parse::<u64>().ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn decode_memory_bytes(bytes: &[u8], decode_as: &str) -> Option<Value> {
+    match decode_as {
+        "u8" => Some(json!(bytes.iter().copied().collect::<Vec<u8>>())),
+        "i8" => Some(json!(bytes.iter().map(|&b| b as i8).collect::<Vec<i8>>())),
+        "u16" => Some(json!(bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect::<Vec<u16>>())),
+        "i16" => Some(json!(bytes
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect::<Vec<i16>>())),
+        "u32" => Some(json!(bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect::<Vec<u32>>())),
+        "i32" => Some(json!(bytes
+            .chunks_exact(4)
+            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect::<Vec<i32>>())),
+        "f32" => Some(json!(bytes
+            .chunks_exact(4)
+            .map(|c| {
+                let f = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                if f.is_finite() { json!(f) } else { json!(format!("{f}")) }
+            })
+            .collect::<Vec<Value>>())),
+        "f64" => Some(json!(bytes
+            .chunks_exact(8)
+            .map(|c| {
+                let f = f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+                if f.is_finite() { json!(f) } else { json!(format!("{f}")) }
+            })
+            .collect::<Vec<Value>>())),
+        "ascii" => {
+            let s: String = bytes
+                .iter()
+                .map(|&b| if (0x20..=0x7E).contains(&b) { b as char } else { '.' })
+                .collect();
+            Some(json!(s))
+        }
+        _ => None,
+    }
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02X}");
+    }
+    out
+}
+
 async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, args: Value) -> Value {
     let req = match name {
         "project.inspect" => {
@@ -601,6 +760,393 @@ async fn handle_tool_call(pipe_name: &str, workspace_root: &Path, name: &str, ar
         "watch.summary" => IpcRequest::WatchSummary {
             session_id: args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
         },
+        "memory.read" => {
+            let Some(address) = parse_address_arg(args.get("address")) else {
+                return tool_err(&McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::Mcp,
+                    "Missing or invalid 'address' parameter.",
+                    false,
+                    "Pass a 32-bit hex string like '0x20000000' or unsigned integer.",
+                ));
+            };
+            let length = args
+                .get("length")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(16)
+                .clamp(1, 4096) as usize;
+            let decode_as = args
+                .get("decode_as")
+                .and_then(|v| v.as_str())
+                .unwrap_or("raw");
+            let sid = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let resp = send_request(
+                pipe_name,
+                &IpcRequest::MemoryReadSafe {
+                    session_id: sid,
+                    address,
+                    length,
+                },
+            )
+            .await;
+            return match resp {
+                Ok(r) if r.ok => {
+                    let dump: mcu_engine::MemoryDumpResponse = match r.data.and_then(|d| serde_json::from_value(d).ok()) {
+                        Some(d) => d,
+                        None => return tool_err(&McuError::new(ErrorCode::Internal, FailureStage::Mcp, "Invalid MemoryDumpResponse from daemon.", false, "Retry.")),
+                    };
+                    let mut out = json!({
+                        "address": dump.address,
+                        "address_hex": format!("0x{:08X}", dump.address),
+                        "length": dump.length,
+                        "region_name": dump.region_name,
+                        "region_kind": dump.region_kind,
+                        "hex": bytes_to_hex(&dump.bytes),
+                    });
+                    if dump.bytes.len() <= 256 {
+                        out["bytes"] = json!(dump.bytes);
+                    }
+                    if let Some(decoded) = decode_memory_bytes(&dump.bytes, decode_as) {
+                        out["decode_as"] = json!(decode_as);
+                        out["decoded"] = decoded;
+                    }
+                    tool_ok(out)
+                }
+                Ok(r) => tool_err(&r.error.unwrap_or_else(|| McuError::new(ErrorCode::Internal, FailureStage::Mcp, "memory.read failed", false, "Check live session."))),
+                Err(e) => tool_err(&e),
+            };
+        }
+        "watch.poll" => {
+            let sid = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let vars: Vec<String> = args
+                .get("vars")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if vars.is_empty() || vars.len() > 64 {
+                return tool_err(&McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::Mcp,
+                    "Parameter 'vars' must contain between 1 and 64 variable names or expressions.",
+                    false,
+                    "Pass e.g. ['uwTick', 'huart3.gState'] or ['0x20000000:u32'].",
+                ));
+            }
+            let count_opt = args.get("count").and_then(|v| v.as_u64());
+            let duration_opt = args.get("duration_ms").and_then(|v| v.as_u64()).map(|d| d.clamp(50, 15_000));
+            let save_csv = args.get("save_csv").and_then(|v| v.as_bool()).unwrap_or(false);
+            let hz = args
+                .get("hz")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(20.0)
+                .clamp(1.0, 200.0);
+            let preview_limit = args
+                .get("sample_preview_limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .min(200) as usize;
+
+            let is_single_shot = count_opt.unwrap_or(1) <= 1 && duration_opt.is_none() && !save_csv;
+            if is_single_shot {
+                let resp = send_request(
+                    pipe_name,
+                    &IpcRequest::PollOnce {
+                        session_id: sid,
+                        vars,
+                    },
+                )
+                .await;
+                return match resp {
+                    Ok(r) if r.ok => {
+                        let data = r.data.unwrap_or(Value::Null);
+                        let batch_val = data.get("batch").cloned().unwrap_or(data);
+                        let batch: SampleBatch = match serde_json::from_value(batch_val) {
+                            Ok(b) => b,
+                            Err(e) => return tool_err(&McuError::new(ErrorCode::Internal, FailureStage::Mcp, format!("Invalid SampleBatch: {e}"), false, "Retry.")),
+                        };
+                        let entries: Vec<Value> = batch
+                            .entries
+                            .iter()
+                            .map(|e| {
+                                json!({
+                                    "variable": e.variable,
+                                    "address": e.address,
+                                    "address_hex": format!("0x{:08X}", e.address),
+                                    "raw_hex": bytes_to_hex(&e.raw_bytes),
+                                    "value": e.value.map(|v| v.as_f64()),
+                                })
+                            })
+                            .collect();
+                        tool_ok(json!({
+                            "seq": batch.seq,
+                            "host_start_ns": batch.host_start_ns,
+                            "host_end_ns": batch.host_end_ns,
+                            "board_tick": batch.board_tick,
+                            "quality": batch.quality,
+                            "entries": entries,
+                        }))
+                    }
+                    Ok(r) => tool_err(&r.error.unwrap_or_else(|| McuError::new(ErrorCode::Internal, FailureStage::Mcp, "watch.poll failed", false, "Check live session."))),
+                    Err(e) => tool_err(&e),
+                };
+            }
+
+            let target_count = if let Some(c) = count_opt {
+                c.clamp(1, 500) as usize
+            } else if let Some(d_ms) = duration_opt {
+                ((d_ms as f64 / 1000.0) * hz).ceil().clamp(1.0, 500.0) as usize
+            } else {
+                1
+            };
+            let period = std::time::Duration::from_secs_f64(1.0 / hz);
+            let t0 = std::time::Instant::now();
+            let deadline = duration_opt.map(|d| t0 + std::time::Duration::from_millis(d));
+
+            let mut csv_rec: Option<(String, std::path::PathBuf, mcu_telemetry::TelemetryCsvRecorder)> = None;
+            if save_csv {
+                let ts_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let rec_id = format!("swd_{ts_ms}");
+                let rec_path = workspace_root
+                    .join(".mcu-studio")
+                    .join("recordings")
+                    .join(format!("{rec_id}.csv"));
+                let meta: Vec<mcu_telemetry::RecordedChannelMeta> = vars
+                    .iter()
+                    .map(|n| mcu_telemetry::RecordedChannelMeta {
+                        name: n.clone(),
+                        qualified_name: n.clone(),
+                        unit: String::new(),
+                        type_name: None,
+                    })
+                    .collect();
+                match mcu_telemetry::TelemetryCsvRecorder::create_with_meta(
+                    &rec_path,
+                    Some(&rec_id),
+                    "swd_watch",
+                    None,
+                    &meta,
+                ) {
+                    Ok(rec) => csv_rec = Some((rec_id, rec_path, rec)),
+                    Err(msg) => return tool_err(&McuError::new(ErrorCode::IoError, FailureStage::Mcp, msg, false, "Check workspace permissions.")),
+                }
+            }
+
+            let mut buckets: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            let mut preview: Vec<Value> = Vec::new();
+            let mut collected = 0usize;
+            let mut first_t_ms: Option<f64> = None;
+            let mut last_t_ms = 0.0f64;
+            let mut last_quality: Option<mcu_engine::SampleQuality> = None;
+            let mut next_tick = t0;
+
+            while collected < target_count {
+                if let Some(dl) = deadline {
+                    if std::time::Instant::now() >= dl && collected > 0 {
+                        break;
+                    }
+                }
+                let resp = send_request(
+                    pipe_name,
+                    &IpcRequest::PollOnce {
+                        session_id: sid.clone(),
+                        vars: vars.clone(),
+                    },
+                )
+                .await;
+                let batch: SampleBatch = match resp {
+                    Ok(r) if r.ok => {
+                        let data = r.data.unwrap_or(Value::Null);
+                        let bv = data.get("batch").cloned().unwrap_or(data);
+                        match serde_json::from_value(bv) {
+                            Ok(b) => b,
+                            Err(e) => return tool_err(&McuError::new(ErrorCode::Internal, FailureStage::Mcp, format!("Invalid SampleBatch: {e}"), false, "Retry.")),
+                        }
+                    }
+                    Ok(r) => return tool_err(&r.error.unwrap_or_else(|| McuError::new(ErrorCode::Internal, FailureStage::Mcp, "watch.poll failed", false, "Check live session."))),
+                    Err(e) => return tool_err(&e),
+                };
+                let t_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if first_t_ms.is_none() {
+                    first_t_ms = Some(t_ms);
+                }
+                last_t_ms = t_ms;
+                last_quality = Some(batch.quality);
+
+                let mut row_vals: Vec<f32> = Vec::with_capacity(vars.len());
+                let mut row_map = serde_json::Map::new();
+                for e in &batch.entries {
+                    let vf = e.value.map(|v| v.as_f64());
+                    if let Some(v) = vf {
+                        buckets.entry(e.variable.clone()).or_default().push(v);
+                        row_map.insert(e.variable.clone(), json!(v));
+                        row_vals.push(v as f32);
+                    } else {
+                        row_map.insert(e.variable.clone(), Value::Null);
+                        row_vals.push(f32::NAN);
+                    }
+                }
+                if let Some((_, _, ref mut rec)) = csv_rec {
+                    let q_str = if batch.quality == mcu_engine::SampleQuality::Valid { "valid" } else { "degraded" };
+                    let _ = rec.write_frame(batch.seq, t_ms, "swd_watch", q_str, &row_vals);
+                }
+                if preview.len() < preview_limit {
+                    preview.push(json!({
+                        "seq": batch.seq,
+                        "t_ms": t_ms,
+                        "values": row_map,
+                    }));
+                }
+                collected += 1;
+
+                next_tick += period;
+                let now = std::time::Instant::now();
+                if collected < target_count && next_tick > now {
+                    let wait = if let Some(dl) = deadline {
+                        if now >= dl {
+                            break;
+                        }
+                        (next_tick - now).min(dl - now)
+                    } else {
+                        next_tick - now
+                    };
+                    tokio::time::sleep(wait).await;
+                }
+            }
+
+            let mut stats = serde_json::Map::new();
+            for (var, vals) in buckets {
+                let n = vals.len() as f64;
+                let min = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                let max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let mean = vals.iter().sum::<f64>() / n;
+                let variance = vals.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+                let latest = vals.last().copied().unwrap_or(0.0);
+                stats.insert(
+                    var,
+                    json!({
+                        "count": vals.len(),
+                        "min": min,
+                        "max": max,
+                        "mean": mean,
+                        "stddev": variance.sqrt(),
+                        "latest": latest,
+                    }),
+                );
+            }
+            let span_ms = (last_t_ms - first_t_ms.unwrap_or(last_t_ms)).max(0.0);
+            let effective_hz = if span_ms > 0.0 && collected > 1 {
+                (collected - 1) as f64 * 1000.0 / span_ms
+            } else {
+                0.0
+            };
+
+            let mut out = json!({
+                "session_id": sid,
+                "vars": vars,
+                "samples_collected": collected,
+                "duration_ms": span_ms,
+                "effective_hz": effective_hz,
+                "last_quality": last_quality,
+                "variables": stats,
+                "samples_preview": preview,
+            });
+            if let Some((rec_id, rec_path, mut rec)) = csv_rec {
+                let _ = rec.finish_with_counters(0, 0);
+                out["record_id"] = json!(rec_id);
+                out["csv_path"] = json!(rec_path.to_string_lossy().into_owned());
+            }
+            return tool_ok(out);
+        }
+        "scope.status" => IpcRequest::ScopeStatus {
+            recent_limit: args
+                .get("recent_limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize,
+        },
+        "scope.capture" => {
+            let channels = args.get("channels").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            let duration_ms = args
+                .get("duration_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(2000)
+                .clamp(50, 60_000);
+            let sample_preview_limit = args
+                .get("sample_preview_limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(200) as usize;
+            IpcRequest::ScopeCapture {
+                channels,
+                duration_ms,
+                sample_preview_limit,
+            }
+        }
+        "scope.measure" => {
+            let record_id = args
+                .get("record_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let csv_path = match args
+                .get("csv_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match check_ws(workspace_root, raw) {
+                    Ok(p) => Some(p.to_string_lossy().into_owned()),
+                    Err(v) => return v,
+                },
+                None => None,
+            };
+            if let Some(ref rid) = record_id {
+                if csv_path.is_none() && !mcu_telemetry::is_valid_record_id(rid) {
+                    return tool_err(&McuError::new(
+                        ErrorCode::Unauthorized,
+                        FailureStage::Mcp,
+                        format!("Invalid record_id '{rid}'."),
+                        false,
+                        "Provide a valid record_id containing only letters, digits, '_' or '-'.",
+                    ));
+                }
+            }
+            let channels = args.get("channels").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            IpcRequest::ScopeMeasure {
+                record_id,
+                csv_path,
+                channels,
+                t_start_ms: args.get("t_start_ms").and_then(|v| v.as_f64()),
+                t_end_ms: args.get("t_end_ms").and_then(|v| v.as_f64()),
+                reference_channel: args
+                    .get("reference_channel")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                baseline_value: args.get("baseline_value").and_then(|v| v.as_f64()),
+                target_value: args.get("target_value").and_then(|v| v.as_f64()),
+                sample_limit: args
+                    .get("sample_limit")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(200) as usize,
+            }
+        }
         "watch.stats" => {
             let sid = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
             let from_seq = args.get("from_seq").and_then(|v| v.as_u64()).unwrap_or(0);

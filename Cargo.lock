@@ -2365,6 +2365,7 @@ dependencies = [
  "mcu-probe",
  "mcu-project",
  "mcu-symbols",
+ "mcu-telemetry",
  "serde",
  "serde_json",
  "tempfile",

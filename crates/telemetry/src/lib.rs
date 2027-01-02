@@ -1,5 +1,6 @@
 pub mod channels;
 pub mod justfloat;
+pub mod measure;
 pub mod protocol;
 pub mod recorder;
 pub mod sdk_generator;
@@ -8,13 +9,17 @@ pub mod udp;
 
 pub use channels::{ChannelBindStatus, ChannelTable, TelemetryChannel};
 pub use justfloat::{encode_justfloat_frame, JustFloatDecoder, JUSTFLOAT_TAIL};
+pub use measure::{
+    measure_replay, ChannelMeasurement, IntervalUsed, MeasureRequest, MeasurementLimitation,
+    SamplePointPreview, SamplingQualityReport, ScopeMeasureReport, StepResponseAnalysis,
+};
 pub use protocol::{
     crc16_modbus, decode_config_frame, encode_config_frame, in_ram, AxonTypeId, ChannelSlot,
     AXON_CMD_CONFIG, AXON_HEADER, DEFAULT_MAX_CHANNELS, DEFAULT_RAM_RANGES,
 };
 pub use recorder::{
     load_telemetry_csv, BlackboxRecorder, BlackboxStatus, BlackboxTriggerConfig, ChannelStats,
-    TelemetryCsvRecorder, TelemetryReplayData, TelemetryReplayFrame,
+    RecordedChannelMeta, TelemetryCsvRecorder, TelemetryReplayData, TelemetryReplayFrame,
 };
 pub use serial::{list_ports, SerialPortInfo};
 
@@ -106,6 +111,40 @@ struct ActiveSession {
     transport: Option<TransportHandle>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingCatalogEntry {
+    pub record_id: String,
+    pub path: String,
+    pub category: String,
+    pub size_bytes: u64,
+    pub modified_unix_ms: u64,
+    pub source: String,
+    pub fingerprint: Option<String>,
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScopeCaptureReport {
+    pub record_id: String,
+    pub path: String,
+    pub source: String,
+    pub firmware_fingerprint: Option<String>,
+    pub channels: Vec<RecordedChannelMeta>,
+    pub time_range_ms: IntervalUsed,
+    pub quality: SamplingQualityReport,
+    pub summary: Vec<ChannelMeasurement>,
+    pub limitations: Vec<MeasurementLimitation>,
+}
+
+pub fn is_valid_record_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 pub struct TelemetryManager {
     tx: broadcast::Sender<TelemetryWsEvent>,
     channels: Arc<Mutex<ChannelTable>>,
@@ -121,17 +160,29 @@ pub struct TelemetryManager {
     desired_channel_count: Arc<AtomicUsize>,
     generation: Arc<AtomicU32>,
     axon_fingerprint: Arc<Mutex<Option<u32>>>,
+    recordings_dir: PathBuf,
     blackbox_dir: PathBuf,
 }
 
 impl Default for TelemetryManager {
     fn default() -> Self {
-        Self::new(PathBuf::from(".mcu-studio/blackbox"))
+        Self::with_dirs(
+            PathBuf::from(".mcu-studio/recordings"),
+            PathBuf::from(".mcu-studio/blackbox"),
+        )
     }
 }
 
 impl TelemetryManager {
     pub fn new(blackbox_dir: PathBuf) -> Self {
+        let recordings_dir = blackbox_dir
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(".mcu-studio"))
+            .join("recordings");
+        Self::with_dirs(recordings_dir, blackbox_dir)
+    }
+
+    pub fn with_dirs(recordings_dir: PathBuf, blackbox_dir: PathBuf) -> Self {
         let (tx, _) = broadcast::channel(128);
         Self {
             tx,
@@ -148,8 +199,238 @@ impl TelemetryManager {
             desired_channel_count: Arc::new(AtomicUsize::new(1)),
             generation: Arc::new(AtomicU32::new(1)),
             axon_fingerprint: Arc::new(Mutex::new(None)),
+            recordings_dir,
             blackbox_dir,
         }
+    }
+
+    pub fn recordings_dir(&self) -> &std::path::Path {
+        &self.recordings_dir
+    }
+
+    pub fn blackbox_dir(&self) -> &std::path::Path {
+        &self.blackbox_dir
+    }
+
+    async fn resolve_channel_meta(&self, min_count: usize) -> Vec<RecordedChannelMeta> {
+        let table = self.channels.lock().await;
+        if table.channels.is_empty() {
+            (0..min_count.max(1))
+                .map(|i| {
+                    let n = format!("CH{i}");
+                    RecordedChannelMeta {
+                        name: n.clone(),
+                        qualified_name: n,
+                        unit: String::new(),
+                        type_name: None,
+                    }
+                })
+                .collect()
+        } else {
+            table
+                .channels
+                .iter()
+                .map(|c| RecordedChannelMeta {
+                    name: c.name.clone(),
+                    qualified_name: c.qualified_name.clone(),
+                    unit: c.unit.clone(),
+                    type_name: c.type_name.clone(),
+                })
+                .collect()
+        }
+    }
+
+    pub fn list_recordings(&self, limit: usize) -> Vec<RecordingCatalogEntry> {
+        let mut entries = Vec::new();
+        for (dir, category) in [
+            (&self.recordings_dir, "recording"),
+            (&self.blackbox_dir, "blackbox"),
+        ] {
+            let Ok(read_dir) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for item in read_dir.flatten() {
+                let path = item.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_none_or(|e| !e.eq_ignore_ascii_case("csv"))
+                {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !is_valid_record_id(stem) {
+                    continue;
+                }
+                let meta = match std::fs::metadata(&path) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let modified_unix_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let (source, fingerprint, channels) = match load_telemetry_csv(&path) {
+                    Ok(r) => (r.source, r.fingerprint, r.channels),
+                    Err(_) => ("unknown".to_string(), None, Vec::new()),
+                };
+                entries.push(RecordingCatalogEntry {
+                    record_id: stem.to_string(),
+                    path: path.to_string_lossy().into_owned(),
+                    category: category.to_string(),
+                    size_bytes: meta.len(),
+                    modified_unix_ms,
+                    source,
+                    fingerprint,
+                    channels,
+                });
+            }
+        }
+        entries.sort_by(|a, b| b.modified_unix_ms.cmp(&a.modified_unix_ms));
+        entries.truncate(limit.clamp(1, 100));
+        entries
+    }
+
+    pub fn resolve_recording_path(&self, record_id: &str) -> Result<PathBuf, String> {
+        if !is_valid_record_id(record_id) {
+            return Err(format!("Invalid record_id '{record_id}'."));
+        }
+        let fname = format!("{record_id}.csv");
+        for dir in [&self.recordings_dir, &self.blackbox_dir] {
+            let candidate = dir.join(&fname);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+        Err(format!("Recording '{record_id}' not found."))
+    }
+
+    pub async fn capture_window(
+        &self,
+        channels_filter: Option<Vec<String>>,
+        duration_ms: u64,
+        sample_preview_limit: usize,
+    ) -> Result<ScopeCaptureReport, String> {
+        let st = self.status().await;
+        if !st.connected {
+            return Err(
+                "No active telemetry session. Connect the oscilloscope first.".to_string(),
+            );
+        }
+        let all_meta = self.resolve_channel_meta(st.channel_count).await;
+        let selected: Vec<(usize, RecordedChannelMeta)> = match channels_filter
+            .as_ref()
+            .filter(|v| !v.is_empty())
+        {
+            Some(names) => {
+                let mut out = Vec::with_capacity(names.len());
+                for name in names {
+                    let pos = all_meta
+                        .iter()
+                        .position(|m| &m.name == name)
+                        .ok_or_else(|| format!("Channel '{name}' not found on active session."))?;
+                    if !out.iter().any(|(i, _)| *i == pos) {
+                        out.push((pos, all_meta[pos].clone()));
+                    }
+                }
+                out
+            }
+            None => all_meta.into_iter().enumerate().collect(),
+        };
+        let selected_meta: Vec<RecordedChannelMeta> =
+            selected.iter().map(|(_, m)| m.clone()).collect();
+        let selected_names: Vec<String> = selected_meta.iter().map(|m| m.name.clone()).collect();
+
+        let clamped_ms = duration_ms.clamp(50, 60_000);
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let seq_tag = self.generation.load(Ordering::Relaxed);
+        let record_id = format!("cap_{ts_ms}_{seq_tag}");
+        let path = self.recordings_dir.join(format!("{record_id}.csv"));
+
+        let mut rec = TelemetryCsvRecorder::create_with_meta(
+            &path,
+            Some(&record_id),
+            &st.source,
+            st.axon_fingerprint,
+            &selected_meta,
+        )?;
+        let dropped_start = self.dropped_chunks.load(Ordering::Relaxed);
+        let sync_start = self.sync_errors.load(Ordering::Relaxed);
+        let mut rx = self.subscribe();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(clamped_ms);
+        let mut lag_dropped = 0u64;
+        let mut vals_buf: Vec<f32> = Vec::with_capacity(selected.len());
+
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline - now;
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Ok(TelemetryWsEvent::Batch { samples, .. })) => {
+                    for p in samples {
+                        vals_buf.clear();
+                        for (idx, _) in &selected {
+                            vals_buf.push(p.values.get(*idx).copied().unwrap_or(f32::NAN));
+                        }
+                        rec.write_frame(p.seq, p.t_ms, &st.source, "valid", &vals_buf)?;
+                    }
+                }
+                Ok(Ok(TelemetryWsEvent::Disconnected { .. })) => break,
+                Ok(Ok(_)) => continue,
+                Ok(Err(broadcast::error::RecvError::Lagged(n))) => {
+                    lag_dropped = lag_dropped.saturating_add(n);
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Err(_) => break,
+            }
+        }
+
+        let dropped_delta = self
+            .dropped_chunks
+            .load(Ordering::Relaxed)
+            .saturating_sub(dropped_start)
+            .saturating_add(lag_dropped);
+        let sync_delta = self
+            .sync_errors
+            .load(Ordering::Relaxed)
+            .saturating_sub(sync_start);
+        rec.finish_with_counters(dropped_delta, sync_delta)?;
+
+        if rec.sample_count == 0 {
+            let _ = std::fs::remove_file(&path);
+            return Err("No telemetry frames captured during the requested window.".to_string());
+        }
+
+        let replay = load_telemetry_csv(&path)?;
+        let report = measure_replay(
+            &replay,
+            &MeasureRequest {
+                channels: Some(selected_names),
+                sample_limit: sample_preview_limit.min(200),
+                ..Default::default()
+            },
+        )?;
+
+        Ok(ScopeCaptureReport {
+            record_id,
+            path: path.to_string_lossy().into_owned(),
+            source: replay.source,
+            firmware_fingerprint: replay.fingerprint,
+            channels: selected_meta,
+            time_range_ms: report.interval_used,
+            quality: report.quality,
+            summary: report.channels,
+            limitations: report.limitations,
+        })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TelemetryWsEvent> {
@@ -207,6 +488,10 @@ impl TelemetryManager {
 
     pub async fn get_channels(&self) -> Vec<TelemetryChannel> {
         self.channels.lock().await.channels.clone()
+    }
+
+    pub async fn set_fingerprint(&self, fingerprint: Option<u32>) {
+        *self.axon_fingerprint.lock().await = fingerprint;
     }
 
     pub async fn rebind_channels(&self, idx: &SymbolIndex) -> Vec<TelemetryChannel> {
@@ -446,24 +731,20 @@ impl TelemetryManager {
 
     pub async fn start_recording(&self, path: Option<PathBuf>) -> Result<String, String> {
         let st = self.status().await;
-        let target = path.unwrap_or_else(|| {
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            PathBuf::from(".mcu-studio/recordings").join(format!("scope_{ts}.csv"))
-        });
-        let names: Vec<String> = {
-            let table = self.channels.lock().await;
-            if table.channels.is_empty() {
-                (0..st.channel_count.max(1))
-                    .map(|i| format!("CH{i}"))
-                    .collect()
-            } else {
-                table.channels.iter().map(|c| c.name.clone()).collect()
-            }
-        };
-        let rec = TelemetryCsvRecorder::create(&target, &st.source, st.axon_fingerprint, &names)?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let record_id = format!("scope_{ts}");
+        let target = path.unwrap_or_else(|| self.recordings_dir.join(format!("{record_id}.csv")));
+        let meta = self.resolve_channel_meta(st.channel_count).await;
+        let rec = TelemetryCsvRecorder::create_with_meta(
+            &target,
+            Some(&record_id),
+            &st.source,
+            st.axon_fingerprint,
+            &meta,
+        )?;
         let out_path = rec.path().to_string_lossy().into_owned();
         *self.recorder.lock().await = Some(rec);
         self.recording_active.store(true, Ordering::Relaxed);
@@ -477,7 +758,10 @@ impl TelemetryManager {
         self.recording_active.store(false, Ordering::Relaxed);
         let taken = self.recorder.lock().await.take();
         if let Some(mut rec) = taken {
-            rec.flush()?;
+            rec.finish_with_counters(
+                self.dropped_chunks.load(Ordering::Relaxed),
+                self.sync_errors.load(Ordering::Relaxed),
+            )?;
             let info = (rec.path().to_string_lossy().into_owned(), rec.sample_count);
             let _ = self.tx.send(TelemetryWsEvent::Status {
                 status: self.status().await,
@@ -657,5 +941,63 @@ mod tests {
         assert!(!frames.is_empty(), "expected at least one decoded 12-ch frame");
         assert_eq!(decoder.sync_errors, 0);
         assert_eq!(frames[0].len(), 12);
+    }
+
+    #[tokio::test]
+    async fn capture_window_coexists_with_manual_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = TelemetryManager::with_dirs(dir.path().join("rec"), dir.path().join("bb"));
+        mgr.set_channels(vec![
+            TelemetryChannel {
+                id: "target_rpm".into(),
+                name: "target_rpm".into(),
+                qualified_name: "target_rpm".into(),
+                source_file: None,
+                address: Some(0x2000_0000),
+                scalar_type: Some(ScalarType::F32),
+                axon_type_id: Some(AxonTypeId::F32),
+                type_name: Some("f32".into()),
+                unit: "rpm".into(),
+                color: "#4f9cff".into(),
+                enabled: true,
+                status: ChannelBindStatus::Bound,
+                note: None,
+            },
+            TelemetryChannel {
+                id: "actual_rpm".into(),
+                name: "actual_rpm".into(),
+                qualified_name: "actual_rpm".into(),
+                source_file: None,
+                address: Some(0x2000_0004),
+                scalar_type: Some(ScalarType::F32),
+                axon_type_id: Some(AxonTypeId::F32),
+                type_name: Some("f32".into()),
+                unit: "rpm".into(),
+                color: "#4ec9b0".into(),
+                enabled: true,
+                status: ChannelBindStatus::Bound,
+                note: None,
+            },
+        ])
+        .await;
+        mgr.connect("demo".into(), None, 921_600, "passive".into(), 2, 200, None, None)
+            .await
+            .unwrap();
+        let manual_path = mgr.start_recording(None).await.unwrap();
+        let cap = mgr
+            .capture_window(Some(vec!["actual_rpm".into()]), 150, 10)
+            .await
+            .unwrap();
+        let stopped = mgr.stop_recording().await.unwrap().unwrap();
+        mgr.shutdown().await;
+
+        assert_eq!(cap.channels.len(), 1);
+        assert_eq!(cap.channels[0].unit, "rpm");
+        assert!(cap.quality.frame_count > 0);
+        assert!(stopped.1 > 0);
+        assert!(std::path::Path::new(&manual_path).is_file());
+        assert!(std::path::Path::new(&cap.path).is_file());
+        assert!(is_valid_record_id(&cap.record_id));
+        assert!(!is_valid_record_id("../evil"));
     }
 }
