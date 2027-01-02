@@ -225,6 +225,16 @@ enum RegisterCmd {
 }
 
 fn check_tool(name: &str) -> String {
+    if name == "cmake" {
+        return mcu_project::find_cmake_executable(None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
+    if name == "ninja" {
+        return mcu_project::find_ninja_executable(None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
     if name == "UV4" {
         return mcu_project::find_uv4_executable(None)
             .map(|p| p.to_string_lossy().into_owned())

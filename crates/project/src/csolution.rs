@@ -1,6 +1,9 @@
-use crate::build::{BuildMode, BuildStore, BuildTrustDisclosure, record_external_build};
+use crate::build::{
+    find_cmake_executable, find_ninja_executable, find_uv4_executable, record_external_build,
+    BuildMode, BuildStore, BuildTrustDisclosure,
+};
 use crate::cubemx::{discover_ioc_files, find_cubemx_executable};
-use crate::packs::{discover_pack_roots, list_installed_packs, InstalledPack};
+use crate::packs::{default_install_root, discover_pack_roots, list_installed_packs, InstalledPack};
 use mcu_engine::{
     now_unix_ms, BuildRecord, ErrorCode, FailureStage, McuError, McuResult, PackRef, ProjectKind,
     ProjectModel, SourceFileEntry, TargetConfig,
@@ -434,30 +437,68 @@ fn extract_groups_into_target(
     }
 }
 
-fn find_cgen_files(project_dir: &Path, target_type: &str) -> Vec<PathBuf> {
+fn collect_cgen_from_dir(
+    dir: &Path,
+    proj_stem: &str,
+    expected_name: &str,
+    strict_project_match: bool,
+    out: &mut Vec<PathBuf>,
+    seen: &mut HashSet<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut matches = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.to_string_lossy().to_ascii_lowercase().ends_with(".cgen.yml") {
+            matches.push(strip_verbatim(&p));
+        }
+    }
+    let has_exact = matches.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase() == expected_name)
+    });
+    let stem_lower = proj_stem.to_ascii_lowercase();
+    for clean in matches {
+        let fname_lower = clean
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        if strict_project_match && has_exact && fname_lower != expected_name {
+            continue;
+        }
+        if strict_project_match && !has_exact && !fname_lower.starts_with(&stem_lower) {
+            continue;
+        }
+        let key = clean.to_string_lossy().to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(clean);
+        }
+    }
+}
+
+fn find_cgen_files(sol_dir: &Path, proj_dir: &Path, proj_stem: &str, target_type: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let mut add_dir = |dir: PathBuf| {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() && p.to_string_lossy().to_ascii_lowercase().ends_with(".cgen.yml") {
-                let clean = strip_verbatim(&p);
-                let key = clean.to_string_lossy().to_ascii_lowercase();
-                if seen.insert(key) {
-                    out.push(clean);
+    let expected_name = format!("{proj_stem}.cgen.yml").to_ascii_lowercase();
+    // Official global.generator.yml path: $SolutionDir()$/STM32CubeMX/$TargetType$/
+    collect_cgen_from_dir(&sol_dir.join("STM32CubeMX").join(target_type), proj_stem, &expected_name, true, &mut out, &mut seen);
+    if proj_dir != sol_dir {
+        collect_cgen_from_dir(&proj_dir.join("STM32CubeMX").join(target_type), proj_stem, &expected_name, true, &mut out, &mut seen);
+    }
+    if out.is_empty() {
+        collect_cgen_from_dir(&sol_dir.join("STM32CubeMX"), proj_stem, &expected_name, true, &mut out, &mut seen);
+        if proj_dir != sol_dir {
+            collect_cgen_from_dir(&proj_dir.join("STM32CubeMX"), proj_stem, &expected_name, false, &mut out, &mut seen);
+            if let Ok(entries) = std::fs::read_dir(proj_dir.join("STM32CubeMX")) {
+                for entry in entries.flatten() {
+                    if entry.path().is_dir() {
+                        collect_cgen_from_dir(&entry.path(), proj_stem, &expected_name, false, &mut out, &mut seen);
+                    }
                 }
-            }
-        }
-    };
-    add_dir(project_dir.join("STM32CubeMX").join(target_type));
-    add_dir(project_dir.join("STM32CubeMX"));
-    if let Ok(entries) = std::fs::read_dir(project_dir.join("STM32CubeMX")) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                add_dir(entry.path());
             }
         }
     }
@@ -539,6 +580,95 @@ fn apply_cgen_file(
     );
 }
 
+fn normalize_device_spec(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    let (vendor, rest) = match trimmed.split_once("::") {
+        Some((v, r)) => (Some(v.trim().to_string()).filter(|s| !s.is_empty()), r.trim()),
+        None => (None, trimmed),
+    };
+    let device = rest
+        .split(':')
+        .next()
+        .unwrap_or(rest)
+        .trim()
+        .to_string();
+    (vendor, device)
+}
+
+fn expand_pack_root_var(raw: &str, pack_root: Option<&Path>) -> String {
+    if let Some(root) = pack_root {
+        let root_str = strip_verbatim(root).to_string_lossy().replace('\\', "/");
+        raw.replace("${CMSIS_PACK_ROOT}", &root_str)
+    } else {
+        raw.to_string()
+    }
+}
+
+fn find_keil_armclang_bin() -> Option<PathBuf> {
+    if let Some(uv4) = find_uv4_executable(None) {
+        if let Some(keil_root) = uv4.parent().and_then(Path::parent) {
+            let bin = keil_root.join("ARM").join("ARMCLANG").join("bin");
+            if bin.join(if cfg!(windows) { "armclang.exe" } else { "armclang" }).is_file() {
+                return Some(strip_verbatim(&bin));
+            }
+        }
+    }
+    None
+}
+
+fn configure_cmsis_command_env(cmd: &mut Command, working_dir: &Path) {
+    let mut prepend: Vec<PathBuf> = Vec::new();
+    if let Some(cb) = find_cmsis_tool("cbuild", None) {
+        if let Some(dir) = cb.parent() {
+            prepend.push(dir.to_path_buf());
+        }
+    }
+    if let Some(cm) = find_cmake_executable(None) {
+        if let Some(dir) = cm.parent() {
+            prepend.push(dir.to_path_buf());
+        }
+    }
+    if let Some(nj) = find_ninja_executable(None) {
+        if let Some(dir) = nj.parent() {
+            prepend.push(dir.to_path_buf());
+        }
+    }
+    let cubemx = find_cubemx_executable(None);
+    if let Some(ref exe) = cubemx {
+        if let Some(dir) = exe.parent() {
+            prepend.push(dir.to_path_buf());
+        }
+    }
+    let armclang_bin = find_keil_armclang_bin();
+    if let Some(ref bin) = armclang_bin {
+        prepend.push(bin.clone());
+    }
+    if !prepend.is_empty() {
+        let mut paths = prepend;
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
+    if std::env::var_os("CMSIS_PACK_ROOT").is_none() {
+        let root = default_install_root(working_dir);
+        cmd.env("CMSIS_PACK_ROOT", root);
+    }
+    if std::env::var_os("STM32CubeMX_PATH").is_none() {
+        if let Some(exe) = cubemx {
+            cmd.env("STM32CubeMX_PATH", exe);
+        }
+    }
+    let has_ac6_env = std::env::vars().any(|(k, _)| k.starts_with("AC6_TOOLCHAIN_"));
+    if !has_ac6_env {
+        if let Some(bin) = armclang_bin {
+            cmd.env("AC6_TOOLCHAIN_6_13_1", bin);
+        }
+    }
+}
+
 fn find_cbuild_files(sol_dir: &Path, sol_stem: &str) -> BTreeMap<String, PathBuf> {
     let mut map = BTreeMap::new();
     let idx_path = sol_dir.join(format!("{sol_stem}.cbuild-idx.yml"));
@@ -549,13 +679,22 @@ fn find_cbuild_files(sol_dir: &Path, sol_stem: &str) -> BTreeMap<String, PathBuf
             .and_then(Value::as_sequence)
         {
             for entry in cbuilds {
-                let Some(ctx) = entry.get("context").and_then(Value::as_str) else {
+                let ctx_opt = entry
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let proj = entry.get("project").and_then(Value::as_str)?;
+                        let cfg = entry.get("configuration").and_then(Value::as_str)?;
+                        Some(format!("{proj}{cfg}"))
+                    });
+                let Some(ctx) = ctx_opt else {
                     continue;
                 };
                 if let Some(rel) = entry.get("cbuild").and_then(Value::as_str) {
                     let full = PathBuf::from(resolve_path_clean(sol_dir, rel));
                     if full.is_file() {
-                        map.insert(ctx.to_string(), full);
+                        map.insert(ctx, full);
                     }
                 }
             }
@@ -564,7 +703,7 @@ fn find_cbuild_files(sol_dir: &Path, sol_stem: &str) -> BTreeMap<String, PathBuf
     map
 }
 
-fn apply_cbuild_overlay(cbuild_path: &Path, tgt: &mut TargetConfig) {
+fn apply_cbuild_overlay(cbuild_path: &Path, pack_root: Option<&Path>, tgt: &mut TargetConfig) {
     let Ok(val) = parse_yaml_file(cbuild_path) else {
         return;
     };
@@ -574,7 +713,22 @@ fn apply_cbuild_overlay(cbuild_path: &Path, tgt: &mut TargetConfig) {
     let base = cbuild_path.parent().unwrap_or_else(|| Path::new("."));
     if let Some(dev) = build.get("device").and_then(Value::as_str) {
         if !dev.trim().is_empty() {
-            tgt.device = Some(dev.trim().to_string());
+            let (vendor, clean_dev) = normalize_device_spec(dev);
+            if vendor.is_some() && tgt.vendor.is_none() {
+                tgt.vendor = vendor;
+            }
+            if !clean_dev.is_empty() {
+                tgt.device = Some(clean_dev);
+            }
+        }
+    }
+    if let Some(core) = build
+        .get("processor")
+        .and_then(|p| p.get("core"))
+        .and_then(Value::as_str)
+    {
+        if !core.trim().is_empty() {
+            tgt.cpu = Some(core.trim().to_string());
         }
     }
     if let Some(brd) = build.get("board").and_then(Value::as_str) {
@@ -591,7 +745,8 @@ fn apply_cbuild_overlay(cbuild_path: &Path, tgt: &mut TargetConfig) {
         push_unique_str(&mut tgt.defines, d);
     }
     for inc in value_as_str_list(build.get("add-path")) {
-        push_unique_str(&mut tgt.include_paths, resolve_path_clean(base, &inc));
+        let expanded = expand_pack_root_var(&inc, pack_root);
+        push_unique_str(&mut tgt.include_paths, resolve_path_clean(base, &expanded));
     }
     for p in extract_packs(build) {
         push_unique_pack(&mut tgt.packs, p);
@@ -605,11 +760,105 @@ fn apply_cbuild_overlay(cbuild_path: &Path, tgt: &mut TargetConfig) {
     }
     if let Some(linker) = build.get("linker").and_then(Value::as_mapping) {
         if let Some(script) = linker.get(Value::String("script".into())).and_then(Value::as_str) {
-            let resolved = resolve_path_clean(base, script);
-            if resolved.to_ascii_lowercase().ends_with(".sct") {
+            let expanded = expand_pack_root_var(script, pack_root);
+            let resolved = resolve_path_clean(base, &expanded);
+            if resolved.to_ascii_lowercase().ends_with(".sct")
+                || resolved.to_ascii_lowercase().ends_with(".sct.src")
+            {
                 tgt.scatter_file = Some(resolved);
             } else {
                 tgt.linker_script = Some(resolved);
+            }
+        }
+    } else if let Some(linkers) = build.get("linker").and_then(Value::as_sequence) {
+        for l in linkers {
+            if let Some(script) = l.get("script").and_then(Value::as_str) {
+                let expanded = expand_pack_root_var(script, pack_root);
+                let resolved = resolve_path_clean(base, &expanded);
+                if resolved.to_ascii_lowercase().ends_with(".sct")
+                    || resolved.to_ascii_lowercase().ends_with(".sct.src")
+                {
+                    tgt.scatter_file = Some(resolved);
+                } else {
+                    tgt.linker_script = Some(resolved);
+                }
+            }
+        }
+    }
+    if let Some(components) = build.get("components").and_then(Value::as_sequence) {
+        let prov = cbuild_path.to_string_lossy().into_owned();
+        for comp in components {
+            let comp_id = comp.get("component").and_then(Value::as_str).unwrap_or("");
+            let class_name = comp_id
+                .split("::")
+                .nth(1)
+                .and_then(|s| s.split(':').next())
+                .map(|s| format!("::{s}"))
+                .unwrap_or_else(|| "::CMSIS".to_string());
+            for d in extract_defines(comp) {
+                push_unique_str(&mut tgt.defines, d);
+            }
+            for inc in value_as_str_list(comp.get("add-path")) {
+                let expanded = expand_pack_root_var(&inc, pack_root);
+                push_unique_str(&mut tgt.include_paths, resolve_path_clean(base, &expanded));
+            }
+            if let Some(files) = comp.get("files").and_then(Value::as_sequence) {
+                for f in files {
+                    let attr = f.get("attr").and_then(Value::as_str).unwrap_or("");
+                    if attr.eq_ignore_ascii_case("template") {
+                        continue;
+                    }
+                    let cat = f.get("category").and_then(Value::as_str).unwrap_or("");
+                    if matches!(cat.to_ascii_lowercase().as_str(), "doc" | "include" | "other") {
+                        continue;
+                    }
+                    let Some(raw_file) = f.get("file").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let expanded = expand_pack_root_var(raw_file, pack_root);
+                    let resolved = resolve_path_clean(base, &expanded);
+                    let lower = resolved.to_ascii_lowercase();
+                    if lower.ends_with(".sct") || lower.ends_with(".sct.src") {
+                        if tgt.scatter_file.is_none() {
+                            tgt.scatter_file = Some(resolved.clone());
+                        }
+                    } else if lower.ends_with(".ld") {
+                        if tgt.linker_script.is_none() {
+                            tgt.linker_script = Some(resolved.clone());
+                        }
+                    }
+                    if tgt
+                        .files
+                        .iter()
+                        .any(|e| e.resolved_path.eq_ignore_ascii_case(&resolved))
+                    {
+                        continue;
+                    }
+                    let ext = Path::new(&resolved)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let file_type = match ext.as_str() {
+                        "c" => "c".to_string(),
+                        "cpp" | "cc" | "cxx" => "cpp".to_string(),
+                        "s" | "asm" => "asm".to_string(),
+                        "h" | "hpp" | "hh" | "inc" => "header".to_string(),
+                        _ => ext,
+                    };
+                    push_unique_str(&mut tgt.groups, class_name.clone());
+                    tgt.files.push(SourceFileEntry {
+                        group: class_name.clone(),
+                        path: raw_file.to_string(),
+                        resolved_path: resolved,
+                        file_type,
+                        excluded: false,
+                        defines: Vec::new(),
+                        include_paths: Vec::new(),
+                        misc_controls: Vec::new(),
+                        provenance: prov.clone(),
+                    });
+                }
             }
         }
     }
@@ -693,7 +942,9 @@ pub fn inspect_csolution(path: &Path, context_filter: Option<&str>) -> McuResult
         .unwrap_or_default();
 
     let cbuild_map = find_cbuild_files(&sol_dir, sol_stem);
-    let installed_packs = list_installed_packs(&discover_pack_roots(&sol_dir));
+    let pack_roots = discover_pack_roots(&sol_dir);
+    let primary_pack_root = pack_roots.first().cloned();
+    let installed_packs = list_installed_packs(&pack_roots);
     let mut targets = Vec::new();
     let mut missing_packs_acc: Vec<PackRef> = Vec::new();
     let mut uses_cubemx_gen = false;
@@ -778,10 +1029,16 @@ pub fn inspect_csolution(path: &Path, context_filter: Option<&str>) -> McuResult
                     }
                 }
 
+                let (dev_vendor, dev_clean) = tt
+                    .get("device")
+                    .and_then(Value::as_str)
+                    .map(normalize_device_spec)
+                    .map(|(v, d)| (v, Some(d)))
+                    .unwrap_or((None, None));
                 let mut tgt = TargetConfig {
                     name: context_name.clone(),
-                    device: tt.get("device").and_then(Value::as_str).map(str::to_string),
-                    vendor: None,
+                    device: dev_clean,
+                    vendor: dev_vendor,
                     cpu: None,
                     compiler: bt_opt
                         .as_ref()
@@ -909,13 +1166,13 @@ pub fn inspect_csolution(path: &Path, context_filter: Option<&str>) -> McuResult
                 }
 
                 // Merge CubeMX .cgen.yml if present
-                for cgen_path in find_cgen_files(&proj_dir, &tt_name) {
+                for cgen_path in find_cgen_files(&sol_dir, &proj_dir, &proj_stem, &tt_name) {
                     apply_cgen_file(&cgen_path, &proj_stem, bt_name.as_deref(), &tt_name, &mut tgt);
                 }
 
                 // Overlay authoritative .cbuild.yml output metadata if present
                 if let Some(cbuild_path) = cbuild_map.get(&context_name) {
-                    apply_cbuild_overlay(cbuild_path, &mut tgt);
+                    apply_cbuild_overlay(cbuild_path, primary_pack_root.as_deref(), &mut tgt);
                 }
 
                 if tgt.startup_file.is_none() {
@@ -1079,8 +1336,11 @@ pub fn build_csolution(
         tgt.name.clone(),
     ];
     match mode {
-        BuildMode::Build => {}
-        BuildMode::Rebuild => args.push("--rebuild".to_string()),
+        BuildMode::Build => args.push("--update-rte".to_string()),
+        BuildMode::Rebuild => {
+            args.push("--rebuild".to_string());
+            args.push("--update-rte".to_string());
+        }
         BuildMode::Clean => args.push("--clean".to_string()),
     }
 
@@ -1088,11 +1348,7 @@ pub fn build_csolution(
     let t0 = std::time::Instant::now();
     let mut cmd = Command::new(&disclosure.tool_path);
     mcu_engine::hide_console_window(&mut cmd);
-    if std::env::var_os("CMSIS_PACK_ROOT").is_none() {
-        if let Some(root) = discover_pack_roots(Path::new(&disclosure.working_dir)).first() {
-            cmd.env("CMSIS_PACK_ROOT", root);
-        }
-    }
+    configure_cmsis_command_env(&mut cmd, Path::new(&disclosure.working_dir));
     let output = cmd
         .args(&args)
         .current_dir(&disclosure.working_dir)
@@ -1175,6 +1431,7 @@ pub fn run_csolution_generator(
     let command_str = format!("{} {}", csolution.display(), args.join(" "));
     let mut cmd = Command::new(&csolution);
     mcu_engine::hide_console_window(&mut cmd);
+    configure_cmsis_command_env(&mut cmd, working_dir);
     let output = cmd
         .args(&args)
         .current_dir(working_dir)

@@ -442,7 +442,7 @@ impl BuildMode {
     }
 }
 
-/// Discovers `cmake` from an explicit override or `PATH`.
+/// Discovers `cmake` from an explicit override, `PATH`, or `%LOCALAPPDATA%\Arm\Tools\cmake\bin`.
 pub fn find_cmake_executable(override_path: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = override_path {
         if p.exists() {
@@ -457,6 +457,47 @@ pub fn find_cmake_executable(override_path: Option<&Path>) -> Option<PathBuf> {
                     return Some(candidate);
                 }
             }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let cand = PathBuf::from(local)
+            .join("Arm")
+            .join("Tools")
+            .join("cmake")
+            .join("bin")
+            .join(if cfg!(windows) { "cmake.exe" } else { "cmake" });
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Discovers `ninja` from an explicit override, `PATH`, or `%LOCALAPPDATA%\Arm\Tools\ninja`.
+pub fn find_ninja_executable(override_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = override_path {
+        if p.exists() {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["ninja.exe", "ninja"] {
+                let candidate = dir.join(name);
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let cand = PathBuf::from(local)
+            .join("Arm")
+            .join("Tools")
+            .join("ninja")
+            .join(if cfg!(windows) { "ninja.exe" } else { "ninja" });
+        if cand.is_file() {
+            return Some(cand);
         }
     }
     None

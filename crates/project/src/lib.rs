@@ -658,4 +658,143 @@ solution:
         assert!(model.ioc_candidates[0].ends_with("board.ioc"));
         assert!(model.missing_tools.is_empty());
     }
+
+    #[test]
+    fn csolution_real_cbuild_dual_board_and_terminal_parity() {
+        let Some(_cbuild) = find_cmsis_tool("cbuild", None) else {
+            return;
+        };
+        let Some(uv4) = find_uv4_executable(None) else {
+            return;
+        };
+        let has_ac6 = uv4
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|r| r.join("ARM").join("ARMCLANG").join("bin").join("armclang.exe").is_file());
+        if !has_ac6 {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(root.join("Gimbal")).unwrap();
+        std::fs::create_dir_all(root.join("Chassis")).unwrap();
+        std::fs::create_dir_all(root.join("Common")).unwrap();
+        // Official global.generator.yml location: $SolutionDir$/STM32CubeMX/$TargetType$/
+        std::fs::create_dir_all(root.join("STM32CubeMX").join("Gimbal_STM32H743")).unwrap();
+
+        let sol = root.join("Robot.csolution.yml");
+        std::fs::write(
+            &sol,
+            r#"solution:
+  compiler: AC6
+  packs:
+    - pack: ARM::CMSIS@5.7.0
+    - pack: Keil::STM32H7xx_DFP@4.1.3
+    - pack: Keil::STM32F4xx_DFP@2.13.0
+  target-types:
+    - type: Gimbal_STM32H743
+      device: STM32H743VITx
+    - type: Chassis_STM32F407
+      device: STM32F407VGTx
+  build-types:
+    - type: Debug
+      debug: on
+      optimize: none
+  projects:
+    - project: ./Gimbal/Gimbal.cproject.yml
+      for-context: +Gimbal_STM32H743
+    - project: ./Chassis/Chassis.cproject.yml
+      for-context: +Chassis_STM32F407
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Common").join("proto.c"),
+            "volatile int g_common_seq = 0;\nvoid proto_step(void) { g_common_seq++; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Common").join("Common.clayer.yml"),
+            "layer:\n  define:\n    - COMMON_PROTO: 1\n  groups:\n    - group: Common\n      files:\n        - file: ./proto.c\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("STM32CubeMX").join("Gimbal_STM32H743").join("mx_init.c"),
+            "void mx_gimbal_init(void) {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("STM32CubeMX").join("Gimbal_STM32H743").join("Gimbal.cgen.yml"),
+            "generator-import:\n  define:\n    - USE_CUBEMX_CGEN: 1\n  groups:\n    - group: CubeMX\n      files:\n        - file: ./mx_init.c\n",
+        )
+        .unwrap();
+
+        let gimbal_sct = "LR_IROM1 0x08000000 0x00200000 {\n  ER_IROM1 0x08000000 0x00200000 {\n    *(RESET, +First)\n    *(InRoot$$Sections)\n    .ANY (+RO)\n  }\n  RW_IRAM1 0x24000000 0x00080000 {\n    .ANY (+RW +ZI)\n  }\n}\n";
+        let chassis_sct = "LR_IROM1 0x08000000 0x00100000 {\n  ER_IROM1 0x08000000 0x00100000 {\n    *(RESET, +First)\n    *(InRoot$$Sections)\n    .ANY (+RO)\n  }\n  RW_IRAM1 0x20000000 0x00020000 {\n    .ANY (+RW +ZI)\n  }\n}\n";
+
+        std::fs::write(root.join("Gimbal").join("gimbal.sct"), gimbal_sct).unwrap();
+        std::fs::write(
+            root.join("Gimbal").join("startup_gimbal.c"),
+            "#include <stdint.h>\nextern int app_main(void);\nvoid Reset_Handler(void) { app_main(); while (1) {} }\n__attribute__((section(\"RESET\"), used)) const void * const __vt[2] = { (const void *)0x24080000, (const void *)Reset_Handler };\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Gimbal").join("main.c"),
+            "extern void proto_step(void);\nvolatile float g_gimbal_rpm = 123.0f;\nint app_main(void) { proto_step(); g_gimbal_rpm += 1.0f; while (1) {} }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Gimbal").join("Gimbal.cproject.yml"),
+            "project:\n  define:\n    - GIMBAL_BOARD: 1\n  misc:\n    - Link:\n        - --entry=Reset_Handler\n  linker:\n    - script: ./gimbal.sct\n  layers:\n    - layer: ../Common/Common.clayer.yml\n  groups:\n    - group: App\n      files:\n        - file: ./main.c\n        - file: ./startup_gimbal.c\n",
+        )
+        .unwrap();
+
+        std::fs::write(root.join("Chassis").join("chassis.sct"), chassis_sct).unwrap();
+        std::fs::write(
+            root.join("Chassis").join("startup_chassis.c"),
+            "#include <stdint.h>\nextern int app_main(void);\nvoid Reset_Handler(void) { app_main(); while (1) {} }\n__attribute__((section(\"RESET\"), used)) const void * const __vt[2] = { (const void *)0x20020000, (const void *)Reset_Handler };\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Chassis").join("main.c"),
+            "extern void proto_step(void);\nvolatile float g_chassis_rpm = 456.0f;\nint app_main(void) { proto_step(); g_chassis_rpm += 1.0f; while (1) {} }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Chassis").join("Chassis.cproject.yml"),
+            "project:\n  define:\n    - CHASSIS_BOARD: 1\n  misc:\n    - Link:\n        - --entry=Reset_Handler\n  linker:\n    - script: ./chassis.sct\n  layers:\n    - layer: ../Common/Common.clayer.yml\n  groups:\n    - group: App\n      files:\n        - file: ./main.c\n        - file: ./startup_chassis.c\n",
+        )
+        .unwrap();
+
+        for (ctx, exp_dev, exp_cpu, exp_sym, exp_def, exp_scatter, expect_cgen) in [
+            ("Gimbal.Debug+Gimbal_STM32H743", "STM32H743VITx", "Cortex-M7", "g_gimbal_rpm", "GIMBAL_BOARD=1", "gimbal.sct", true),
+            ("Chassis.Debug+Chassis_STM32F407", "STM32F407VGTx", "Cortex-M4", "g_chassis_rpm", "CHASSIS_BOARD=1", "chassis.sct", false),
+        ] {
+            let rec = build_csolution(&ws, &sol, Some(ctx), None, BuildMode::Build, true).unwrap();
+            assert!(rec.succeeded, "cbuild failed for {ctx}: {}", rec.raw_log);
+            let art = rec.artifact.expect("expected built .axf artifact");
+            let syms = mcu_symbols::SymbolIndex::from_file(Path::new(&art.elf_path), &rec.build_id, false).unwrap();
+            assert!(syms.variables.iter().any(|v| v.name == exp_sym), "missing symbol {exp_sym} in {}", art.elf_path);
+
+            let model = inspect_project(&sol, Some(ctx)).unwrap();
+            let tgt = &model.targets[0];
+            assert_eq!(tgt.device.as_deref(), Some(exp_dev));
+            assert_eq!(tgt.cpu.as_deref(), Some(exp_cpu));
+            assert!(tgt.defines.iter().any(|d| d == exp_def));
+            assert!(tgt.defines.iter().any(|d| d == "COMMON_PROTO=1"));
+            assert!(tgt.scatter_file.as_deref().unwrap_or("").ends_with(exp_scatter));
+            assert!(tgt.artifact_candidates.iter().any(|c| c.eq_ignore_ascii_case(&art.elf_path)));
+            if expect_cgen {
+                assert!(tgt.defines.iter().any(|d| d == "USE_CUBEMX_CGEN=1"));
+                assert_eq!(tgt.cgen_files.len(), 1);
+            } else {
+                assert!(tgt.cgen_files.is_empty(), "Gimbal .cgen.yml must not leak into Chassis");
+            }
+        }
+    }
 }
