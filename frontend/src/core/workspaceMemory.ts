@@ -7,6 +7,7 @@ export interface WorkspaceEntry {
   watch1: string[];
   watch2: string[];
   whitelistPath?: string | null;
+  chip?: string | null;
   scopeUdpRemote?: string | null;
   scopeUdpBind?: string | null;
 }
@@ -63,6 +64,8 @@ function buildSnapshot(): GlobalWorkspaceState | null {
   );
   const udpRemoteEl = document.getElementById("scopeUdpRemote") as HTMLInputElement | null;
   const udpBindEl = document.getElementById("scopeUdpBind") as HTMLInputElement | null;
+  const rawChip = state.runConfig.chip?.trim() || "";
+  const targetDevice = state.activeTarget?.device?.trim() || "";
   const entry: WorkspaceEntry = {
     openFiles: state.openTabs.filter((t) => t.kind !== "scope").map((t) => t.path),
     activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
@@ -70,6 +73,7 @@ function buildSnapshot(): GlobalWorkspaceState | null {
     watch1: state.watch1.map((w) => w.path || w.name),
     watch2: state.watch2.map((w) => w.path || w.name),
     whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+    chip: rawChip && rawChip !== targetDevice ? rawChip : null,
     scopeUdpRemote: udpRemoteEl?.value.trim() || null,
     scopeUdpBind: udpBindEl?.value.trim() || null,
   };

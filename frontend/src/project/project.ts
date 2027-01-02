@@ -1,5 +1,5 @@
 import { createFileIcon, createFolderIcon } from "../core/fileIcons";
-import { $, api, appendOutputLine, el, fmtBytes, logEvent, normalizePathKey, openOutputPanel, resolveEffectiveRunConfig, state, tsNow } from "../core/state";
+import { $, api, appendOutputLine, el, fmtBytes, logEvent, normalizePathKey, openOutputPanel, resolveEffectiveRunConfig, saveRunConfig, state, tsNow } from "../core/state";
 import { applyDiagnosticsToAllModels, disposeTabModel, getMonacoEditor, pathToMonacoUri } from "../editor/monaco";
 import { markProjectConfigSaved, markTabSaving, unmarkTabSaving } from "../editor/externalSync";
 import { openFileOptionsDialog } from "./fileOptions";
@@ -690,6 +690,11 @@ export async function switchActiveTarget(nextTargetName: string): Promise<boolea
       }
     }
     state.activeTarget = nextTarget;
+    state.targetOptions = null;
+    if (nextTarget?.device?.trim()) {
+      state.runConfig.chip = nextTarget.device.trim();
+      saveRunConfig();
+    }
     if (tSel && nextTarget) tSel.value = nextTarget.name;
     unbindWatchChannels(true);
     syncTargetArtifactState();
@@ -841,7 +846,13 @@ export async function inspectProject(path: string, target?: string): Promise<voi
     setProjectLoadProgress(45, "正在刷新工程树与目标配置…");
     state.project = json.data;
     markProjectConfigSaved();
+    state.targetOptions = null;
     state.runConfig.whitelist_path = saved?.whitelistPath || "";
+    if (isSwitching) {
+      state.runConfig.elf_path = "";
+      state.runConfig.flash_flm = "";
+      state.runConfig.flash_dbgconf = "";
+    }
     state.svdPath = "";
     state.svdRegisters = [];
     const tSel = $("targetSelect") as HTMLSelectElement;
@@ -853,8 +864,10 @@ export async function inspectProject(path: string, target?: string): Promise<voi
       : targets.find((t: any) => target && t.name === target);
     state.activeTarget = preferredTarget || targets[0] || null;
     if (state.activeTarget) tSel.value = state.activeTarget.name;
-    if (state.activeTarget?.device && !state.runConfig.chip) {
-      state.runConfig.chip = state.activeTarget.device;
+    const nextChip = saved?.chip?.trim() || state.activeTarget?.device?.trim() || "";
+    if (nextChip || isSwitching) {
+      state.runConfig.chip = nextChip;
+      saveRunConfig();
     }
     renderProjectTree();
     loadPacks();

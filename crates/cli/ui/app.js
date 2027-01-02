@@ -3191,6 +3191,8 @@
     );
     const udpRemoteEl = document.getElementById("scopeUdpRemote");
     const udpBindEl = document.getElementById("scopeUdpBind");
+    const rawChip = state.runConfig.chip?.trim() || "";
+    const targetDevice = state.activeTarget?.device?.trim() || "";
     const entry = {
       openFiles: state.openTabs.filter((t2) => t2.kind !== "scope").map((t2) => t2.path),
       activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
@@ -3198,6 +3200,7 @@
       watch1: state.watch1.map((w) => w.path || w.name),
       watch2: state.watch2.map((w) => w.path || w.name),
       whitelistPath: state.runConfig.whitelist_path?.trim() || null,
+      chip: rawChip && rawChip !== targetDevice ? rawChip : null,
       scopeUdpRemote: udpRemoteEl?.value.trim() || null,
       scopeUdpBind: udpBindEl?.value.trim() || null
     };
@@ -9515,6 +9518,11 @@ ${c.author} \xB7 ${c.relative_time}`,
         }
       }
       state.activeTarget = nextTarget;
+      state.targetOptions = null;
+      if (nextTarget?.device?.trim()) {
+        state.runConfig.chip = nextTarget.device.trim();
+        saveRunConfig();
+      }
       if (tSel && nextTarget) tSel.value = nextTarget.name;
       unbindWatchChannels(true);
       syncTargetArtifactState();
@@ -9656,7 +9664,13 @@ ${c.author} \xB7 ${c.relative_time}`,
       setProjectLoadProgress(45, "\u6B63\u5728\u5237\u65B0\u5DE5\u7A0B\u6811\u4E0E\u76EE\u6807\u914D\u7F6E\u2026");
       state.project = json.data;
       markProjectConfigSaved();
+      state.targetOptions = null;
       state.runConfig.whitelist_path = saved?.whitelistPath || "";
+      if (isSwitching) {
+        state.runConfig.elf_path = "";
+        state.runConfig.flash_flm = "";
+        state.runConfig.flash_dbgconf = "";
+      }
       state.svdPath = "";
       state.svdRegisters = [];
       const tSel = $("targetSelect");
@@ -9666,8 +9680,10 @@ ${c.author} \xB7 ${c.relative_time}`,
       const preferredTarget = !target && saved?.activeTarget ? targets.find((t2) => t2.name === saved.activeTarget) : targets.find((t2) => target && t2.name === target);
       state.activeTarget = preferredTarget || targets[0] || null;
       if (state.activeTarget) tSel.value = state.activeTarget.name;
-      if (state.activeTarget?.device && !state.runConfig.chip) {
-        state.runConfig.chip = state.activeTarget.device;
+      const nextChip = saved?.chip?.trim() || state.activeTarget?.device?.trim() || "";
+      if (nextChip || isSwitching) {
+        state.runConfig.chip = nextChip;
+        saveRunConfig();
       }
       renderProjectTree();
       loadPacks();
