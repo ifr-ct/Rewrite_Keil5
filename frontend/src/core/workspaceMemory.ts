@@ -8,6 +8,7 @@ export interface WorkspaceEntry {
   watch2: string[];
   whitelistPath?: string | null;
   chip?: string | null;
+  iocBindings?: Record<string, string>;
   scopeUdpRemote?: string | null;
   scopeUdpBind?: string | null;
 }
@@ -54,6 +55,40 @@ export function getSavedWorkspace(projectPath: string): WorkspaceEntry | null {
   return cachedState.workspaces[key] || null;
 }
 
+export function getSavedIocBinding(projectPath: string, targetName?: string | null): string | null {
+  const entry = getSavedWorkspace(projectPath);
+  if (!entry?.iocBindings) return null;
+  const key = (targetName || "__default__").trim();
+  return entry.iocBindings[key] || entry.iocBindings.__default__ || null;
+}
+
+export function setSavedIocBinding(projectPath: string, targetName: string | null | undefined, iocPath: string): void {
+  const pkey = normalizeProjectKey(projectPath);
+  if (!pkey) return;
+  const tkey = (targetName || "__default__").trim();
+  const prev = cachedState.workspaces[pkey] || {
+    openFiles: [],
+    activeFile: null,
+    activeTarget: targetName || null,
+    watch1: [],
+    watch2: [],
+  };
+  const nextBindings = { ...(prev.iocBindings || {}) };
+  if (iocPath.trim()) nextBindings[tkey] = iocPath.trim();
+  else delete nextBindings[tkey];
+  cachedState = {
+    ...cachedState,
+    workspaces: {
+      ...cachedState.workspaces,
+      [pkey]: {
+        ...prev,
+        iocBindings: nextBindings,
+      },
+    },
+  };
+  scheduleSaveWorkspaceMemory();
+}
+
 function buildSnapshot(): GlobalWorkspaceState | null {
   const projPath = state.project?.project_path;
   if (!projPath) return null;
@@ -66,6 +101,7 @@ function buildSnapshot(): GlobalWorkspaceState | null {
   const udpBindEl = document.getElementById("scopeUdpBind") as HTMLInputElement | null;
   const rawChip = state.runConfig.chip?.trim() || "";
   const targetDevice = state.activeTarget?.device?.trim() || "";
+  const existing = cachedState.workspaces[key];
   const entry: WorkspaceEntry = {
     openFiles: state.openTabs.filter((t) => t.kind !== "scope").map((t) => t.path),
     activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
@@ -74,6 +110,7 @@ function buildSnapshot(): GlobalWorkspaceState | null {
     watch2: state.watch2.map((w) => w.path || w.name),
     whitelistPath: state.runConfig.whitelist_path?.trim() || null,
     chip: rawChip && rawChip !== targetDevice ? rawChip : null,
+    iocBindings: existing?.iocBindings ? { ...existing.iocBindings } : undefined,
     scopeUdpRemote: udpRemoteEl?.value.trim() || null,
     scopeUdpBind: udpBindEl?.value.trim() || null,
   };

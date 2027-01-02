@@ -3181,6 +3181,38 @@
     const key = normalizeProjectKey(projectPath);
     return cachedState.workspaces[key] || null;
   }
+  function getSavedIocBinding(projectPath, targetName) {
+    const entry = getSavedWorkspace(projectPath);
+    if (!entry?.iocBindings) return null;
+    const key = (targetName || "__default__").trim();
+    return entry.iocBindings[key] || entry.iocBindings.__default__ || null;
+  }
+  function setSavedIocBinding(projectPath, targetName, iocPath) {
+    const pkey = normalizeProjectKey(projectPath);
+    if (!pkey) return;
+    const tkey = (targetName || "__default__").trim();
+    const prev = cachedState.workspaces[pkey] || {
+      openFiles: [],
+      activeFile: null,
+      activeTarget: targetName || null,
+      watch1: [],
+      watch2: []
+    };
+    const nextBindings = { ...prev.iocBindings || {} };
+    if (iocPath.trim()) nextBindings[tkey] = iocPath.trim();
+    else delete nextBindings[tkey];
+    cachedState = {
+      ...cachedState,
+      workspaces: {
+        ...cachedState.workspaces,
+        [pkey]: {
+          ...prev,
+          iocBindings: nextBindings
+        }
+      }
+    };
+    scheduleSaveWorkspaceMemory();
+  }
   function buildSnapshot() {
     const projPath = state.project?.project_path;
     if (!projPath) return null;
@@ -3193,6 +3225,7 @@
     const udpBindEl = document.getElementById("scopeUdpBind");
     const rawChip = state.runConfig.chip?.trim() || "";
     const targetDevice = state.activeTarget?.device?.trim() || "";
+    const existing = cachedState.workspaces[key];
     const entry = {
       openFiles: state.openTabs.filter((t2) => t2.kind !== "scope").map((t2) => t2.path),
       activeFile: state.activeTabPath && state.activeTabPath !== "__studio_scope__" ? state.activeTabPath : null,
@@ -3201,6 +3234,7 @@
       watch2: state.watch2.map((w) => w.path || w.name),
       whitelistPath: state.runConfig.whitelist_path?.trim() || null,
       chip: rawChip && rawChip !== targetDevice ? rawChip : null,
+      iocBindings: existing?.iocBindings ? { ...existing.iocBindings } : void 0,
       scopeUdpRemote: udpRemoteEl?.value.trim() || null,
       scopeUdpBind: udpBindEl?.value.trim() || null
     };
@@ -7663,7 +7697,7 @@
     const target = $("targetSelect").value || void 0;
     if (!path) {
       openOutputPanel();
-      appendOutputLine(`[${tsNow()}] *** Build aborted: \u8BF7\u5148\u6253\u5F00\u4E00\u4E2A .uvprojx \u6216 CMake \u5DE5\u7A0B ***`);
+      appendOutputLine(`[${tsNow()}] *** Build aborted: \u8BF7\u5148\u6253\u5F00\u4E00\u4E2A .uvprojx\u3001.csolution.yml \u6216 CMake \u5DE5\u7A0B ***`);
       return;
     }
     const buildProjectKey = normalizePathKey(path);
@@ -8861,6 +8895,468 @@ ${c.author} \xB7 ${c.relative_time}`,
     });
   }
 
+  // src/project/cubemx.ts
+  var lastStatus = null;
+  var activeSnapshotId = null;
+  function setStagePill(id, status, text) {
+    const pill = document.getElementById(id);
+    if (!pill) return;
+    pill.className = `cubemx-stage-pill is-${status}`;
+    pill.textContent = text;
+  }
+  function setMsg(text, isError = false) {
+    const box = document.getElementById("cubemxMsg");
+    if (!box) return;
+    if (!text) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.hidden = false;
+    box.textContent = text;
+    box.className = isError ? "meta-box small sev-error" : "meta-box small";
+  }
+  function renderIocSummary(summary) {
+    const box = document.getElementById("cubemxIocSummary");
+    if (!box) return;
+    box.replaceChildren();
+    if (!summary) {
+      box.appendChild(el("div", { class: "muted small", text: "\u672A\u9009\u62E9\u6216\u65E0\u6CD5\u89E3\u6790 .ioc \u6587\u4EF6\u3002" }));
+      return;
+    }
+    const metaRows = [
+      ["MCU", `${summary.mcu_name || "unknown"}${summary.package ? ` (${summary.package})` : ""}`],
+      ["CubeMX", summary.cube_version || "unknown"],
+      ["FW Package", summary.firmware_package || "unknown"],
+      ["Toolchain", summary.toolchain || "unknown"]
+    ];
+    for (const [k, v] of metaRows) {
+      box.appendChild(el("div", { class: "small" }, [
+        el("span", { class: "muted", text: `${k}: ` }),
+        el("span", { class: "mono", text: v })
+      ]));
+    }
+    if (Array.isArray(summary.peripherals) && summary.peripherals.length > 0) {
+      box.appendChild(el("div", { class: "small", style: "margin-top:4px;" }, [
+        el("span", { class: "muted", text: "\u5916\u8BBE: " }),
+        el("span", { class: "mono", text: summary.peripherals.join(", ") })
+      ]));
+    }
+    if (Array.isArray(summary.gpio_pins) && summary.gpio_pins.length > 0) {
+      const pinText = summary.gpio_pins.slice(0, 12).map((p) => `${p.pin}${p.label ? `(${p.label})` : ""}`).join(", ");
+      box.appendChild(el("div", { class: "small", style: "margin-top:2px;" }, [
+        el("span", { class: "muted", text: `GPIO (${summary.gpio_pins.length}): ` }),
+        el("span", { class: "mono", text: pinText + (summary.gpio_pins.length > 12 ? " \u2026" : "") })
+      ]));
+    }
+  }
+  function renderSnapshots(snapshots) {
+    const list = document.getElementById("cubemxSnapshotList");
+    if (!list) return;
+    list.replaceChildren();
+    if (!Array.isArray(snapshots) || snapshots.length === 0) {
+      list.appendChild(el("div", { class: "muted small", text: "\u6682\u65E0\u5FEB\u7167\u3002\u6253\u5F00 CubeMX \u6216\u751F\u6210\u524D\u4F1A\u81EA\u52A8\u521B\u5EFA\u53EF\u6062\u590D\u526F\u672C\uFF08\u542B\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF09\u3002" }));
+      return;
+    }
+    if (!activeSnapshotId || !snapshots.some((s) => s.snapshot_id === activeSnapshotId)) {
+      activeSnapshotId = snapshots[0].snapshot_id;
+    }
+    for (const s of snapshots) {
+      const ts = new Date(s.created_at_ms).toLocaleString();
+      const isActive = s.snapshot_id === activeSnapshotId;
+      const row = el("div", { class: isActive ? "cubemx-snap-row is-active" : "cubemx-snap-row" }, [
+        el("div", { class: "cubemx-snap-meta" }, [
+          el("span", { class: "mono small", text: s.snapshot_id }),
+          el("span", { class: "muted small", text: `${ts} \xB7 ${s.file_count} \u6587\u4EF6` })
+        ]),
+        el("span", { class: "header-actions" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "\u5DEE\u5F02",
+            onclick: () => {
+              activeSnapshotId = s.snapshot_id;
+              renderSnapshots(snapshots);
+              void runCubeMxDiff(s.snapshot_id);
+            }
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-xs btn-danger",
+            text: "\u6062\u590D",
+            onclick: () => void runCubeMxRestore(s.snapshot_id)
+          })
+        ])
+      ]);
+      list.appendChild(row);
+    }
+  }
+  function renderDiff(diff) {
+    const box = document.getElementById("cubemxDiffBox");
+    if (!box) return;
+    box.replaceChildren();
+    if (!diff) {
+      box.hidden = true;
+      return;
+    }
+    const added = diff.added || [];
+    const modified = diff.modified || [];
+    const deleted = diff.deleted || [];
+    const hints = diff.init_hints || [];
+    box.hidden = false;
+    box.appendChild(el("div", { class: "small", style: "margin-bottom:4px;font-weight:600;" }, [
+      el("span", { text: `\u53D8\u66F4\u6E05\u5355 (+${added.length} / ~${modified.length} / -${deleted.length})` })
+    ]));
+    if (added.length === 0 && modified.length === 0 && deleted.length === 0) {
+      box.appendChild(el("div", { class: "muted small", text: "\u76F8\u5BF9\u5FEB\u7167\u65E0\u6587\u4EF6\u53D8\u66F4\u3002" }));
+      return;
+    }
+    const addSection = (title, cls, items2, clickable) => {
+      if (!items2.length) return;
+      box.appendChild(el("div", { class: `small ${cls}`, text: `${title} (${items2.length}):` }));
+      for (const it of items2.slice(0, 40)) {
+        if (clickable) {
+          box.appendChild(el("button", {
+            type: "button",
+            class: "cubemx-diff-link mono small",
+            text: it.rel_path,
+            onclick: () => {
+              $("cubemxDialog")?.close();
+              void openEditorFile(it.abs_path, 1, null, true);
+            }
+          }));
+        } else {
+          box.appendChild(el("div", { class: "mono small muted", text: it.rel_path }));
+        }
+      }
+    };
+    addSection("\u65B0\u589E", "sev-ok", added, true);
+    addSection("\u4FEE\u6539", "sev-warning", modified, true);
+    addSection("\u5220\u9664", "sev-error", deleted, false);
+    if (hints.length > 0) {
+      box.appendChild(el("div", { class: "small", style: "margin-top:6px;font-weight:600;", text: "\u5B9A\u4F4D\u751F\u6210\u4EE3\u7801 (GPIO / MX_*_Init):" }));
+      for (const h of hints.slice(0, 15)) {
+        box.appendChild(el("button", {
+          type: "button",
+          class: "cubemx-diff-link mono small",
+          text: `${h.rel_path}:${h.line}  ${h.symbol}`,
+          title: h.preview,
+          onclick: () => {
+            $("cubemxDialog")?.close();
+            void openEditorFile(h.abs_path, h.line, null, true);
+          }
+        }));
+      }
+    }
+  }
+  function renderUnsavedWarning() {
+    const box = document.getElementById("cubemxUnsavedBox");
+    const projPath = state.project?.project_path || "";
+    if (!box || !projPath) return;
+    const dirtyTabs = state.openTabs.filter((t2) => t2.kind !== "scope" && t2.dirty && isTabInBuildProject(t2.path, projPath));
+    if (dirtyTabs.length === 0) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.replaceChildren(
+      el("span", { class: "small", text: `\u68C0\u6D4B\u5230 ${dirtyTabs.length} \u4E2A\u672A\u4FDD\u5B58\u6587\u4EF6\uFF0C\u5EFA\u8BAE\u751F\u6210\u524D\u5148\u4FDD\u5B58\u3002` }),
+      el("button", {
+        type: "button",
+        class: "btn btn-xs",
+        text: "\u4FDD\u5B58\u5168\u90E8",
+        onclick: async () => {
+          await saveAllDirtyTabs((tab) => isTabInBuildProject(tab.path, projPath));
+          renderUnsavedWarning();
+        }
+      })
+    );
+  }
+  function renderToolStatus(data) {
+    const box = document.getElementById("cubemxToolStatus");
+    if (!box) return;
+    box.replaceChildren();
+    const tool = data?.cubemx_tool;
+    if (tool?.found) {
+      box.appendChild(el("div", { class: "small" }, [
+        el("span", { class: "sev-ok", text: "\u25CF STM32CubeMX: " }),
+        el("span", { class: "mono", text: tool.path || "" })
+      ]));
+      box.appendChild(el("div", { class: "muted small", text: tool.note || "" }));
+    } else {
+      box.appendChild(el("div", { class: "small sev-warning", text: "\u25CB \u672A\u68C0\u6D4B\u5230\u672C\u673A STM32CubeMX\uFF0C\u4ECD\u53EF\u6B63\u5E38\u6253\u5F00\u548C\u6784\u5EFA\u5DF2\u6709\u6E90\u7801\u3002" }));
+    }
+    if (data?.is_csolution) {
+      const ct = data.csolution_tools || {};
+      const statusParts = [
+        `csolution=${ct.csolution ? "OK" : "MISSING"}`,
+        `cbuild=${ct.cbuild ? "OK" : "MISSING"}`,
+        `cbridge=${ct.cbridge ? "OK" : "MISSING"}`
+      ];
+      box.appendChild(el("div", { class: "small mono muted", style: "margin-top:4px;", text: `CMSIS-Toolbox: ${statusParts.join(" \xB7 ")}` }));
+      const mp = state.project?.missing_packs || [];
+      if (mp.length > 0) {
+        box.appendChild(el("div", {
+          class: "small sev-error",
+          style: "margin-top:2px;",
+          text: `\u7F3A\u5931 Pack: ${mp.map((p) => `${p.vendor}::${p.name}${p.version ? `@${p.version}` : ""}`).join(", ")}`
+        }));
+      }
+    }
+  }
+  async function refreshCubeMxStatus() {
+    const projPath = state.project?.project_path;
+    if (!projPath) return;
+    const target = state.activeTarget?.name || void 0;
+    const boundIoc = getSavedIocBinding(projPath, target);
+    const exeInput = document.getElementById("cubemxExeInput");
+    const { json } = await api("/api/project/cubemx/status", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: projPath,
+        target,
+        bound_ioc: boundIoc || void 0,
+        cubemx_path: exeInput?.value.trim() || void 0
+      })
+    });
+    if (!json.ok) {
+      setMsg(`\u83B7\u53D6 CubeMX \u72B6\u6001\u5931\u8D25: ${json.error?.message || "unknown"}`, true);
+      return;
+    }
+    lastStatus = json.data;
+    const sel = document.getElementById("cubemxIocSelect");
+    if (sel) {
+      sel.replaceChildren();
+      const list = [...json.data.ioc_candidates || []];
+      if (json.data.selected_ioc && !list.some((p) => normalizePathKey(p) === normalizePathKey(json.data.selected_ioc))) {
+        list.unshift(json.data.selected_ioc);
+      }
+      if (list.length === 0) {
+        sel.appendChild(el("option", { value: "", text: "(\u672A\u53D1\u73B0 .ioc \u6587\u4EF6\uFF0C\u53EF\u70B9\u51FB\u6D4F\u89C8)" }));
+      } else {
+        for (const p of list) {
+          const name = p.split(/[\\/]/).pop() || p;
+          sel.appendChild(el("option", { value: p, text: name, title: p }));
+        }
+        if (json.data.selected_ioc) sel.value = json.data.selected_ioc;
+      }
+    }
+    const genBtn = document.getElementById("cubemxCsolutionGenBtn");
+    if (genBtn) genBtn.hidden = !json.data.is_csolution;
+    renderToolStatus(json.data);
+    renderIocSummary(json.data.ioc_summary);
+    renderSnapshots(json.data.snapshots || []);
+    renderUnsavedWarning();
+  }
+  function selectedIocPath() {
+    const sel = document.getElementById("cubemxIocSelect");
+    return sel?.value.trim() || "";
+  }
+  function autoSnapshotEnabled() {
+    const chk = document.getElementById("cubemxAutoSnapChk");
+    return chk ? chk.checked : true;
+  }
+  function applyRefreshedProject(project) {
+    if (!project) return;
+    const curName = state.activeTarget?.name;
+    state.project = project;
+    state.activeTarget = (project.targets || []).find((t2) => t2.name === curName) || project.targets?.[0] || null;
+    renderProjectTree();
+    indexCppProject(true);
+  }
+  async function runCubeMxOpen(mode) {
+    const projPath = state.project?.project_path;
+    if (!projPath) return;
+    const iocPath = selectedIocPath();
+    if (mode === "gui" && !iocPath) {
+      setMsg("\u8BF7\u5148\u9009\u62E9\u6216\u6D4F\u89C8\u4E00\u4E2A .ioc \u6587\u4EF6\u3002", true);
+      return;
+    }
+    const exeInput = document.getElementById("cubemxExeInput");
+    setMsg(mode === "gui" ? "\u6B63\u5728\u521B\u5EFA\u5FEB\u7167\u5E76\u542F\u52A8 STM32CubeMX\u2026" : "\u6B63\u5728\u8FD0\u884C csolution run -g CubeMX\u2026");
+    const { json } = await api("/api/project/cubemx/open", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: projPath,
+        target: state.activeTarget?.name || void 0,
+        ioc_path: iocPath || void 0,
+        cubemx_path: exeInput?.value.trim() || void 0,
+        create_snapshot: autoSnapshotEnabled(),
+        mode
+      })
+    });
+    if (!json.ok) {
+      setMsg(json.error?.message || "\u542F\u52A8\u5931\u8D25", true);
+      return;
+    }
+    if (json.data?.snapshot?.snapshot_id) {
+      activeSnapshotId = json.data.snapshot.snapshot_id;
+    }
+    if (mode === "csolution_generator") {
+      const gr = json.data?.generator_result;
+      setStagePill("cubemxStageGen", gr?.succeeded ? "ok" : "err", gr?.succeeded ? "\u751F\u6210: \u5B8C\u6210" : "\u751F\u6210: \u5931\u8D25");
+      setMsg(gr?.log?.slice(0, 400) || (gr?.succeeded ? "CubeMX Generator \u6267\u884C\u5B8C\u6210\u3002" : "CubeMX Generator \u5931\u8D25\u3002"), !gr?.succeeded);
+    } else {
+      setMsg(`\u5DF2\u542F\u52A8 STM32CubeMX (PID ${json.data?.pid ?? "?"})\u3002\u4FDD\u5B58\u751F\u6210\u540E\u70B9\u51FB\u201C\u68C0\u67E5\u53D8\u66F4\u5E76\u5237\u65B0\u5DE5\u7A0B\u201D\u3002`);
+      logEvent(`Launched STM32CubeMX for ${iocPath} (PID ${json.data?.pid ?? "?"})`, "ok");
+    }
+    await refreshCubeMxStatus();
+  }
+  async function runCubeMxGenerate(mode) {
+    const projPath = state.project?.project_path;
+    if (!projPath) return;
+    const iocPath = selectedIocPath();
+    if (mode === "cli" && !iocPath) {
+      setMsg("\u8BF7\u5148\u9009\u62E9\u6216\u6D4F\u89C8\u4E00\u4E2A .ioc \u6587\u4EF6\u3002", true);
+      return;
+    }
+    const exeInput = document.getElementById("cubemxExeInput");
+    setStagePill("cubemxStageGen", "warn", "\u751F\u6210: \u8FDB\u884C\u4E2D");
+    setStagePill("cubemxStageImport", "idle", "\u5BFC\u5165: \u7B49\u5F85");
+    setStagePill("cubemxStageBuild", "idle", "\u7F16\u8BD1: \u7B49\u5F85");
+    setMsg("\u6B63\u5728\u5907\u4EFD\u5FEB\u7167\u5E76\u6267\u884C\u4EE3\u7801\u751F\u6210\u2026");
+    const { json } = await api("/api/project/cubemx/generate", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: projPath,
+        target: state.activeTarget?.name || void 0,
+        ioc_path: iocPath || void 0,
+        cubemx_path: exeInput?.value.trim() || void 0,
+        create_snapshot: autoSnapshotEnabled(),
+        mode
+      })
+    });
+    if (!json.ok) {
+      setStagePill("cubemxStageGen", "err", "\u751F\u6210: \u5931\u8D25");
+      setMsg(json.error?.message || "\u4EE3\u7801\u751F\u6210\u5931\u8D25", true);
+      return;
+    }
+    const d = json.data || {};
+    if (d.snapshot?.snapshot_id) activeSnapshotId = d.snapshot.snapshot_id;
+    setStagePill("cubemxStageGen", d.generate?.ok ? "ok" : "err", d.generate?.ok ? "\u751F\u6210: \u6210\u529F" : "\u751F\u6210: \u5931\u8D25");
+    setStagePill("cubemxStageImport", d.import?.ok ? "ok" : "err", d.import?.ok ? "\u5BFC\u5165: \u6210\u529F" : "\u5BFC\u5165: \u5931\u8D25");
+    if (d.import?.project) applyRefreshedProject(d.import.project);
+    if (d.diff) renderDiff(d.diff);
+    void checkExternalChanges();
+    setMsg(
+      d.generate?.ok ? `${d.generate.summary || "\u751F\u6210\u5B8C\u6210"}\u3002\u53EF\u70B9\u51FB\u201C\u539F\u6784\u5EFA\u94FE\u7F16\u8BD1\u9A8C\u8BC1\u201D\u3002` : `\u751F\u6210\u5931\u8D25: ${d.generate?.summary || "\u8BF7\u68C0\u67E5\u65E5\u5FD7"}${d.generate?.log ? `
+${d.generate.log.slice(0, 300)}` : ""}`,
+      !d.generate?.ok
+    );
+    await refreshCubeMxStatus();
+  }
+  async function runCubeMxDiff(snapshotId) {
+    const projPath = state.project?.project_path;
+    const sid = snapshotId || activeSnapshotId;
+    if (!projPath || !sid) {
+      setMsg("\u6682\u65E0\u53EF\u6BD4\u8F83\u7684\u5FEB\u7167\u3002", true);
+      return;
+    }
+    const { json } = await api("/api/project/cubemx/diff", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: projPath,
+        snapshot_id: sid,
+        target: state.activeTarget?.name || void 0
+      })
+    });
+    if (!json.ok) {
+      setMsg(`\u5DEE\u5F02\u68C0\u67E5\u5931\u8D25: ${json.error?.message || "unknown"}`, true);
+      return;
+    }
+    renderDiff(json.data?.diff);
+    if (json.data?.project) {
+      applyRefreshedProject(json.data.project);
+      setStagePill("cubemxStageImport", "ok", "\u5BFC\u5165: \u5DF2\u5237\u65B0");
+    }
+    void checkExternalChanges();
+    setMsg("\u5DF2\u5237\u65B0\u5DE5\u7A0B\u6811\u3001C/C++ \u7D22\u5F15\u5E76\u68C0\u6D4B\u5916\u90E8\u53D8\u66F4\u3002");
+  }
+  async function runCubeMxRestore(snapshotId) {
+    const projPath = state.project?.project_path;
+    if (!projPath) return;
+    if (!window.confirm(`\u786E\u5B9A\u6062\u590D\u5230\u5FEB\u7167 ${snapshotId}\uFF1F
+\u5C06\u8FD8\u539F\u5DF2\u4FEE\u6539/\u5220\u9664\u7684\u6587\u4EF6\uFF08\u542B\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF09\uFF0C\u5E76\u5220\u9664\u5FEB\u7167\u540E\u65B0\u589E\u7684\u6587\u4EF6\u3002`)) {
+      return;
+    }
+    const { json } = await api("/api/project/cubemx/restore", {
+      method: "POST",
+      body: JSON.stringify({
+        project_path: projPath,
+        snapshot_id: snapshotId,
+        target: state.activeTarget?.name || void 0
+      })
+    });
+    if (!json.ok) {
+      setMsg(`\u6062\u590D\u5FEB\u7167\u5931\u8D25: ${json.error?.message || "unknown"}`, true);
+      return;
+    }
+    const rep = json.data?.restore;
+    if (json.data?.project) applyRefreshedProject(json.data.project);
+    for (const tab of state.openTabs) {
+      if (tab.kind !== "scope" && isTabInBuildProject(tab.path, projPath)) {
+        void reloadTabFromDisk(tab);
+      }
+    }
+    const diffBox = document.getElementById("cubemxDiffBox");
+    if (diffBox) diffBox.hidden = true;
+    setMsg(`\u5DF2\u6062\u590D ${rep?.restored_count ?? 0} \u4E2A\u6587\u4EF6\uFF0C\u79FB\u9664 ${rep?.removed_added_count ?? 0} \u4E2A\u65B0\u589E\u6587\u4EF6\u3002`);
+    logEvent(`Restored CubeMX snapshot ${snapshotId}`, "ok");
+    await refreshCubeMxStatus();
+  }
+  async function openCubeMxDialog() {
+    if (!state.project?.project_path) {
+      logEvent("\u8BF7\u5148\u6253\u5F00\u4E00\u4E2A\u5DE5\u7A0B\u3002", "error");
+      return;
+    }
+    setMsg("");
+    setStagePill("cubemxStageGen", "idle", "\u751F\u6210: \u2014");
+    setStagePill("cubemxStageImport", "idle", "\u5BFC\u5165: \u2014");
+    setStagePill("cubemxStageBuild", "idle", "\u7F16\u8BD1: \u2014");
+    const diffBox = document.getElementById("cubemxDiffBox");
+    if (diffBox) diffBox.hidden = true;
+    $("cubemxDialog")?.showModal();
+    await refreshCubeMxStatus();
+  }
+  function initCubeMxEvents() {
+    document.getElementById("cubemxBtn")?.addEventListener("click", () => void openCubeMxDialog());
+    document.getElementById("cubemxIocSelect")?.addEventListener("change", () => {
+      const projPath = state.project?.project_path;
+      const ioc = selectedIocPath();
+      if (projPath) {
+        setSavedIocBinding(projPath, state.activeTarget?.name, ioc);
+      }
+      void refreshCubeMxStatus();
+    });
+    document.getElementById("cubemxBrowseIocBtn")?.addEventListener("click", async () => {
+      const { json } = await api("/api/dialog/open", {
+        method: "POST",
+        body: JSON.stringify({
+          kind: "ioc",
+          initial_dir: lastStatus?.project_root || state.project?.base_dir || void 0
+        })
+      });
+      if (!json.ok || json.data?.cancelled || !json.data?.path) return;
+      const projPath = state.project?.project_path;
+      if (projPath) {
+        setSavedIocBinding(projPath, state.activeTarget?.name, json.data.path);
+      }
+      await refreshCubeMxStatus();
+    });
+    document.getElementById("cubemxOpenGuiBtn")?.addEventListener("click", () => void runCubeMxOpen("gui"));
+    document.getElementById("cubemxCliGenBtn")?.addEventListener("click", () => void runCubeMxGenerate("cli"));
+    document.getElementById("cubemxCsolutionGenBtn")?.addEventListener("click", () => void runCubeMxGenerate("csolution_generator"));
+    document.getElementById("cubemxCheckDiffBtn")?.addEventListener("click", () => void runCubeMxDiff());
+    document.getElementById("cubemxBuildBtn")?.addEventListener("click", () => {
+      $("cubemxDialog")?.close();
+      void requestBuild(false, "build");
+    });
+    document.getElementById("cubemxRefreshBtn")?.addEventListener("click", () => void refreshCubeMxStatus());
+    document.getElementById("cubemxCloseBtn")?.addEventListener("click", () => {
+      $("cubemxDialog")?.close();
+    });
+  }
+
   // src/project/project.ts
   function isKeilProject() {
     return Boolean(state.project?.project_path?.toLowerCase?.().endsWith(".uvprojx"));
@@ -9747,10 +10243,37 @@ ${c.author} \xB7 ${c.relative_time}`,
       meta.textContent = "\u672A\u627E\u5230\u76EE\u6807\u3002";
       return;
     }
-    meta.replaceChildren(
-      el("div", { text: `Device: ${t2.device || "unknown"}` }),
+    const kindLabel = state.project?.kind === "cmsis_solution" ? "CMSIS Solution" : state.project?.kind === "native_cmake" ? "CMake" : "Keil5";
+    const metaNodes = [
+      el("div", { text: `${kindLabel} \xB7 Device: ${t2.device || "unknown"}${t2.compiler ? ` \xB7 ${t2.compiler}` : ""}` }),
       el("div", { text: `Files: ${t2.files?.length || 0} \xB7 Defines: ${t2.defines?.length || 0}` })
-    );
+    ];
+    const iocs = state.project?.ioc_candidates || [];
+    if (iocs.length > 0) {
+      const firstIocName = iocs[0].split(/[\\/]/).pop() || iocs[0];
+      metaNodes.push(el("button", {
+        type: "button",
+        class: "meta-ioc-link mono",
+        text: `CubeMX: ${firstIocName}${iocs.length > 1 ? ` (+${iocs.length - 1})` : ""}`,
+        title: iocs.join("\n"),
+        onclick: () => void openCubeMxDialog()
+      }));
+    }
+    const missingPacks = state.project?.missing_packs || [];
+    if (missingPacks.length > 0) {
+      metaNodes.push(el("div", {
+        class: "small sev-error",
+        text: `\u7F3A\u5931 Pack: ${missingPacks.map((p) => `${p.vendor}::${p.name}`).join(", ")}`
+      }));
+    }
+    const missingTools = state.project?.missing_tools || [];
+    if (missingTools.length > 0) {
+      metaNodes.push(el("div", {
+        class: "small sev-warning",
+        text: `\u7F3A\u5931\u5DE5\u5177: ${missingTools.join(", ")}`
+      }));
+    }
+    meta.replaceChildren(...metaNodes);
     const groups = /* @__PURE__ */ new Map();
     for (const g of t2.groups || []) {
       if (g && !groups.has(g)) groups.set(g, []);
@@ -13387,6 +13910,7 @@ ${json.data.connect_prompt || ""}`;
       { id: "project.options", category: "Project", title: "Options for Target\u2026", shortcut: "Alt+F7", run: () => openTargetOptions() },
       { id: "project.newGroup", category: "Project", title: "New Project Group\u2026", run: () => openAddGroupDialog() },
       { id: "project.addFile", category: "Project", title: "Add File to Group\u2026", run: () => openAddFileDialog(void 0, true) },
+      { id: "project.cubemx", category: "Project", title: "STM32CubeMX \u914D\u7F6E\u8054\u52A8\u2026", run: () => openCubeMxDialog() },
       { id: "project.migrateCmake", category: "Project", title: "Migrate Keil \u2192 CMake\u2026", run: () => openMigrateWizard() },
       { id: "git.newBranch", category: "Git", title: "New Branch\u2026", run: () => openCreateBranchDialog() },
       { id: "packs.install", category: "Packs", title: "Install CMSIS Pack\u2026", run: () => openPackInstallDialog("") },
@@ -13812,6 +14336,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     initTreeEvents();
     initGitEvents();
     initPacksEvents();
+    initCubeMxEvents();
     initMigrateEvents();
     initTraceEvents();
     initDebugEvents();

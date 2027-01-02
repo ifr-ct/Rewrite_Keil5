@@ -34,6 +34,7 @@ import {
 import { openCreateBranchDialog } from "../project/git";
 import { openPackInstallDialog } from "../project/packs";
 import { openMigrateWizard } from "../project/migrate";
+import { openCubeMxDialog } from "../project/cubemx";
 import { openTargetOptions } from "../project/options";
 import { openDriverSetup, refreshProbeDropdowns } from "../project/driverSetup";
 import { createTerminal, focusActiveTerminalInput, openTerminalTab, splitActiveTerminal } from "../terminal/terminal";
@@ -121,6 +122,7 @@ export function registerAllCommands(): void {
     { id: "project.options", category: "Project", title: "Options for Target…", shortcut: "Alt+F7", run: () => openTargetOptions() },
     { id: "project.newGroup", category: "Project", title: "New Project Group…", run: () => openAddGroupDialog() },
     { id: "project.addFile", category: "Project", title: "Add File to Group…", run: () => openAddFileDialog(undefined, true) },
+    { id: "project.cubemx", category: "Project", title: "STM32CubeMX 配置联动…", run: () => openCubeMxDialog() },
     { id: "project.migrateCmake", category: "Project", title: "Migrate Keil → CMake…", run: () => openMigrateWizard() },
     { id: "git.newBranch", category: "Git", title: "New Branch…", run: () => openCreateBranchDialog() },
     { id: "packs.install", category: "Packs", title: "Install CMSIS Pack…", run: () => openPackInstallDialog("") },

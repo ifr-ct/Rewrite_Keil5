@@ -341,13 +341,8 @@ impl UiState {
         }
         let p = PathBuf::from(project_path);
         let tgt_owned = target.map(|s| s.to_string());
-        let is_uvprojx = project_path.to_ascii_lowercase().ends_with(".uvprojx");
         let model = tokio::task::spawn_blocking(move || {
-            if is_uvprojx {
-                mcu_project::inspect_uvprojx(&p, tgt_owned.as_deref())
-            } else {
-                mcu_project::inspect_cmake(&p, tgt_owned.as_deref())
-            }
+            mcu_project::inspect_project(&p, tgt_owned.as_deref())
         })
         .await
         .map_err(|e| McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, e.to_string(), false, "Retry indexing."))??;
@@ -825,6 +820,16 @@ fn check_tool_path(name: &str) -> String {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "MISSING".into());
     }
+    if name == "STM32CubeMX" {
+        return mcu_project::find_cubemx_executable(None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
+    if matches!(name, "csolution" | "cbuild" | "cbridge" | "cpackget") {
+        return mcu_project::find_cmsis_tool(name, None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
     let key = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&key) {
         let exe = dir.join(format!("{name}.exe"));
@@ -953,6 +958,10 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             | "/api/project/build"
             | "/api/project/build/start"
             | "/api/project/build/cancel"
+            | "/api/project/cubemx/snapshot"
+            | "/api/project/cubemx/open"
+            | "/api/project/cubemx/generate"
+            | "/api/project/cubemx/restore"
             | "/api/live/open"
             | "/api/live/close"
             | "/api/live/tune"
@@ -1003,7 +1012,21 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
     match (method.as_str(), path) {
         ("GET", "/api/doctor") => {
             let mut tools = serde_json::Map::new();
-            for tool in ["rustc", "cargo", "cmake", "ninja", "arm-none-eabi-gcc", "clangd", "openocd", "probe-rs", "UV4"] {
+            for tool in [
+                "rustc",
+                "cargo",
+                "cmake",
+                "ninja",
+                "arm-none-eabi-gcc",
+                "clangd",
+                "openocd",
+                "probe-rs",
+                "UV4",
+                "STM32CubeMX",
+                "csolution",
+                "cbuild",
+                "cbridge",
+            ] {
                 tools.insert(tool.into(), Value::String(check_tool_path(tool)));
             }
             let probes = mcu_probe::list_all_probes();
@@ -1225,6 +1248,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 "file" => "file",
                 "folder" => "folder",
                 "elf" => "elf",
+                "ioc" => "ioc",
                 "pack" => "pack",
                 "icon_theme" => "icon_theme",
                 _ => "project",
@@ -1288,11 +1312,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
             };
             let p = Path::new(&req.path);
-            let res = if req.path.to_ascii_lowercase().ends_with(".uvprojx") {
-                mcu_project::inspect_uvprojx(p, req.target.as_deref())
-            } else {
-                mcu_project::inspect_cmake(p, req.target.as_deref())
-            };
+            let res = mcu_project::inspect_project(p, req.target.as_deref());
             match res {
                 Ok(mut model) => {
                     let store = mcu_project::BuildStore::open(&state.workspace_root);
@@ -2272,8 +2292,17 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             let tool = req.tool.map(PathBuf::from);
             let target = req.target;
             let trusted = req.trusted;
+            let is_keil = req.path.to_ascii_lowercase().ends_with(".uvprojx");
+            let is_csolution = mcu_project::is_csolution_path(&proj);
             let res = tokio::task::spawn_blocking(move || {
-                mcu_project::build_uvprojx(&ws, &proj, target.as_deref(), tool.as_deref(), trusted)
+                if is_keil {
+                    mcu_project::build_uvprojx(&ws, &proj, target.as_deref(), tool.as_deref(), trusted)
+                } else if is_csolution {
+                    mcu_project::build_csolution(&ws, &proj, target.as_deref(), tool.as_deref(), BuildMode::Build, trusted)
+                } else {
+                    let preset = target.unwrap_or_else(|| "Debug".into());
+                    mcu_project::build_cmake(&ws, &proj, &preset, tool.as_deref(), BuildMode::Build, trusted)
+                }
             })
             .await
             .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::Build, e.to_string(), false, "Retry build.")));
@@ -2300,6 +2329,21 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             let tool = req.tool.map(PathBuf::from);
             let build_mode = BuildMode::parse(req.mode.as_deref());
             let is_keil = req.path.to_ascii_lowercase().ends_with(".uvprojx");
+            let is_csolution = mcu_project::is_csolution_path(&proj);
+            if is_csolution {
+                let ws = state.workspace_root.clone();
+                let ctx = req.target;
+                let trusted = req.trusted;
+                let res = tokio::task::spawn_blocking(move || {
+                    mcu_project::build_csolution(&ws, &proj, ctx.as_deref(), tool.as_deref(), build_mode, trusted)
+                })
+                .await
+                .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::Build, e.to_string(), false, "Retry build.")));
+                return match res {
+                    Ok(rec) => write_json(&mut stream, 200, &json!({ "ok": true, "data": { "completed": true, "record": rec } })).await,
+                    Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+                };
+            }
             if !is_keil {
                 let ws = state.workspace_root.clone();
                 let preset = req.target.unwrap_or_else(|| "Debug".into());
@@ -2478,6 +2522,417 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                 "ok": true,
                 "data": { "job_id": jid, "cancelled": true }
             })).await
+        }
+        ("POST", "/api/project/cubemx/status") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                bound_ioc: Option<String>,
+                #[serde(default)]
+                cubemx_path: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            state.add_allowed_root(&proj_root).await;
+            let override_path = req.cubemx_path.as_deref().filter(|s| !s.trim().is_empty()).map(Path::new);
+            let cubemx_tool = mcu_project::inspect_cubemx_tool(override_path);
+            let ioc_candidates = mcu_project::discover_ioc_files(&safe_proj);
+            let bound_safe = if let Some(b) = req.bound_ioc.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                state
+                    .is_path_allowed(Path::new(b))
+                    .await
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+            } else {
+                None
+            };
+            let selected_ioc = bound_safe.or_else(|| ioc_candidates.first().cloned());
+            let ioc_summary = selected_ioc
+                .as_deref()
+                .and_then(|p| mcu_project::parse_ioc_summary(Path::new(p)).ok());
+            let snapshots = mcu_project::list_project_snapshots(
+                &mcu_project::default_snapshot_store_dir(),
+                &proj_root,
+            );
+            let is_csolution = mcu_project::is_csolution_path(&safe_proj);
+            let csolution_tools = mcu_project::inspect_cmsis_tools();
+            let has_cubemx_generator = if is_csolution {
+                mcu_project::inspect_csolution(&safe_proj, req.target.as_deref())
+                    .ok()
+                    .is_some_and(|m| {
+                        m.targets.iter().any(|t| {
+                            t.generators.iter().any(|g| g.eq_ignore_ascii_case("cubemx"))
+                                || !t.cgen_files.is_empty()
+                        })
+                    })
+            } else {
+                false
+            };
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": {
+                    "cubemx_tool": cubemx_tool,
+                    "project_root": proj_root.to_string_lossy(),
+                    "ioc_candidates": ioc_candidates,
+                    "selected_ioc": selected_ioc,
+                    "ioc_summary": ioc_summary,
+                    "snapshots": snapshots,
+                    "is_csolution": is_csolution,
+                    "csolution_tools": csolution_tools,
+                    "has_cubemx_generator": has_cubemx_generator,
+                }
+            })).await
+        }
+        ("POST", "/api/project/cubemx/snapshot") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                ioc_path: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            let proj_str = req.project_path;
+            let tgt = req.target;
+            let ioc = req.ioc_path;
+            let res = tokio::task::spawn_blocking(move || {
+                mcu_project::create_project_snapshot(
+                    &mcu_project::default_snapshot_store_dir(),
+                    &proj_root,
+                    &proj_str,
+                    tgt.as_deref(),
+                    ioc.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, e.to_string(), false, "Retry snapshot.")));
+            match res {
+                Ok(snap) => write_json(&mut stream, 200, &json!({ "ok": true, "data": snap })).await,
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("POST", "/api/project/cubemx/open") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                ioc_path: Option<String>,
+                #[serde(default)]
+                cubemx_path: Option<String>,
+                #[serde(default = "default_true")]
+                create_snapshot: bool,
+                #[serde(default)]
+                mode: Option<String>,
+            }
+            fn default_true() -> bool { true }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            let snapshot = if req.create_snapshot {
+                let pr = proj_root.clone();
+                let ps = req.project_path.clone();
+                let tg = req.target.clone();
+                let ip = req.ioc_path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    mcu_project::create_project_snapshot(
+                        &mcu_project::default_snapshot_store_dir(),
+                        &pr,
+                        &ps,
+                        tg.as_deref(),
+                        ip.as_deref(),
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(s)) => Some(s),
+                    Ok(Err(e)) => return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+                    Err(e) => return write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": e.to_string() } })).await,
+                }
+            } else {
+                None
+            };
+            if req.mode.as_deref() == Some("csolution_generator") {
+                let p = safe_proj.clone();
+                let tg = req.target.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    mcu_project::run_csolution_generator(&p, tg.as_deref(), "CubeMX", None)
+                })
+                .await
+                .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::Build, e.to_string(), false, "Retry generator.")));
+                return match res {
+                    Ok(gen_res) => {
+                        state.cpp_index_cache.lock().await.clear();
+                        write_json(&mut stream, 200, &json!({
+                            "ok": true,
+                            "data": {
+                                "launched": gen_res.succeeded,
+                                "pid": null,
+                                "snapshot": snapshot,
+                                "mode": "csolution_generator",
+                                "generator_result": gen_res,
+                            }
+                        })).await
+                    }
+                    Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+                };
+            }
+            let Some(ioc_raw) = req.ioc_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "code": "INVALID_INPUT", "message": "未选择 .ioc 配置文件。" } })).await;
+            };
+            let Some(safe_ioc) = state.is_path_allowed(Path::new(ioc_raw)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": ".ioc path is outside allowed project roots." } })).await;
+            };
+            let override_path = req.cubemx_path.as_deref().filter(|s| !s.trim().is_empty()).map(Path::new);
+            let Some(exe) = mcu_project::find_cubemx_executable(override_path) else {
+                return write_json(&mut stream, 404, &json!({ "ok": false, "error": { "code": "NOT_FOUND", "message": "未检测到本机 STM32CubeMX，仍可正常打开和构建已有源码。" } })).await;
+            };
+            match mcu_project::launch_cubemx_gui(&exe, &safe_ioc) {
+                Ok(pid) => write_json(&mut stream, 200, &json!({
+                    "ok": true,
+                    "data": {
+                        "launched": true,
+                        "pid": pid,
+                        "snapshot": snapshot,
+                        "mode": "gui",
+                    }
+                })).await,
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("POST", "/api/project/cubemx/generate") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                #[serde(default)]
+                target: Option<String>,
+                #[serde(default)]
+                ioc_path: Option<String>,
+                #[serde(default)]
+                cubemx_path: Option<String>,
+                #[serde(default = "default_true")]
+                create_snapshot: bool,
+                #[serde(default)]
+                mode: Option<String>,
+            }
+            fn default_true() -> bool { true }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            let store_dir = mcu_project::default_snapshot_store_dir();
+            let snapshot = if req.create_snapshot {
+                let sd = store_dir.clone();
+                let pr = proj_root.clone();
+                let ps = req.project_path.clone();
+                let tg = req.target.clone();
+                let ip = req.ioc_path.clone();
+                match tokio::task::spawn_blocking(move || {
+                    mcu_project::create_project_snapshot(&sd, &pr, &ps, tg.as_deref(), ip.as_deref())
+                })
+                .await
+                {
+                    Ok(Ok(s)) => Some(s),
+                    Ok(Err(e)) => return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+                    Err(e) => return write_json(&mut stream, 500, &json!({ "ok": false, "error": { "message": e.to_string() } })).await,
+                }
+            } else {
+                None
+            };
+
+            let gen_outcome = if req.mode.as_deref() == Some("csolution_generator") {
+                let p = safe_proj.clone();
+                let tg = req.target.clone();
+                match tokio::task::spawn_blocking(move || {
+                    mcu_project::run_csolution_generator(&p, tg.as_deref(), "CubeMX", None)
+                })
+                .await
+                {
+                    Ok(Ok(r)) => json!({
+                        "ok": r.succeeded,
+                        "exit_code": r.exit_code,
+                        "duration_ms": 0,
+                        "summary": if r.succeeded { "CMSIS CubeMX generator completed" } else { "CMSIS CubeMX generator failed" },
+                        "log": r.log,
+                        "cgen_files": r.cgen_files,
+                    }),
+                    Ok(Err(e)) => json!({
+                        "ok": false,
+                        "exit_code": null,
+                        "duration_ms": 0,
+                        "summary": e.message,
+                        "log": "",
+                    }),
+                    Err(e) => json!({
+                        "ok": false,
+                        "exit_code": null,
+                        "duration_ms": 0,
+                        "summary": e.to_string(),
+                        "log": "",
+                    }),
+                }
+            } else {
+                let Some(ioc_raw) = req.ioc_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "code": "INVALID_INPUT", "message": "未选择 .ioc 配置文件。" } })).await;
+                };
+                let Some(safe_ioc) = state.is_path_allowed(Path::new(ioc_raw)).await else {
+                    return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": ".ioc path is outside allowed project roots." } })).await;
+                };
+                let override_path = req.cubemx_path.as_deref().filter(|s| !s.trim().is_empty()).map(Path::new);
+                let Some(exe) = mcu_project::find_cubemx_executable(override_path) else {
+                    return write_json(&mut stream, 404, &json!({ "ok": false, "error": { "code": "NOT_FOUND", "message": "未检测到本机 STM32CubeMX。" } })).await;
+                };
+                match tokio::task::spawn_blocking(move || mcu_project::generate_cubemx_cli(&exe, &safe_ioc, 120)).await {
+                    Ok(Ok(r)) => json!({
+                        "ok": r.succeeded,
+                        "exit_code": r.exit_code,
+                        "duration_ms": r.duration_ms,
+                        "summary": r.summary,
+                        "log": format!("{}\n{}", r.stdout, r.stderr).trim().to_string(),
+                    }),
+                    Ok(Err(e)) => json!({
+                        "ok": false,
+                        "exit_code": null,
+                        "duration_ms": 0,
+                        "summary": e.message,
+                        "log": "",
+                    }),
+                    Err(e) => json!({
+                        "ok": false,
+                        "exit_code": null,
+                        "duration_ms": 0,
+                        "summary": e.to_string(),
+                        "log": "",
+                    }),
+                }
+            };
+
+            let diff = if let Some(ref snap) = snapshot {
+                let sd = store_dir.clone();
+                let pr = proj_root.clone();
+                let sid = snap.snapshot_id.clone();
+                tokio::task::spawn_blocking(move || mcu_project::diff_project_snapshot(&sd, &pr, &sid))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+            } else {
+                None
+            };
+
+            state.cpp_index_cache.lock().await.clear();
+            let import_res = {
+                let p = safe_proj.clone();
+                let tg = req.target.clone();
+                tokio::task::spawn_blocking(move || mcu_project::inspect_project(&p, tg.as_deref()))
+                    .await
+                    .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, e.to_string(), false, "")))
+            };
+            let import_json = match import_res {
+                Ok(model) => {
+                    state.add_allowed_root(Path::new(&model.base_dir)).await;
+                    json!({ "ok": true, "error": null, "project": model })
+                }
+                Err(e) => json!({ "ok": false, "error": e.message, "project": null }),
+            };
+
+            write_json(&mut stream, 200, &json!({
+                "ok": true,
+                "data": {
+                    "snapshot": snapshot,
+                    "generate": gen_outcome,
+                    "import": import_json,
+                    "diff": diff,
+                }
+            })).await
+        }
+        ("POST", "/api/project/cubemx/diff") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                snapshot_id: String,
+                #[serde(default)]
+                target: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            let sid = req.snapshot_id;
+            let diff_res = tokio::task::spawn_blocking(move || {
+                mcu_project::diff_project_snapshot(&mcu_project::default_snapshot_store_dir(), &proj_root, &sid)
+            })
+            .await
+            .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, e.to_string(), false, "")));
+            match diff_res {
+                Ok(diff) => {
+                    state.cpp_index_cache.lock().await.clear();
+                    let project = mcu_project::inspect_project(&safe_proj, req.target.as_deref()).ok();
+                    write_json(&mut stream, 200, &json!({
+                        "ok": true,
+                        "data": { "diff": diff, "project": project }
+                    })).await
+                }
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
+        }
+        ("POST", "/api/project/cubemx/restore") => {
+            #[derive(Deserialize)]
+            struct Req {
+                project_path: String,
+                snapshot_id: String,
+                #[serde(default)]
+                target: Option<String>,
+            }
+            let Ok(req) = serde_json::from_slice::<Req>(&body) else {
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON" } })).await;
+            };
+            let Some(safe_proj) = state.is_path_allowed(Path::new(&req.project_path)).await else {
+                return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside allowed project roots." } })).await;
+            };
+            let proj_root = mcu_project::resolve_cubemx_project_root(&safe_proj);
+            let sid = req.snapshot_id;
+            let res = tokio::task::spawn_blocking(move || {
+                mcu_project::restore_project_snapshot(&mcu_project::default_snapshot_store_dir(), &proj_root, &sid)
+            })
+            .await
+            .unwrap_or_else(|e| Err(McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, e.to_string(), false, "")));
+            match res {
+                Ok(restore) => {
+                    state.cpp_index_cache.lock().await.clear();
+                    let project = mcu_project::inspect_project(&safe_proj, req.target.as_deref()).ok();
+                    write_json(&mut stream, 200, &json!({
+                        "ok": true,
+                        "data": { "restore": restore, "project": project }
+                    })).await
+                }
+                Err(e) => write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
+            }
         }
         ("GET", "/api/project/build/status") => {
             let Some(job_id) = query_param(query, "job_id") else {
@@ -2807,13 +3262,8 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
                     .collect();
                 let p_clone = safe_proj.clone();
                 let tgt_clone = req.target.clone();
-                let is_uvprojx = p_clone.to_string_lossy().to_ascii_lowercase().ends_with(".uvprojx");
                 if let Ok(model) = tokio::task::spawn_blocking(move || {
-                    if is_uvprojx {
-                        mcu_project::inspect_uvprojx(&p_clone, tgt_clone.as_deref())
-                    } else {
-                        mcu_project::inspect_cmake(&p_clone, tgt_clone.as_deref())
-                    }
+                    mcu_project::inspect_project(&p_clone, tgt_clone.as_deref())
                 })
                 .await
                 .unwrap_or_else(|_| Err(McuError::new(ErrorCode::Internal, FailureStage::ProjectInspect, "join failed", false, "")))
@@ -4066,12 +4516,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             let Some(safe_proj) = state.is_write_allowed(Path::new(&req.project_path)).await else {
                 return write_json(&mut stream, 403, &json!({ "ok": false, "error": { "code": "UNAUTHORIZED", "message": "Project path is outside writable roots." } })).await;
             };
-            let is_uvprojx = req.project_path.to_ascii_lowercase().ends_with(".uvprojx");
-            let model = if is_uvprojx {
-                mcu_project::inspect_uvprojx(&safe_proj, req.target.as_deref())
-            } else {
-                mcu_project::inspect_cmake(&safe_proj, req.target.as_deref())
-            };
+            let model = mcu_project::inspect_project(&safe_proj, req.target.as_deref());
             let model = match model {
                 Ok(m) => m,
                 Err(e) => return write_json(&mut stream, 400, &json!({ "ok": false, "error": e })).await,
@@ -4916,6 +5361,13 @@ fn open_native_file_dialog(kind: &str, initial_dir: Option<&str>) -> Option<Path
                     ("All Files (*.*)", "*.*"),
                 ]),
             ),
+            "ioc" => (
+                "Select STM32CubeMX Project",
+                make_filter(&[
+                    ("STM32CubeMX Project (*.ioc)", "*.ioc"),
+                    ("All Files (*.*)", "*.*"),
+                ]),
+            ),
             "icon_theme" => (
                 "Import VS Code File Icon Theme",
                 make_filter(&[
@@ -4926,8 +5378,9 @@ fn open_native_file_dialog(kind: &str, initial_dir: Option<&str>) -> Option<Path
             _ => (
                 "Open Project",
                 make_filter(&[
-                    ("Keil / CMake Projects", "*.uvprojx;CMakePresets.json;CMakeLists.txt"),
+                    ("Supported Projects (*.uvprojx; *.csolution.yml; CMake)", "*.uvprojx;*.csolution.yml;*.csolution.yaml;CMakePresets.json;CMakeLists.txt"),
                     ("Keil uVision Project (*.uvprojx)", "*.uvprojx"),
+                    ("CMSIS Solution (*.csolution.yml; *.csolution.yaml)", "*.csolution.yml;*.csolution.yaml"),
                     ("CMake Project (CMakePresets.json; CMakeLists.txt)", "CMakePresets.json;CMakeLists.txt"),
                     ("All Files (*.*)", "*.*"),
                 ]),
@@ -5254,6 +5707,10 @@ struct WorkspaceEntry {
     #[serde(default)]
     whitelist_path: Option<String>,
     #[serde(default)]
+    chip: Option<String>,
+    #[serde(default)]
+    ioc_bindings: BTreeMap<String, String>,
+    #[serde(default)]
     scope_udp_remote: Option<String>,
     #[serde(default)]
     scope_udp_bind: Option<String>,
@@ -5317,6 +5774,8 @@ mod workspace_state_tests {
                 watch1: vec!["g_speed".into()],
                 watch2: vec!["motor.rpm".into()],
                 whitelist_path: Some("examples/whitelist_wheelleg_safe.toml".into()),
+                chip: None,
+                ioc_bindings: BTreeMap::new(),
                 scope_udp_remote: Some("192.168.1.150:9000".into()),
                 scope_udp_bind: Some("0.0.0.0:0".into()),
             },

@@ -28,6 +28,7 @@ import { loadGitStatus } from "./git";
 import { loadPacks, renderPacks } from "./packs";
 import { refreshMcpInfo } from "../core/shell";
 import { openTargetOptions } from "./options";
+import { openCubeMxDialog } from "./cubemx";
 import { rebindScopeChannelsForElf } from "../scope/scope";
 
 export { loadGitStatus, loadPacks, renderPacks };
@@ -930,10 +931,41 @@ export function renderProjectTree(): void {
   if ($("treeAddFileBtn")) $("treeAddFileBtn").disabled = !keil;
   if ($("openMigrateBtn")) $("openMigrateBtn").disabled = !keil;
   if (!t) { meta.textContent = "未找到目标。"; return; }
-  meta.replaceChildren(
-    el("div", { text: `Device: ${t.device || "unknown"}` }),
+  const kindLabel = state.project?.kind === "cmsis_solution"
+    ? "CMSIS Solution"
+    : state.project?.kind === "native_cmake"
+      ? "CMake"
+      : "Keil5";
+  const metaNodes: Node[] = [
+    el("div", { text: `${kindLabel} · Device: ${t.device || "unknown"}${t.compiler ? ` · ${t.compiler}` : ""}` }),
     el("div", { text: `Files: ${t.files?.length || 0} · Defines: ${t.defines?.length || 0}` }),
-  );
+  ];
+  const iocs: string[] = state.project?.ioc_candidates || [];
+  if (iocs.length > 0) {
+    const firstIocName = iocs[0].split(/[\\/]/).pop() || iocs[0];
+    metaNodes.push(el("button", {
+      type: "button",
+      class: "meta-ioc-link mono",
+      text: `CubeMX: ${firstIocName}${iocs.length > 1 ? ` (+${iocs.length - 1})` : ""}`,
+      title: iocs.join("\n"),
+      onclick: () => void openCubeMxDialog(),
+    }));
+  }
+  const missingPacks: any[] = state.project?.missing_packs || [];
+  if (missingPacks.length > 0) {
+    metaNodes.push(el("div", {
+      class: "small sev-error",
+      text: `缺失 Pack: ${missingPacks.map((p) => `${p.vendor}::${p.name}`).join(", ")}`,
+    }));
+  }
+  const missingTools: string[] = state.project?.missing_tools || [];
+  if (missingTools.length > 0) {
+    metaNodes.push(el("div", {
+      class: "small sev-warning",
+      text: `缺失工具: ${missingTools.join(", ")}`,
+    }));
+  }
+  meta.replaceChildren(...metaNodes);
   const groups = new Map<string, any[]>();
   for (const g of t.groups || []) {
     if (g && !groups.has(g)) groups.set(g, []);

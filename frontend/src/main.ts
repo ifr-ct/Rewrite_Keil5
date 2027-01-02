@@ -40,6 +40,7 @@ import {
 import { loadWorkspaceMemory } from "./core/workspaceMemory";
 import { initGitEvents } from "./project/git";
 import { initPacksEvents } from "./project/packs";
+import { initCubeMxEvents } from "./project/cubemx";
 import { initMigrateEvents } from "./project/migrate";
 import { cancelActiveBuild, consumePendingTrustBuildMode, requestBuild } from "./project/build";
 import { initTargetOptionsEvents, openTargetOptions } from "./project/options";
@@ -144,6 +145,7 @@ function initEvents(): void {
   initTreeEvents();
   initGitEvents();
   initPacksEvents();
+  initCubeMxEvents();
   initMigrateEvents();
   initTraceEvents();
   initDebugEvents();

@@ -230,6 +230,16 @@ fn check_tool(name: &str) -> String {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "MISSING".into());
     }
+    if name == "STM32CubeMX" {
+        return mcu_project::find_cubemx_executable(None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
+    if matches!(name, "csolution" | "cbuild" | "cbridge" | "cpackget") {
+        return mcu_project::find_cmsis_tool(name, None)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "MISSING".into());
+    }
     let key = std::env::var_os("PATH").unwrap_or_default();
     for dir in std::env::split_paths(&key) {
         let exe = dir.join(format!("{name}.exe"));
@@ -253,7 +263,20 @@ async fn main() {
         Commands::Doctor => {
             println!("Rust MCU Studio Doctor v{}", env!("CARGO_PKG_VERSION"));
             println!("Pipe (current-user DACL): {pipe}");
-            for tool in ["rustc", "cargo", "cmake", "ninja", "arm-none-eabi-gcc", "openocd", "probe-rs", "UV4"] {
+            for tool in [
+                "rustc",
+                "cargo",
+                "cmake",
+                "ninja",
+                "arm-none-eabi-gcc",
+                "openocd",
+                "probe-rs",
+                "UV4",
+                "STM32CubeMX",
+                "csolution",
+                "cbuild",
+                "cbridge",
+            ] {
                 println!("  tool {tool:<18}: {}", check_tool(tool));
             }
             let probes = mcu_probe::list_all_probes();
@@ -265,11 +288,7 @@ async fn main() {
         }
         Commands::Project { sub } => match sub {
             ProjectCmd::Inspect { path, target, json } => {
-                let res = if path.to_string_lossy().to_ascii_lowercase().ends_with(".uvprojx") {
-                    mcu_project::inspect_uvprojx(&path, target.as_deref())
-                } else {
-                    mcu_project::inspect_cmake(&path, target.as_deref())
-                };
+                let res = mcu_project::inspect_project(&path, target.as_deref());
                 match res {
                     Ok(model) => {
                         if json {
@@ -302,10 +321,14 @@ async fn main() {
         Commands::Build { project, profile, target, tool, mode, trust, json } => {
             let ws = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let is_keil = project.to_string_lossy().to_ascii_lowercase().ends_with(".uvprojx");
+            let is_csolution = mcu_project::is_csolution_path(&project);
             let build_mode = mcu_project::BuildMode::parse(Some(&mode));
             let res = if is_keil {
                 let effective_target = target.as_deref().or(Some(profile.as_str()));
                 mcu_project::build_uvprojx_with_mode(&ws, &project, effective_target, tool.as_deref(), build_mode, trust)
+            } else if is_csolution {
+                let ctx = target.as_deref().or(Some(profile.as_str()));
+                mcu_project::build_csolution(&ws, &project, ctx, tool.as_deref(), build_mode, trust)
             } else {
                 let preset = target.as_deref().unwrap_or(&profile);
                 mcu_project::build_cmake(&ws, &project, preset, tool.as_deref(), build_mode, trust)

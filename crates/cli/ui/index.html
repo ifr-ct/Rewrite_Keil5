@@ -90,6 +90,7 @@
         <button type="button" data-cmd="project.options">Options for Target…<span class="hint" aria-hidden="true">Alt+F7</span></button>
         <button type="button" data-cmd="project.driverSetup">Target Driver Setup…</button>
         <button type="button" data-cmd="project.newGroup">New Project Group…</button>
+        <button type="button" data-cmd="project.cubemx">CubeMX 配置联动…</button>
         <button type="button" data-cmd="project.migrateCmake">Migrate Keil → CMake…</button>
         <hr aria-hidden="true">
         <button type="button" data-cmd="project.build">Build Target<span class="hint" aria-hidden="true">F7</span></button>
@@ -228,6 +229,7 @@
       <select id="targetSelect" aria-label="Target" title="Target"></select>
       <button type="button" id="targetOptionsBtn" class="btn" title="目标选项 (Alt+F7)" aria-label="目标选项 (Alt+F7)"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M4 6h4m4 0h8M4 17h9m4 0h3M8 3h4v6H8zM13 14h4v6h-4z"/></svg>目标选项</button>
       <button type="button" id="packsBtn" class="btn" title="CMSIS Packs / RTE" aria-label="CMSIS Packs / RTE"><svg viewBox="0 0 24 24" aria-hidden="true" class="gold"><path d="M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></svg>Packs</button>
+      <button type="button" id="cubemxBtn" class="btn" title="STM32CubeMX 配置联动 (.ioc / CMSIS Generator)" aria-label="CubeMX"><svg viewBox="0 0 24 24" aria-hidden="true" class="blue"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>CubeMX</button>
     </div>
     <div class="tool-row debug-tools" role="group" aria-label="调试控制">
       <button type="button" id="dbgContinueBtn" class="btn" title="继续 / 运行 (F5)" aria-label="继续 / 运行 (F5)"><span class="dbg-ico codicon-debug-continue green" aria-hidden="true"></span>继续</button>
@@ -2241,6 +2243,43 @@
   </dialog>
 
   <!-- Native Modal 13: Keil -> CMake Export Wizard -->
+  <dialog id="cubemxDialog" class="dialog-lg" closedby="any" aria-labelledby="cubemx-title">
+    <h1 id="cubemx-title">STM32CubeMX 配置联动</h1>
+    <div id="cubemxToolStatus" class="meta-box small"></div>
+    <div class="cubemx-row">
+      <label class="small" for="cubemxIocSelect">关联 .ioc</label>
+      <select id="cubemxIocSelect" class="mono"></select>
+      <button id="cubemxBrowseIocBtn" type="button" class="btn btn-xs">浏览 .ioc…</button>
+      <button id="cubemxRefreshBtn" type="button" class="btn btn-xs">刷新</button>
+    </div>
+    <div class="cubemx-row">
+      <label class="small" for="cubemxExeInput">CubeMX 路径（可选）</label>
+      <input id="cubemxExeInput" type="text" class="mono" placeholder="自动检测本机 STM32CubeMX.exe">
+      <label class="inline-check small"><input id="cubemxAutoSnapChk" type="checkbox" checked> 操作前自动快照</label>
+    </div>
+    <div id="cubemxUnsavedBox" class="meta-box cubemx-unsaved" hidden></div>
+    <div id="cubemxIocSummary" class="meta-box"></div>
+    <div class="cubemx-stage-bar">
+      <span id="cubemxStageGen" class="cubemx-stage-pill is-idle">生成: —</span>
+      <span id="cubemxStageImport" class="cubemx-stage-pill is-idle">导入: —</span>
+      <span id="cubemxStageBuild" class="cubemx-stage-pill is-idle">编译: —</span>
+    </div>
+    <div id="cubemxMsg" class="meta-box small" hidden></div>
+    <div class="cubemx-actions">
+      <button id="cubemxOpenGuiBtn" type="button" class="btn btn-primary">用 CubeMX 打开</button>
+      <button id="cubemxCliGenBtn" type="button" class="btn">CLI 一键生成</button>
+      <button id="cubemxCsolutionGenBtn" type="button" class="btn" hidden>运行 CMSIS Generator (-g CubeMX)</button>
+      <button id="cubemxCheckDiffBtn" type="button" class="btn">检查变更并刷新工程</button>
+      <button id="cubemxBuildBtn" type="button" class="btn">原构建链编译验证</button>
+    </div>
+    <div id="cubemxDiffBox" class="meta-box cubemx-diff-box" hidden></div>
+    <div class="small muted" style="margin-top:8px;margin-bottom:4px;">可恢复快照（保存于 AppData，不污染工程 Git）</div>
+    <div id="cubemxSnapshotList" class="cubemx-snap-list"></div>
+    <div class="dialog-actions" style="margin-top:10px;">
+      <button id="cubemxCloseBtn" type="button" class="btn">关闭</button>
+    </div>
+  </dialog>
+
   <dialog id="migrateDialog" class="dialog-xl" closedby="any" aria-labelledby="migrate-title">
     <h1 id="migrate-title">Keil → CMake 导出向导</h1>
     <div class="wizard-steps small">

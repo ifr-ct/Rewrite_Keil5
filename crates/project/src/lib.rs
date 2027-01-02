@@ -1,6 +1,8 @@
 pub mod build;
 pub mod cmake;
 pub mod cpp_index;
+pub mod csolution;
+pub mod cubemx;
 pub mod diagnostics;
 pub mod git;
 pub mod migrate;
@@ -13,6 +15,8 @@ pub mod uvprojx_tree;
 pub use build::*;
 pub use cmake::*;
 pub use cpp_index::*;
+pub use csolution::*;
+pub use cubemx::*;
 pub use diagnostics::*;
 pub use git::*;
 pub use migrate::*;
@@ -21,6 +25,72 @@ pub use search::*;
 pub use target_options::*;
 pub use uvprojx::*;
 pub use uvprojx_tree::*;
+
+use mcu_engine::{McuResult, ProjectModel};
+use std::path::{Path, PathBuf};
+
+fn find_first_with_ext(dir: &Path, suffix_lower: &str, subdirs: &[&str]) -> Option<PathBuf> {
+    let scan_dir = |d: &Path| -> Option<PathBuf> {
+        let mut matches: Vec<PathBuf> = std::fs::read_dir(d)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().ends_with(suffix_lower))
+            })
+            .collect();
+        matches.sort();
+        matches.into_iter().next()
+    };
+    if let Some(p) = scan_dir(dir) {
+        return Some(p);
+    }
+    for sub in subdirs {
+        let sd = dir.join(sub);
+        if sd.is_dir() {
+            if let Some(p) = scan_dir(&sd) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Unified project inspector honoring coexistence priority from `docs/plan.md`:
+/// - Explicit `.uvprojx` -> Keil5
+/// - Explicit `.csolution.yml`/`.csolution.yaml` -> CMSIS Solution
+/// - Directory -> prefers `.uvprojx` (incl. `MDK-ARM/`), then CMake, then `.csolution.yml`
+pub fn inspect_project(path: &Path, target_filter: Option<&str>) -> McuResult<ProjectModel> {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if path.is_file() {
+        if lower.ends_with(".uvprojx") {
+            return inspect_uvprojx(path, target_filter);
+        }
+        if is_csolution_path(path) {
+            return inspect_csolution(path, target_filter);
+        }
+        return inspect_cmake(path, target_filter);
+    }
+    if path.is_dir() {
+        if let Some(uv) = find_first_with_ext(path, ".uvprojx", &["MDK-ARM"]) {
+            return inspect_uvprojx(&uv, target_filter);
+        }
+        if path.join("CMakePresets.json").is_file()
+            || path.join(".cmake").join("api").join("v1").join("reply").is_dir()
+        {
+            return inspect_cmake(path, target_filter);
+        }
+        if let Some(sol) = find_first_with_ext(path, ".csolution.yml", &[])
+            .or_else(|| find_first_with_ext(path, ".csolution.yaml", &[]))
+        {
+            return inspect_csolution(&sol, target_filter);
+        }
+    }
+    inspect_cmake(path, target_filter)
+}
 
 #[cfg(test)]
 mod tests {
@@ -246,5 +316,346 @@ arm-none-eabi-ld: undefined reference to `bar'
         assert!(rec2.candidate_artifacts.is_empty());
         let err = store.resolve_artifact_ref(&root.to_string_lossy(), "Dev", "latest").unwrap_err();
         assert_eq!(err.code, ErrorCode::BuildFailed);
+    }
+
+    #[test]
+    fn cubemx_discovers_ioc_parses_gpio_and_roundtrips_snapshot_diff_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo_proj");
+        let mdk = root.join("MDK-ARM");
+        let core_src = root.join("Core").join("Src");
+        let store = dir.path().join("snap_store");
+        std::fs::create_dir_all(&mdk).unwrap();
+        std::fs::create_dir_all(&core_src).unwrap();
+
+        let uvprojx = mdk.join("demo.uvprojx");
+        std::fs::write(
+            &uvprojx,
+            "<Project><Targets><Target><TargetName>demo</TargetName></Target></Targets></Project>",
+        )
+        .unwrap();
+        let ioc = root.join("demo.ioc");
+        std::fs::write(
+            &ioc,
+            "Mcu.UserName=STM32F103VETx\nMcu.Family=STM32F1\nMcu.Package=LQFP100\nMcu.IP0=GPIO\nMcu.IP1=RCC\nMxCube.Version=6.16.1\nProjectManager.FirmwarePackage=STM32Cube FW_F1 V1.8.5\nProjectManager.TargetToolchain=MDK-ARM V5.32\nPD0.Signal=GPIO_Output\nPD0.GPIO_Label=LED1\nPD0.Mode=Output\n",
+        )
+        .unwrap();
+        let main_c = core_src.join("main.c");
+        std::fs::write(&main_c, "int main(void) { return 0; }\n").unwrap();
+        let untracked_c = core_src.join("user_notes.c");
+        std::fs::write(&untracked_c, "// untracked user file\n").unwrap();
+
+        let model = inspect_project(&uvprojx, None).unwrap();
+        assert_eq!(model.kind, ProjectKind::KeilUvprojx);
+        assert_eq!(model.ioc_candidates.len(), 1);
+        assert!(model.ioc_candidates[0].ends_with("demo.ioc"));
+
+        let summary = parse_ioc_summary(&ioc).unwrap();
+        assert_eq!(summary.mcu_name.as_deref(), Some("STM32F103VETx"));
+        assert_eq!(summary.package.as_deref(), Some("LQFP100"));
+        assert_eq!(summary.peripherals, vec!["GPIO", "RCC"]);
+        assert_eq!(summary.gpio_pins.len(), 1);
+        assert_eq!(summary.gpio_pins[0].pin, "PD0");
+        assert_eq!(summary.gpio_pins[0].label.as_deref(), Some("LED1"));
+
+        let proj_root = resolve_cubemx_project_root(&uvprojx);
+        let snap = create_project_snapshot(
+            &store,
+            &proj_root,
+            &uvprojx.to_string_lossy(),
+            Some("demo"),
+            Some(&ioc.to_string_lossy()),
+        )
+        .unwrap();
+
+        // Simulate CubeMX generation changing main.c, adding gpio.c, and deleting untracked user_notes.c
+        std::fs::write(
+            &main_c,
+            "void MX_GPIO_Init(void) {}\nint main(void) { MX_GPIO_Init(); return 0; }\n",
+        )
+        .unwrap();
+        let gpio_c = core_src.join("gpio.c");
+        std::fs::write(&gpio_c, "void HAL_GPIO_Init(void) {}\n").unwrap();
+        std::fs::remove_file(&untracked_c).unwrap();
+
+        let diff = diff_project_snapshot(&store, &proj_root, &snap.snapshot_id).unwrap();
+        assert_eq!(diff.added.len(), 1);
+        assert!(diff.added[0].rel_path.ends_with("gpio.c"));
+        assert_eq!(diff.modified.len(), 1);
+        assert!(diff.modified[0].rel_path.ends_with("main.c"));
+        assert_eq!(diff.deleted.len(), 1);
+        assert!(diff.deleted[0].rel_path.ends_with("user_notes.c"));
+        assert!(diff.init_hints.iter().any(|h| h.symbol == "MX_GPIO_Init"));
+
+        let restore = restore_project_snapshot(&store, &proj_root, &snap.snapshot_id).unwrap();
+        assert_eq!(restore.restored_count, 2);
+        assert_eq!(restore.removed_added_count, 1);
+        assert!(!gpio_c.exists());
+        assert_eq!(std::fs::read_to_string(&main_c).unwrap(), "int main(void) { return 0; }\n");
+        assert_eq!(std::fs::read_to_string(&untracked_c).unwrap(), "// untracked user file\n");
+    }
+
+    #[test]
+    fn csolution_parses_multi_target_gimbal_chassis_cgen_and_missing_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Gimbal").join("STM32CubeMX").join("Gimbal_STM32H743")).unwrap();
+        std::fs::create_dir_all(root.join("Chassis")).unwrap();
+        std::fs::create_dir_all(root.join("Common")).unwrap();
+        std::fs::create_dir_all(root.join("out").join("Gimbal")).unwrap();
+
+        std::fs::write(root.join("Gimbal").join("main.c"), "int main(void){}").unwrap();
+        std::fs::write(root.join("Gimbal").join("startup_stm32h743xx.s"), "").unwrap();
+        std::fs::write(root.join("Chassis").join("main.c"), "int main(void){}").unwrap();
+        std::fs::write(root.join("Chassis").join("startup_stm32f407xx.s"), "").unwrap();
+        std::fs::write(root.join("Common").join("proto.c"), "void proto(void){}").unwrap();
+        std::fs::write(root.join("Gimbal").join("gimbal.ld"), "").unwrap();
+        std::fs::write(root.join("Chassis").join("chassis.ld"), "").unwrap();
+        std::fs::write(root.join("out").join("Gimbal").join("Gimbal.elf"), b"").unwrap();
+
+        let sol = root.join("Robot.csolution.yml");
+        std::fs::write(
+            &sol,
+            r#"
+solution:
+  compiler: AC6
+  packs:
+    - pack: NonExistentVendor::MissingRobotPack@9.9.9
+  target-types:
+    - type: Gimbal_STM32H743
+      device: STM32H743VITx
+    - type: Chassis_STM32F407
+      device: STM32F407VGTx
+  build-types:
+    - type: Debug
+      define:
+        - DEBUG
+  projects:
+    - project: ./Gimbal/Gimbal.cproject.yml
+      for-context: +Gimbal_STM32H743
+    - project: ./Chassis/Chassis.cproject.yml
+      for-context: +Chassis_STM32F407
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Common").join("Common.clayer.yml"),
+            r#"
+layer:
+  define:
+    - COMMON_PROTO=1
+  groups:
+    - group: Common
+      files:
+        - file: ./proto.c
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Gimbal").join("Gimbal.cproject.yml"),
+            r#"
+project:
+  define:
+    - GIMBAL_BOARD
+  linker:
+    - script: ./gimbal.ld
+  layers:
+    - layer: ../Common/Common.clayer.yml
+  groups:
+    - group: App
+      files:
+        - file: ./main.c
+        - file: ./startup_stm32h743xx.s
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Gimbal").join("STM32CubeMX").join("Gimbal_STM32H743").join("Gimbal.cgen.yml"),
+            r#"
+generator-import:
+  define:
+    - USE_HAL_DRIVER
+  groups:
+    - group: CubeMX
+      files:
+        - file: ../../main.c
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Chassis").join("Chassis.cproject.yml"),
+            r#"
+project:
+  define:
+    - CHASSIS_BOARD
+  linker:
+    - script: ./chassis.ld
+  layers:
+    - layer: ../Common/Common.clayer.yml
+  groups:
+    - group: App
+      files:
+        - file: ./main.c
+        - file: ./startup_stm32f407xx.s
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("Robot.cbuild-idx.yml"),
+            r#"
+build-idx:
+  cbuilds:
+    - context: Gimbal.Debug+Gimbal_STM32H743
+      cbuild: out/Gimbal/Gimbal.Debug+Gimbal_STM32H743.cbuild.yml
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("out").join("Gimbal").join("Gimbal.Debug+Gimbal_STM32H743.cbuild.yml"),
+            r#"
+build:
+  device: STM32H743VITx
+  compiler: GCC
+  output-dirs:
+    outdir: .
+  output:
+    - type: elf
+      file: Gimbal.elf
+"#,
+        )
+        .unwrap();
+
+        let model = inspect_project(&sol, None).unwrap();
+        assert_eq!(model.kind, ProjectKind::CmsisSolution);
+        assert_eq!(model.targets.len(), 2);
+
+        let gimbal = model.targets.iter().find(|t| t.name == "Gimbal.Debug+Gimbal_STM32H743").unwrap();
+        let chassis = model.targets.iter().find(|t| t.name == "Chassis.Debug+Chassis_STM32F407").unwrap();
+        assert_eq!(gimbal.device.as_deref(), Some("STM32H743VITx"));
+        assert_eq!(gimbal.compiler.as_deref(), Some("GCC"));
+        assert!(gimbal.defines.iter().any(|d| d == "GIMBAL_BOARD"));
+        assert!(gimbal.defines.iter().any(|d| d == "COMMON_PROTO=1"));
+        assert!(gimbal.defines.iter().any(|d| d == "USE_HAL_DRIVER"));
+        assert!(gimbal.generators.iter().any(|g| g == "CubeMX"));
+        assert_eq!(gimbal.cgen_files.len(), 1);
+        assert!(gimbal.startup_file.as_deref().unwrap_or("").contains("startup_stm32h743xx.s"));
+        assert!(gimbal.linker_script.as_deref().unwrap_or("").contains("gimbal.ld"));
+        assert!(gimbal.artifact_candidates.iter().any(|a| a.ends_with("Gimbal.elf")));
+
+        assert_eq!(chassis.device.as_deref(), Some("STM32F407VGTx"));
+        assert!(chassis.defines.iter().any(|d| d == "CHASSIS_BOARD"));
+        assert!(chassis.startup_file.as_deref().unwrap_or("").contains("startup_stm32f407xx.s"));
+        assert!(chassis.linker_script.as_deref().unwrap_or("").contains("chassis.ld"));
+        assert!(model.missing_packs.iter().any(|p| p.vendor == "NonExistentVendor" && p.name == "MissingRobotPack"));
+    }
+
+    #[test]
+    fn coexistence_prefers_keil_uvprojx_in_directory_but_respects_explicit_csolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("app.uvprojx"),
+            "<Project><Targets><Target><TargetName>KeilTgt</TargetName></Target></Targets></Project>",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app.csolution.yml"),
+            "solution:\n  target-types:\n    - type: Board\n  projects: []\n",
+        )
+        .unwrap();
+
+        let from_dir = inspect_project(root, None).unwrap();
+        assert_eq!(from_dir.kind, ProjectKind::KeilUvprojx);
+
+        let from_sol = inspect_project(&root.join("app.csolution.yml"), None).unwrap();
+        assert_eq!(from_sol.kind, ProjectKind::CmsisSolution);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn csolution_build_and_generator_with_fake_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(root.join("out")).unwrap();
+
+        let sol = root.join("App.csolution.yml");
+        std::fs::write(
+            &sol,
+            r#"
+solution:
+  target-types:
+    - type: Sim
+  build-types:
+    - type: Debug
+  projects:
+    - project: ./App.cproject.yml
+"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("App.cproject.yml"), "project:\n  groups: []\n").unwrap();
+
+        let elf_bytes = mcu_symbols::test_elf::build_demo_elf(
+            mcu_symbols::test_elf::DemoCompiler::Gcc,
+            [0x44; 16],
+            true,
+        );
+        let seed_elf = root.join("seed.elf");
+        std::fs::write(&seed_elf, &elf_bytes).unwrap();
+
+        let fake_cbuild = root.join("fake_cbuild.cmd");
+        std::fs::write(
+            &fake_cbuild,
+            format!("@echo off\r\ncopy /Y \"{}\" \"out\\app.elf\" >nul\r\nexit /b 0\r\n", seed_elf.display()),
+        )
+        .unwrap();
+
+        let err = build_csolution(&ws, &sol, Some("App.Debug+Sim"), Some(&fake_cbuild), BuildMode::Build, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+
+        let rec = build_csolution(&ws, &sol, Some("App.Debug+Sim"), Some(&fake_cbuild), BuildMode::Build, true).unwrap();
+        assert!(rec.succeeded);
+        assert!(rec.artifact.as_ref().is_some_and(|a| a.elf_path.to_ascii_lowercase().ends_with("app.elf")));
+
+        let fake_cbuild_fail = root.join("fake_cbuild_fail.cmd");
+        std::fs::write(&fake_cbuild_fail, "@echo off\r\necho main.c:3:1: error: bad\r\nexit /b 1\r\n").unwrap();
+        let rec_fail = build_csolution(&ws, &sol, Some("App.Debug+Sim"), Some(&fake_cbuild_fail), BuildMode::Build, true).unwrap();
+        assert!(!rec_fail.succeeded);
+        assert!(rec_fail.artifact.is_none());
+
+        let fake_csol = root.join("fake_csolution.cmd");
+        std::fs::write(&fake_csol, "@echo off\r\necho ARGS=%*\r\nexit /b 0\r\n").unwrap();
+        let gen_res = run_csolution_generator(&sol, Some("App.Debug+Sim"), "CubeMX", Some(&fake_csol)).unwrap();
+        assert!(gen_res.succeeded);
+        assert!(gen_res.log.contains("-g CubeMX"));
+    }
+
+    #[test]
+    fn cmake_cubemx_compatibility_without_cmsis_toolbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("CMakePresets.json"),
+            r#"{ "version": 3, "configurePresets": [ { "name": "Debug", "binaryDir": "build" } ] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("board.ioc"),
+            "Mcu.UserName=STM32H723VGTx\nMcu.IP0=USART1\n",
+        )
+        .unwrap();
+
+        let model = inspect_project(root, None).unwrap();
+        assert_eq!(model.kind, ProjectKind::NativeCmake);
+        assert_eq!(model.ioc_candidates.len(), 1);
+        assert!(model.ioc_candidates[0].ends_with("board.ioc"));
+        assert!(model.missing_tools.is_empty());
     }
 }

@@ -6,6 +6,7 @@ use std::path::Path;
 #[serde(rename_all = "snake_case")]
 pub enum ProjectKind {
     KeilUvprojx,
+    CmsisSolution,
     NativeCmake,
     StandaloneElf,
 }
@@ -55,6 +56,10 @@ pub struct TargetConfig {
     pub device: Option<String>,
     pub vendor: Option<String>,
     pub cpu: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiler: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
     pub output_dir: Option<String>,
     pub output_name: Option<String>,
     pub scatter_file: Option<String>,
@@ -79,6 +84,10 @@ pub struct TargetConfig {
     #[serde(default)]
     pub artifact_candidates: Vec<String>,
     #[serde(default)]
+    pub generators: Vec<String>,
+    #[serde(default)]
+    pub cgen_files: Vec<String>,
+    #[serde(default)]
     pub unknown_fields: Vec<UnknownField>,
 }
 
@@ -88,6 +97,12 @@ pub struct ProjectModel {
     pub project_path: String,
     pub base_dir: String,
     pub targets: Vec<TargetConfig>,
+    #[serde(default)]
+    pub ioc_candidates: Vec<String>,
+    #[serde(default)]
+    pub missing_tools: Vec<String>,
+    #[serde(default)]
+    pub missing_packs: Vec<PackRef>,
     #[serde(default)]
     pub compatibility_notes: Vec<String>,
     #[serde(default)]

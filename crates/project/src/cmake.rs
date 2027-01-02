@@ -67,6 +67,8 @@ pub fn inspect_cmake(project_dir: &Path, preset_filter: Option<&str>) -> McuResu
                 device: None,
                 vendor: None,
                 cpu: None,
+                compiler: None,
+                board: None,
                 output_dir: Some(binary_dir.clone()),
                 output_name: None,
                 scatter_file: None,
@@ -81,6 +83,8 @@ pub fn inspect_cmake(project_dir: &Path, preset_filter: Option<&str>) -> McuResu
                 scripts: Vec::new(),
                 packs: Vec::new(),
                 artifact_candidates: Vec::new(),
+                generators: Vec::new(),
+                cgen_files: Vec::new(),
                 unknown_fields: Vec::new(),
             };
 
@@ -103,6 +107,8 @@ pub fn inspect_cmake(project_dir: &Path, preset_filter: Option<&str>) -> McuResu
                 device: None,
                 vendor: None,
                 cpu: None,
+                compiler: None,
+                board: None,
                 output_dir: Some(base_dir.to_string_lossy().into_owned()),
                 output_name: None,
                 scatter_file: None,
@@ -117,6 +123,8 @@ pub fn inspect_cmake(project_dir: &Path, preset_filter: Option<&str>) -> McuResu
                 scripts: Vec::new(),
                 packs: Vec::new(),
                 artifact_candidates: Vec::new(),
+                generators: Vec::new(),
+                cgen_files: Vec::new(),
                 unknown_fields: Vec::new(),
             };
             read_file_api_reply(&reply_dir, &base_dir, &mut target_cfg)?;
@@ -144,11 +152,16 @@ pub fn inspect_cmake(project_dir: &Path, preset_filter: Option<&str>) -> McuResu
         }
     }
 
+    let ioc_candidates = crate::cubemx::discover_ioc_files(&base_dir);
+
     Ok(ProjectModel {
         kind: ProjectKind::NativeCmake,
         project_path: project_dir.to_string_lossy().into_owned(),
         base_dir: base_dir.to_string_lossy().into_owned(),
         targets,
+        ioc_candidates,
+        missing_tools: Vec::new(),
+        missing_packs: Vec::new(),
         compatibility_notes: notes,
         unknown_fields: Vec::new(),
     })

@@ -370,11 +370,7 @@ async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRespon
             } else {
                 raw_path.to_path_buf()
             };
-            let res = if path.to_ascii_lowercase().ends_with(".uvprojx") {
-                mcu_project::inspect_uvprojx(&checked, target.as_deref())
-            } else {
-                mcu_project::inspect_cmake(&checked, target.as_deref())
-            };
+            let res = mcu_project::inspect_project(&checked, target.as_deref());
             match res {
                 Ok(m) => IpcResponse::ok(m),
                 Err(e) => IpcResponse::err(e),
@@ -387,8 +383,11 @@ async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRespon
                 Err(e) => return IpcResponse::err(e),
             };
             let is_keil = checked.to_string_lossy().to_ascii_lowercase().ends_with(".uvprojx");
+            let is_csolution = mcu_project::is_csolution_path(&checked);
             let disc = if is_keil {
                 mcu_project::prepare_uvprojx_build(&checked, Some(&target_or_preset), None).map(|(_, d)| d)
+            } else if is_csolution {
+                mcu_project::prepare_csolution_build(&checked, Some(&target_or_preset), None).map(|(_, d)| d)
             } else {
                 mcu_project::prepare_cmake_build(&checked, &target_or_preset, None).map(|(_, d, _)| d)
             };
@@ -422,8 +421,11 @@ async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRespon
             };
             let checked_str = checked.to_string_lossy().into_owned();
             let is_keil = checked_str.to_ascii_lowercase().ends_with(".uvprojx");
+            let is_csolution = mcu_project::is_csolution_path(&checked);
             let disc = if is_keil {
                 mcu_project::prepare_uvprojx_build(&checked, Some(&target_or_preset), None).map(|(_, d)| d)
+            } else if is_csolution {
+                mcu_project::prepare_csolution_build(&checked, Some(&target_or_preset), None).map(|(_, d)| d)
             } else {
                 mcu_project::prepare_cmake_build(&checked, &target_or_preset, None).map(|(_, d, _)| d)
             };
@@ -452,6 +454,8 @@ async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRespon
                 let tool_path = std::path::PathBuf::from(&approved_tool);
                 if is_keil {
                     mcu_project::build_uvprojx(&ws, &checked, Some(&target_or_preset), Some(&tool_path), true)
+                } else if is_csolution {
+                    mcu_project::build_csolution(&ws, &checked, Some(&target_or_preset), Some(&tool_path), mcu_project::BuildMode::Build, true)
                 } else {
                     mcu_project::build_cmake(&ws, &checked, &target_or_preset, Some(&tool_path), mcu_project::BuildMode::Build, true)
                 }

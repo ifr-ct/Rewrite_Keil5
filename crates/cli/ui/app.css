@@ -2469,3 +2469,24 @@ dialog.dialog-folder-setup {
 .tree-group-head:focus-within .tree-act-exclude { opacity: 1; }
 .tree-act-include { color: #3fb950; opacity: 1; }
 .tree-group-head.excluded > .tree-group-label { color: var(--muted); text-decoration: line-through; }
+
+/* Stage 3: CubeMX & CMSIS Solution UI */
+#cubemxDialog { width: min(760px, 94vw); }
+.cubemx-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.cubemx-row > select, .cubemx-row > input[type="text"] { flex: 1 1 260px; min-width: 180px; }
+.cubemx-unsaved { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-color: var(--warn, #d29922); margin-top: 8px; }
+.cubemx-stage-bar { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.cubemx-stage-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-alt); }
+.cubemx-stage-pill.is-ok { color: #3fb950; border-color: #3fb950; }
+.cubemx-stage-pill.is-err { color: #f85149; border-color: #f85149; }
+.cubemx-stage-pill.is-warn { color: #d29922; border-color: #d29922; }
+.cubemx-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cubemx-diff-box { max-height: 180px; overflow: auto; margin-top: 8px; }
+.cubemx-diff-link { display: block; width: 100%; text-align: left; background: transparent; border: none; color: var(--accent); padding: 1px 4px; cursor: pointer; border-radius: 3px; }
+.cubemx-diff-link:hover { background: var(--surface-alt); text-decoration: underline; }
+.cubemx-snap-list { max-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
+.cubemx-snap-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: 3px; }
+.cubemx-snap-row.is-active { background: var(--surface-alt); }
+.cubemx-snap-meta { display: flex; flex-direction: column; gap: 1px; }
+.meta-ioc-link { background: transparent; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font-size: 11px; }
+.meta-ioc-link:hover { text-decoration: underline; }

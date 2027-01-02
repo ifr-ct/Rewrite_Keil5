@@ -176,7 +176,7 @@ export async function requestBuild(forceTrusted = false, buildMode = "build"): P
   const target = $("targetSelect").value || undefined;
   if (!path) {
     openOutputPanel();
-    appendOutputLine(`[${tsNow()}] *** Build aborted: 请先打开一个 .uvprojx 或 CMake 工程 ***`);
+    appendOutputLine(`[${tsNow()}] *** Build aborted: 请先打开一个 .uvprojx、.csolution.yml 或 CMake 工程 ***`);
     return;
   }
   const buildProjectKey = normalizePathKey(path);

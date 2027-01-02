@@ -48,6 +48,8 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                             device: None,
                             vendor: None,
                             cpu: None,
+                            compiler: None,
+                            board: None,
                             output_dir: None,
                             output_name: None,
                             scatter_file: None,
@@ -62,6 +64,8 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
                             scripts: Vec::new(),
                             packs: Vec::new(),
                             artifact_candidates: Vec::new(),
+                            generators: Vec::new(),
+                            cgen_files: Vec::new(),
                             unknown_fields: Vec::new(),
                         });
                         before_make_run = false;
@@ -352,11 +356,16 @@ pub fn inspect_uvprojx(path: &Path, target_filter: Option<&str>) -> McuResult<Pr
         notes.push(format!("Detected {} Pack/RTE reference(s); verify local installation before building.", packs.len()));
     }
 
+    let ioc_candidates = crate::cubemx::discover_ioc_files(&clean_path);
+
     Ok(ProjectModel {
         kind: ProjectKind::KeilUvprojx,
         project_path: clean_path.to_string_lossy().into_owned(),
         base_dir: base_dir.to_string_lossy().into_owned(),
         targets,
+        ioc_candidates,
+        missing_tools: Vec::new(),
+        missing_packs: Vec::new(),
         compatibility_notes: notes,
         unknown_fields: project_unknown,
     })
