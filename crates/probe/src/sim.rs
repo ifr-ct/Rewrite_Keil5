@@ -80,6 +80,8 @@ struct SimTargetState {
     last_ack_seq: u32,
     regs: CoreRegisters,
     breakpoints: BTreeSet<u64>,
+    watchpoints: Vec<(u64, u32, mcu_engine::WatchpointAccess, Option<u32>)>,
+    dfsr: u32,
 }
 
 impl SimTargetState {
@@ -106,6 +108,8 @@ impl SimTargetState {
                 xpsr: 0x0100_0000,
             },
             breakpoints: BTreeSet::new(),
+            watchpoints: Vec::new(),
+            dfsr: 0,
         };
         // Load shared Thumb-2 Flash image at DEMO_TEXT_BASE (0x0800_0000)
         let text_img = demo_text_image();
@@ -194,6 +198,32 @@ impl SimTargetState {
 
     /// Executes one Thumb / Thumb-2 instruction from simulated Flash memory.
     /// Returns `true` if `pc` stayed on the same instruction (e.g., `B .`).
+        fn matches_watchpoint(&self, addr: u64, size: u32, is_write: bool) -> bool {
+        let end = addr.saturating_add(size.max(1) as u64);
+        let written_val = self.read_u32_raw(addr);
+        self.watchpoints.iter().any(|&(wp_addr, wp_size, access, match_val)| {
+            let wp_end = wp_addr.saturating_add(wp_size.max(1) as u64);
+            let overlaps = addr < wp_end && wp_addr < end;
+            let access_ok = match access {
+                mcu_engine::WatchpointAccess::Read => !is_write,
+                mcu_engine::WatchpointAccess::Write => is_write,
+                mcu_engine::WatchpointAccess::ReadWrite => true,
+            };
+            let value_ok = match match_val {
+                Some(target) => {
+                    let mask = match wp_size {
+                        1 => 0xFFu32,
+                        2 => 0xFFFFu32,
+                        _ => u32::MAX,
+                    };
+                    (written_val & mask) == (target & mask)
+                }
+                None => true,
+            };
+            overlaps && access_ok && value_ok
+        })
+    }
+
     fn exec_one_thumb_instr(&mut self) -> bool {
         let pc = (self.regs.pc as u64) & !1;
         let h1 = self.read_u16_raw(pc);
@@ -262,7 +292,14 @@ impl SimTargetState {
             self.regs.pc = (pc + 2) as u32;
         } else if h1 == 0x6038 {
             // STR r0, [r7, #0]
-            self.write_u32_raw(self.regs.r[7] as u64, self.regs.r[0]);
+            let target_addr = self.regs.r[7] as u64;
+            self.write_u32_raw(target_addr, self.regs.r[0]);
+            if self.matches_watchpoint(target_addr, 4, true) {
+                self.dfsr |= crate::dwt::DFSR_DWTTRAP;
+                self.halted = true;
+                self.regs.pc = (pc + 2) as u32;
+                return true;
+            }
             self.regs.pc = (pc + 2) as u32;
         } else if h1 == 0x4770 {
             // BX lr
@@ -946,8 +983,37 @@ impl ProbeBackend for SimProbeBackend {
 
     fn continue_core(&mut self) -> McuResult<()> {
         let mut s = self.state.lock().unwrap();
+        s.halted = false;
+        let cache_nc = *self.fault.lock().unwrap() == SimFault::CacheNotCoherent;
+        let has_wps = !s.watchpoints.is_empty();
+        if has_wps {
+            let has_val_match = s.watchpoints.iter().any(|w| w.3.is_some());
+            let max_cycles = if has_val_match { 64 } else { 1 };
+            let touched_addrs = [
+                (DEMO_LIVE_BASE, 4u32),
+                (DEMO_LIVE_BASE + 4, 4),
+                (DEMO_LIVE_BASE + 8, 4),
+                (DEMO_LIVE_BASE + 12, 4),
+                (DEMO_LIVE_BASE + 16, 4),
+                (DEMO_LIVE_BASE + 20, 4),
+            ];
+            for _ in 0..max_cycles {
+                s.step_control_cycle(cache_nc);
+                if touched_addrs
+                    .iter()
+                    .any(|&(a, sz)| s.matches_watchpoint(a, sz, true))
+                {
+                    s.dfsr |= crate::dwt::DFSR_DWTTRAP;
+                    s.halted = true;
+                    return Ok(());
+                }
+            }
+        }
         for _ in 0..256 {
             let stuck = s.exec_one_thumb_instr();
+            if s.halted && (s.dfsr & crate::dwt::DFSR_DWTTRAP) != 0 {
+                return Ok(());
+            }
             let cur_pc = (s.regs.pc as u64) & !1;
             if s.breakpoints.contains(&cur_pc) {
                 s.halted = true;
@@ -999,6 +1065,60 @@ impl ProbeBackend for SimProbeBackend {
     fn clear_hw_breakpoint(&mut self, addr: u64) -> McuResult<()> {
         let mut s = self.state.lock().unwrap();
         s.breakpoints.remove(&(addr & !1));
+        Ok(())
+    }
+
+    fn set_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<bool> {
+        let mut s = self.state.lock().unwrap();
+        let entry = (addr, size.max(1), access, match_value);
+        if s.watchpoints.contains(&entry) {
+            return Ok(match_value.is_some());
+        }
+        let used_slots: usize = s
+            .watchpoints
+            .iter()
+            .map(|w| if w.3.is_some() { 2 } else { 1 })
+            .sum();
+        let need = if match_value.is_some() { 2 } else { 1 };
+        if used_slots + need > 4 {
+            return Err(McuError::new(
+                ErrorCode::InvalidInput,
+                FailureStage::ProbeConnect,
+                "Hardware watchpoint limit reached (max 4 for Cortex-M DWT).",
+                false,
+                "Clear an existing watchpoint before adding another.",
+            ));
+        }
+        s.watchpoints.push(entry);
+        Ok(match_value.is_some())
+    }
+
+    fn clear_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<()> {
+        let mut s = self.state.lock().unwrap();
+        let entry = (addr, size.max(1), access, match_value);
+        s.watchpoints.retain(|&w| w != entry);
+        Ok(())
+    }
+
+    fn read_dfsr(&mut self) -> McuResult<u32> {
+        Ok(self.state.lock().unwrap().dfsr)
+    }
+
+    fn clear_dfsr(&mut self, bits: u32) -> McuResult<()> {
+        let mut s = self.state.lock().unwrap();
+        s.dfsr &= !bits;
         Ok(())
     }
 

@@ -775,6 +775,125 @@ dialog.sdk-dialog .dialog-head { display: flex; align-items: center; justify-con
   border: 2px solid var(--err);
   box-shadow: none;
 }
+.monaco-bp-glyph-cond::before {
+  background: #f59e0b;
+  border: 1.5px solid #e51400;
+  box-shadow: 0 0 5px rgba(245, 158, 11, 0.6);
+}
+.monaco-bp-glyph-disabled::before {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+  box-shadow: none;
+}
+
+dialog.dialog-breakpoints {
+  max-inline-size: min(680px, 94vw);
+  inline-size: min(680px, 94vw);
+  padding: 14px 16px;
+}
+.bp-dlg-list {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  min-block-size: 132px;
+  max-block-size: 200px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.bp-dlg-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-block-end: 1px solid var(--border-subtle, var(--border));
+  cursor: pointer;
+}
+.bp-dlg-row:hover { background: var(--surface-hover, rgba(255,255,255,0.05)); }
+.bp-dlg-row.is-selected {
+  background: var(--accent-soft, rgba(14, 99, 156, 0.25));
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.bp-dlg-kind {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.bp-dlg-kind.is-wp { border-color: #38bdf8; color: #38bdf8; }
+.bp-dlg-kind.is-cond { border-color: #f59e0b; color: #f59e0b; }
+.bp-dlg-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 196px;
+  gap: 12px;
+  margin-block-start: 10px;
+  align-items: start;
+}
+.bp-dlg-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bp-dlg-field {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.bp-dlg-field input {
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+.bp-dlg-access-box {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px 10px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.bp-dlg-access-checks {
+  display: flex;
+  gap: 14px;
+}
+.bp-dlg-size-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px;
+  align-items: start;
+}
+.bp-dlg-size-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bp-dlg-unit-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block-start: 14px;
+}
+.bp-dlg-status {
+  min-block-size: 18px;
+  margin-block-start: 8px;
+}
+.bp-dlg-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 10px;
+}
+.bp-dlg-footer-left {
+  display: flex;
+  gap: 8px;
+}
 .monaco-bp-line { background: rgba(229, 20, 0, 0.12); }
 .monaco-pc-glyph::before {
   content: "▶";

@@ -1,4 +1,5 @@
 import { $, api, displayPath, el, logEvent, normalizePathKey, saveBreakpointsToStorage, state } from "../core/state";
+import { getSavedConfigForSource, openBreakpointsDialog, removeLocalConfigForSource } from "../debug/breakpointsDialog";
 import type { OpenTab } from "../core/types";
 import { commandRegistry } from "../commands/registry";
 import { FALLBACK_CPP_KEYWORDS, lspClient, lspLocationsToMonaco, lspRangeToMonaco, mapLspCompletionKind } from "./lsp";
@@ -203,20 +204,42 @@ export function syncEditorDecorations(): void {
       if (ln < 1 || ln > maxLine) continue;
       const base = (tab.path.split(/[\\/]/).pop() || "").toLowerCase();
       const bound = (state.boundBreakpoints || []).find((b) => {
+        if (b.kind === "watchpoint") return false;
         const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
         return bf === base && (b.line === ln || b.requested_line === ln);
       });
-      const failed = Boolean(bound && bound.enabled === false);
+      const savedCfg = getSavedConfigForSource(tab.path, ln);
+      const failed = Boolean(bound && (bound.last_error || (bound.enabled === false && !savedCfg?.enabled)));
+      const disabled = bound ? bound.enabled === false && !failed : savedCfg ? !savedCfg.enabled : false;
+      const cond = bound?.condition || savedCfg?.condition || null;
+      const cnt = bound?.hit_count_target ?? savedCfg?.hit_count_target ?? 1;
+      const cmd = bound?.command || savedCfg?.command || null;
+      const isCond = Boolean(cond || cnt > 1 || cmd);
+      const extraParts: string[] = [];
+      if (cond) extraParts.push(`if: ${cond}`);
+      if (cnt > 1) extraParts.push(`Count: ${bound?.hit_count || 0}/${cnt}`);
+      if (cmd) extraParts.push(`Log: ${cmd}`);
+      if (bound?.total_hits) extraParts.push(`Hits: ${bound.total_hits}`);
+      const extra = extraParts.length ? `\n${extraParts.join(" · ")}` : "";
       const hover = failed
-        ? `硬件断点恢复失败 (Line ${ln}) @ 0x${bound!.address.toString(16).padStart(8, "0")} — 请点击“同步”或检查硬件断点槽位`
-        : bound
-          ? `源码断点 (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")}`
-          : `断点 (Line ${ln})`;
+        ? `断点错误 (Line ${ln}) @ 0x${bound!.address.toString(16).padStart(8, "0")} — ${bound!.last_error || "恢复失败"}${extra}`
+        : disabled
+          ? `已禁用断点 (Line ${ln})${extra}`
+          : bound
+            ? `${isCond ? "条件断点" : "源码断点"} (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")}${extra}`
+            : `${isCond ? "条件断点" : "断点"} (Line ${ln})${extra}`;
+      const glyphClass = failed
+        ? "monaco-bp-glyph monaco-bp-glyph-failed"
+        : disabled
+          ? "monaco-bp-glyph monaco-bp-glyph-disabled"
+          : isCond
+            ? "monaco-bp-glyph monaco-bp-glyph-cond"
+            : "monaco-bp-glyph";
       decs.push({
         range: new window.monaco.Range(ln, 1, ln, 1),
         options: {
           isWholeLine: true,
-          glyphMarginClassName: failed ? "monaco-bp-glyph monaco-bp-glyph-failed" : "monaco-bp-glyph",
+          glyphMarginClassName: glyphClass,
           className: "monaco-bp-line",
           glyphMarginHoverMessage: { value: hover },
         },
@@ -248,7 +271,10 @@ export function toggleSourceBreakpoint(filePath: string | null, lineNum: number)
   }
   const adding = !set.has(lineNum);
   if (adding) set.add(lineNum);
-  else set.delete(lineNum);
+  else {
+    set.delete(lineNum);
+    removeLocalConfigForSource(filePath, lineNum);
+  }
   if (!set.size) state.sourceBreakpoints.delete(key);
   saveBreakpointsToStorage();
   syncEditorDecorations();
@@ -308,7 +334,9 @@ export function renderBreakpointsList(hwBreakpoints?: number[], details?: any[])
   if (bpBadge) {
     let sourceCount = 0;
     for (const s of state.sourceBreakpoints.values()) sourceCount += s.size;
-    bpBadge.textContent = String(Math.max(lastHwBreakpoints.length, sourceCount));
+    const wpCount = (state.boundBreakpoints || []).filter((b) => b.kind === "watchpoint").length
+      || (state.breakpointConfigs || []).filter((c) => c.kind === "watchpoint").length;
+    bpBadge.textContent = String(Math.max(lastHwBreakpoints.length + wpCount, sourceCount + wpCount));
   }
 
   const shownAddrs = new Set<number>();
@@ -318,32 +346,106 @@ export function renderBreakpointsList(hwBreakpoints?: number[], details?: any[])
     const baseName = fullPath.split(/[\\/]/).pop() || fullPath;
     for (const ln of Array.from(set).sort((a, b) => a - b)) {
       const bound = (state.boundBreakpoints || []).find((b) => {
+        if (b.kind === "watchpoint") return false;
         const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
         return bf === baseName.toLowerCase() && (b.line === ln || b.requested_line === ln);
       });
+      const savedCfg = getSavedConfigForSource(fullPath, ln);
       if (bound) shownAddrs.add(bound.address);
-      const failed = Boolean(bound && bound.enabled === false);
+      const failed = Boolean(bound && bound.last_error);
+      const enabled = bound ? bound.enabled !== false : savedCfg ? savedCfg.enabled : true;
+      const cond = bound?.condition || savedCfg?.condition || null;
+      const cnt = bound?.hit_count_target ?? savedCfg?.hit_count_target ?? 1;
+      const suffix = `${cond ? ` [if ${cond}]` : ""}${cnt > 1 ? ` [×${cnt}]` : ""}`;
       const label = failed
-        ? `⚠ ${baseName}:${ln} @ 0x${bound!.address.toString(16).padStart(8, "0")} (恢复失败)`
+        ? `⚠ ${baseName}:${ln}${suffix} (${bound!.last_error})`
         : bound
-          ? `● ${baseName}:${ln} @ 0x${bound.address.toString(16).padStart(8, "0")}`
-          : `○ ${baseName}:${ln} (待同步)`;
+          ? `${enabled ? "●" : "○"} ${baseName}:${ln} @ 0x${bound.address.toString(16).padStart(8, "0")}${suffix}`
+          : `○ ${baseName}:${ln}${suffix} (待同步)`;
       bpList.appendChild(el("div", { class: "section-row" }, [
         el("button", {
           type: "button",
           class: `btn btn-xs mono ${failed ? "bp-badge-failed" : bound ? "bp-badge-bound" : "bp-badge-pending"}`,
-          style: "border:none;background:transparent;padding:0;text-align:left;cursor:pointer",
+          style: "border:none;background:transparent;padding:0;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
           text: label,
           onclick: () => openEditorFile(fullPath, ln, null, true),
+        }),
+        el("span", { style: "display:flex;gap:2px;flex-shrink:0" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            title: "编辑条件断点",
+            text: "✎",
+            onclick: () => openBreakpointsDialog({
+              expression: `${fullPath}:${ln}`,
+              condition: cond || "",
+              count: cnt,
+              command: bound?.command || savedCfg?.command || "",
+              editId: bound?.id,
+            }),
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "×",
+            onclick: () => toggleSourceBreakpoint(fullPath, ln),
+          }),
+        ]),
+      ]));
+    }
+  }
+
+  for (const bp of state.boundBreakpoints || []) {
+    if (bp.kind !== "watchpoint") continue;
+    const acc = bp.access === "read" ? "R" : bp.access === "read_write" ? "RW" : "W";
+    const condSuffix = bp.condition ? ` [if ${bp.condition}]` : "";
+    bpList.appendChild(el("div", { class: "section-row" }, [
+      el("span", {
+        class: bp.last_error ? "bp-badge-failed" : bp.enabled === false ? "muted" : "bp-badge-bound",
+        style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
+        text: `${bp.enabled === false ? "○" : "◆"} ${bp.expression || `0x${bp.address.toString(16)}`} [${acc} ${bp.size || 4}B${bp.watchpoint_mode === "hw_value" || bp.hw_match_value != null ? " · HW" : bp.watchpoint_mode === "sw_poll" ? " · SW-Poll" : bp.condition ? " · SW" : ""}]${condSuffix}`,
+        title: bp.watchpoint_mode === "hw_value" || bp.hw_match_value != null
+          ? "DWT 硬件数据值匹配已启用（零停核全速运行）"
+          : bp.watchpoint_mode === "sw_poll"
+            ? "检测到高频写入，已自动切换为零停核高速监测（接近目标值时自动重装 DWT 精确捕获）"
+            : bp.condition
+              ? "当前芯片不支持 DWT DATAVMATCH 或条件非简单相等，已启用软件条件评估"
+              : undefined,
+      }),
+      el("span", { style: "display:flex;gap:2px;flex-shrink:0" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          title: "编辑数据断点",
+          text: "✎",
+          onclick: () => openBreakpointsDialog({
+            expression: bp.expression || `0x${bp.address.toString(16).padStart(8, "0")}`,
+            condition: bp.condition || "",
+            count: bp.hit_count_target || 1,
+            command: bp.command || "",
+            access: bp.access || "write",
+            size: bp.size || 4,
+            editId: bp.id,
+          }),
         }),
         el("button", {
           type: "button",
           class: "btn btn-xs",
           text: "×",
-          onclick: () => toggleSourceBreakpoint(fullPath, ln),
+          onclick: async () => {
+            const { json } = await api("/api/debug/breakpoint", {
+              method: "POST",
+              body: JSON.stringify({
+                session_id: state.activeSession?.session_id,
+                action: "clear",
+                id: bp.id,
+              }),
+            });
+            if (json.ok) renderBreakpointsList(json.data?.breakpoints || [], json.data?.breakpoint_details || []);
+          },
         }),
-      ]));
-    }
+      ]),
+    ]));
   }
 
   for (const bp of lastHwBreakpoints) {
@@ -486,6 +588,27 @@ export function initMonacoEditor(): void {
 
   monacoEditor.onMouseDown((e: any) => {
     if (e.target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) {
+      if (e.event?.rightButton) {
+        e.event.preventDefault();
+        const ln = e.target.position.lineNumber;
+        if (state.activeTabPath) {
+          const base = (state.activeTabPath.split(/[\\/]/).pop() || "").toLowerCase();
+          const bound = (state.boundBreakpoints || []).find((b) => {
+            if (b.kind === "watchpoint") return false;
+            const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+            return bf === base && (b.line === ln || b.requested_line === ln);
+          });
+          const saved = getSavedConfigForSource(state.activeTabPath, ln);
+          openBreakpointsDialog({
+            expression: `${state.activeTabPath}:${ln}`,
+            condition: bound?.condition || saved?.condition || "",
+            count: bound?.hit_count_target ?? saved?.hit_count_target ?? 1,
+            command: bound?.command || saved?.command || "",
+            editId: bound?.id,
+          });
+        }
+        return;
+      }
       toggleSourceBreakpoint(state.activeTabPath, e.target.position.lineNumber);
     }
   });
@@ -749,6 +872,32 @@ export function initMonacoEditor(): void {
     if (state.activeSession) commandRegistry.execute("debug.continue");
   });
   monacoEditor.addCommand(M.KeyCode.F9, () => commandRegistry.execute("debug.toggleBreakpoint"));
+  monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyMod.Shift | M.KeyCode.KeyB, () => commandRegistry.execute("debug.breakpoints"));
+  monacoEditor.addAction({
+    id: "mcu.editConditionalBreakpoint",
+    label: "编辑条件断点 (Edit Conditional Breakpoint)…",
+    contextMenuGroupId: "navigation",
+    contextMenuOrder: 20,
+    run: (ed: any) => {
+      const pos = ed?.getPosition();
+      if (!state.activeTabPath || !pos?.lineNumber) return;
+      const ln = pos.lineNumber;
+      const base = (state.activeTabPath.split(/[\\/]/).pop() || "").toLowerCase();
+      const bound = (state.boundBreakpoints || []).find((b) => {
+        if (b.kind === "watchpoint") return false;
+        const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+        return bf === base && (b.line === ln || b.requested_line === ln);
+      });
+      const saved = getSavedConfigForSource(state.activeTabPath, ln);
+      openBreakpointsDialog({
+        expression: `${state.activeTabPath}:${ln}`,
+        condition: bound?.condition || saved?.condition || "",
+        count: bound?.hit_count_target ?? saved?.hit_count_target ?? 1,
+        command: bound?.command || saved?.command || "",
+        editId: bound?.id,
+      });
+    },
+  });
   monacoEditor.addCommand(M.KeyCode.F10, () => {
     if (state.activeSession) commandRegistry.execute("debug.stepOver");
   });

@@ -1,4 +1,4 @@
-use mcu_engine::{FlashOptions, McuError, TraceConfig, TuneMode};
+use mcu_engine::{BreakpointSpec, FlashOptions, McuError, TraceConfig, TuneMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -183,6 +183,22 @@ pub enum IpcRequest {
         session_id: Option<String>,
         file: String,
         line: u32,
+    },
+    DebugBreakpointUpsert {
+        session_id: Option<String>,
+        spec: BreakpointSpec,
+    },
+    DebugBreakpointToggle {
+        session_id: Option<String>,
+        id: u64,
+        enabled: bool,
+    },
+    DebugBreakpointRemove {
+        session_id: Option<String>,
+        id: Option<u64>,
+        address: Option<u64>,
+        #[serde(default)]
+        clear_all: bool,
     },
     DebugDisassemble {
         session_id: Option<String>,

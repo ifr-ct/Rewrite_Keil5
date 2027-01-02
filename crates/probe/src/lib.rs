@@ -1,4 +1,5 @@
 pub mod dbgconf;
+pub mod dwt;
 pub mod fast_verify;
 pub mod flm;
 pub mod sim;

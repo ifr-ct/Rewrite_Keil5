@@ -189,6 +189,7 @@ export interface StudioState {
   lastFindCursor: number;
   lastDiagnostics: BuildDiagnostic[];
   sourceBreakpoints: Map<string, Set<number>>;
+  breakpointConfigs: SavedBreakpointConfig[];
   haltedPcLocation: { path: string; line: number } | null;
   lastDebugSnapshot: any;
   selectedFrameIndex: number;
@@ -198,17 +199,48 @@ export interface StudioState {
   periodicDebugTimer: number | null;
   prevRegisters: Record<string, number> | null;
   prevMemoryDump: { address: number; bytes: number[] } | null;
-  boundBreakpoints: Array<{
-    address: number;
-    file?: string | null;
-    line?: number | null;
-    requested_line?: number | null;
-    symbol?: string | null;
-    enabled?: boolean;
-  }>;
+  boundBreakpoints: BoundBreakpointInfo[];
   debugStartMode: DebugStartMode;
   runConfig: StudioRunConfig;
   availableProbes: Array<{ serial: string; identifier: string }>;
+}
+
+export interface BoundBreakpointInfo {
+  id?: number;
+  kind?: "execution" | "watchpoint";
+  address: number;
+  file?: string | null;
+  line?: number | null;
+  requested_line?: number | null;
+  symbol?: string | null;
+  enabled?: boolean;
+  condition?: string | null;
+  hit_count_target?: number;
+  hit_count?: number;
+  total_hits?: number;
+  command?: string | null;
+  access?: "read" | "write" | "read_write" | null;
+  size?: number | null;
+  expression?: string | null;
+  last_error?: string | null;
+  hw_match_value?: number | null;
+  watchpoint_mode?: "hw_value" | "hw_trap" | "sw_poll" | null;
+}
+
+export interface SavedBreakpointConfig {
+  key: string;
+  kind: "execution" | "watchpoint";
+  expression: string;
+  file?: string | null;
+  line?: number | null;
+  address?: number | null;
+  condition?: string | null;
+  hit_count_target?: number;
+  command?: string | null;
+  access?: "read" | "write" | "read_write" | null;
+  size?: number | null;
+  size_unit?: "bytes" | "objects";
+  enabled: boolean;
 }
 
 declare global {
@@ -225,6 +257,7 @@ declare global {
     __mcuOnScopeTabClosed?: () => void;
     __mcuOnScopeThemeChange?: () => void;
     __mcuOnBreakpointChanged?: () => void;
+    __mcuOnBreakpointsUpdated?: () => void;
     mcuStudio?: {
       commands: any;
       state: StudioState;

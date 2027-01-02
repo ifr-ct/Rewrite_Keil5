@@ -83,6 +83,22 @@
     } catch {
     }
   }
+  function loadSavedBreakpointConfigs() {
+    try {
+      const raw = localStorage.getItem("mcu-ide-breakpoint-configs");
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function saveBreakpointConfigsToStorage() {
+    try {
+      localStorage.setItem("mcu-ide-breakpoint-configs", JSON.stringify(state.breakpointConfigs || []));
+    } catch {
+    }
+  }
   var state = {
     project: null,
     activeTarget: null,
@@ -127,6 +143,7 @@
     lastFindCursor: -1,
     lastDiagnostics: [],
     sourceBreakpoints: loadSavedBreakpoints(),
+    breakpointConfigs: loadSavedBreakpointConfigs(),
     haltedPcLocation: null,
     lastDebugSnapshot: null,
     selectedFrameIndex: 0,
@@ -849,6 +866,7 @@
     ["Run to Cursor Line (\u8FD0\u884C\u5230\u5149\u6807\u884C)", "\u8FD0\u884C\u5230\u5149\u6807\u884C", "Run to Cursor Line"],
     ["Step Instruction (\u6C47\u7F16\u5355\u6B65)", "\u6C47\u7F16\u5355\u6B65", "Step Instruction"],
     ["Toggle Breakpoint", "\u5207\u6362\u65AD\u70B9", "Toggle Breakpoint"],
+    ["Breakpoints\u2026", "\u6761\u4EF6\u65AD\u70B9\u4E0E\u89C2\u5BDF\u70B9\u2026", "Breakpoints\u2026"],
     ["Call Stack & Locals", "\u8C03\u7528\u6808\u4E0E\u5C40\u90E8\u53D8\u91CF", "Call Stack & Locals"],
     ["Disassembly Window (\u53CD\u6C47\u7F16)", "\u53CD\u6C47\u7F16\u7A97\u53E3", "Disassembly Window"],
     ["Memory Window (\u5185\u5B58)", "\u5185\u5B58\u7A97\u53E3", "Memory Window"],
@@ -1245,6 +1263,475 @@
     updateToggleUi(currentLocale);
     translateDom(document.body, currentLocale);
     startObserver();
+  }
+
+  // src/debug/breakpointsDialog.ts
+  var selectedKey = null;
+  var selectedId = null;
+  var onSnapshotCb = null;
+  var onChangedCb = null;
+  function registerBreakpointsDialogCallbacks(onSnapshot, onChanged) {
+    onSnapshotCb = onSnapshot;
+    onChangedCb = onChanged;
+  }
+  function normalizeAccessFromChecks() {
+    const rd = Boolean($("bpDlgAccessRead")?.checked);
+    const wr = Boolean($("bpDlgAccessWrite")?.checked);
+    if (rd && wr) return "read_write";
+    if (rd) return "read";
+    if (wr) return "write";
+    return null;
+  }
+  function syncAccessControls() {
+    const access = normalizeAccessFromChecks();
+    const isWp = access !== null;
+    const sizeInput = $("bpDlgSize");
+    const unitBytes = $("bpDlgUnitBytes");
+    const unitObjects = $("bpDlgUnitObjects");
+    if (sizeInput) sizeInput.disabled = !isWp;
+    if (unitBytes) unitBytes.disabled = !isWp;
+    if (unitObjects) unitObjects.disabled = !isWp;
+  }
+  function setStatus(msg, isError = false) {
+    const node = $("bpDlgStatus");
+    if (!node) return;
+    node.textContent = msg;
+    node.style.color = isError ? "var(--err)" : "var(--muted)";
+  }
+  function formatAccessShort(access) {
+    if (access === "read") return "R";
+    if (access === "write") return "W";
+    if (access === "read_write") return "RW";
+    return "";
+  }
+  function parseSourceLineExpr(raw) {
+    const m = /^(.+):(\d+)$/.exec(raw.trim());
+    if (!m || raw.trim().toLowerCase().startsWith("0x")) return null;
+    const ln = Number.parseInt(m[2], 10);
+    if (!Number.isInteger(ln) || ln <= 0) return null;
+    return { file: m[1].trim(), line: ln };
+  }
+  function fillFormFromItem(item) {
+    const expr = item.expression || (item.file && item.line ? `${item.file}:${item.line}` : "") || (item.address ? `0x${item.address.toString(16).padStart(8, "0")}` : "");
+    $("bpDlgExpr").value = expr;
+    $("bpDlgCond").value = item.condition || "";
+    $("bpDlgCount").value = String(Math.max(1, item.hit_count_target || 1));
+    $("bpDlgCmd").value = item.command || "";
+    $("bpDlgAccessRead").checked = item.access === "read" || item.access === "read_write";
+    $("bpDlgAccessWrite").checked = item.access === "write" || item.access === "read_write";
+    $("bpDlgSize").value = String(Math.max(1, item.size || 1));
+    const unitObjects = $("bpDlgUnitObjects");
+    const unitBytes = $("bpDlgUnitBytes");
+    if (item.size_unit === "objects") {
+      unitObjects.checked = true;
+    } else {
+      unitBytes.checked = true;
+    }
+    syncAccessControls();
+  }
+  function upsertLocalConfig(cfg) {
+    const list = state.breakpointConfigs || [];
+    const idx = list.findIndex((c) => c.key === cfg.key);
+    if (idx >= 0) list[idx] = cfg;
+    else list.push(cfg);
+    state.breakpointConfigs = list;
+    saveBreakpointConfigsToStorage();
+    if (cfg.kind === "execution" && cfg.file && cfg.line) {
+      const key = normalizePathKey(cfg.file);
+      let set = state.sourceBreakpoints.get(key);
+      if (!set) {
+        set = /* @__PURE__ */ new Set();
+        state.sourceBreakpoints.set(key, set);
+      }
+      set.add(cfg.line);
+      saveBreakpointsToStorage();
+    }
+  }
+  function removeLocalConfigForSource(filePath, line) {
+    const norm = normalizePathKey(filePath);
+    const base = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
+    state.breakpointConfigs = (state.breakpointConfigs || []).filter((c) => {
+      if (c.kind !== "execution" || !c.file || c.line !== line) return true;
+      const cn = normalizePathKey(c.file);
+      const cbase = (c.file.split(/[\\/]/).pop() || c.file).toLowerCase();
+      return cn !== norm && cbase !== base;
+    });
+    saveBreakpointConfigsToStorage();
+  }
+  function getSavedConfigForSource(filePath, line) {
+    const norm = normalizePathKey(filePath);
+    const base = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
+    return (state.breakpointConfigs || []).find((c) => {
+      if (c.kind !== "execution" || !c.file || c.line !== line) return false;
+      const cn = normalizePathKey(c.file);
+      const cbase = (c.file.split(/[\\/]/).pop() || c.file).toLowerCase();
+      return cn === norm || cbase === base;
+    });
+  }
+  function renderBreakpointsDialogList() {
+    const listEl = $("bpDlgList");
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const bound = state.activeSession ? state.boundBreakpoints || [] : [];
+    const saved = state.breakpointConfigs || [];
+    let fpbCount = 0;
+    let dwtCount = 0;
+    const rows = [];
+    if (state.activeSession && bound.length > 0) {
+      for (const b of bound) {
+        const isWp = b.kind === "watchpoint";
+        if (isWp && b.enabled !== false) dwtCount += 1;
+        if (!isWp && b.enabled !== false) fpbCount += 1;
+        const base = b.file ? b.file.split(/[\\/]/).pop() || b.file : "";
+        const loc = isWp ? `${b.expression || `0x${b.address.toString(16).padStart(8, "0")}`} @ 0x${b.address.toString(16).padStart(8, "0")}` : base && b.line ? `${base}:${b.line} @ 0x${b.address.toString(16).padStart(8, "0")}` : `0x${b.address.toString(16).padStart(8, "0")}${b.symbol ? ` (${b.symbol})` : ""}`;
+        const metaParts = [];
+        if (b.condition) metaParts.push(`if ${b.condition}`);
+        if ((b.hit_count_target || 1) > 1) metaParts.push(`cnt ${b.hit_count || 0}/${b.hit_count_target}`);
+        if ((b.total_hits || 0) > 0) metaParts.push(`hits=${b.total_hits}`);
+        if (b.command) metaParts.push(`log: ${b.command}`);
+        const rKey = `bound:${b.id ?? b.address}`;
+        rows.push({
+          rowKey: rKey,
+          id: b.id ?? null,
+          kind: isWp ? "watchpoint" : "execution",
+          enabled: b.enabled !== false,
+          label: isWp ? `${loc} [${formatAccessShort(b.access)} ${b.size || 4}B${b.watchpoint_mode === "hw_value" || b.hw_match_value != null ? " \xB7 HW" : b.watchpoint_mode === "sw_poll" ? " \xB7 SW-Poll" : b.condition ? " \xB7 SW" : ""}]` : loc,
+          meta: metaParts.join(" \xB7 "),
+          err: b.last_error || null,
+          onSelect: () => {
+            selectedKey = rKey;
+            selectedId = b.id ?? null;
+            fillFormFromItem(b);
+            renderBreakpointsDialogList();
+          },
+          onToggle: async (checked) => {
+            if (b.id == null) return;
+            const { json } = await api("/api/debug/breakpoint", {
+              method: "POST",
+              body: JSON.stringify({
+                session_id: state.activeSession?.session_id,
+                action: "toggle",
+                id: b.id,
+                enabled: checked
+              })
+            });
+            if (json.ok) onSnapshotCb?.(json.data);
+            else setStatus(json.error?.message || "Toggle failed", true);
+          }
+        });
+      }
+    } else {
+      for (const c of saved) {
+        const isWp = c.kind === "watchpoint";
+        const metaParts = [];
+        if (c.condition) metaParts.push(`if ${c.condition}`);
+        if ((c.hit_count_target || 1) > 1) metaParts.push(`cnt 1/${c.hit_count_target}`);
+        if (c.command) metaParts.push(`log: ${c.command}`);
+        rows.push({
+          rowKey: `saved:${c.key}`,
+          id: null,
+          kind: c.kind,
+          enabled: c.enabled,
+          label: isWp ? `${c.expression} [${formatAccessShort(c.access)} ${c.size || 1}${c.size_unit === "objects" ? " obj" : "B"}]` : c.expression,
+          meta: metaParts.join(" \xB7 ") || "\u5F85\u8C03\u8BD5\u4F1A\u8BDD\u8FDE\u63A5\u540E\u540C\u6B65",
+          err: null,
+          onSelect: () => {
+            selectedKey = `saved:${c.key}`;
+            selectedId = null;
+            fillFormFromItem(c);
+            renderBreakpointsDialogList();
+          },
+          onToggle: async (checked) => {
+            c.enabled = checked;
+            saveBreakpointConfigsToStorage();
+            onChangedCb?.();
+            renderBreakpointsDialogList();
+          }
+        });
+      }
+      for (const [key, set] of state.sourceBreakpoints.entries()) {
+        const openTab = state.openTabs.find((t2) => normalizePathKey(t2.path) === key);
+        const fullPath = openTab?.path || key;
+        const base = fullPath.split(/[\\/]/).pop() || fullPath;
+        for (const ln of Array.from(set).sort((a, b) => a - b)) {
+          if (getSavedConfigForSource(fullPath, ln)) continue;
+          const rKey = `src:${key}:${ln}`;
+          rows.push({
+            rowKey: rKey,
+            id: null,
+            kind: "execution",
+            enabled: true,
+            label: `${base}:${ln}`,
+            meta: "\u6E90\u7801\u65AD\u70B9 (\u5F85\u540C\u6B65)",
+            err: null,
+            onSelect: () => {
+              selectedKey = rKey;
+              selectedId = null;
+              fillFormFromItem({ file: fullPath, line: ln, hit_count_target: 1 });
+              renderBreakpointsDialogList();
+            },
+            onToggle: async () => {
+            }
+          });
+        }
+      }
+    }
+    if (!rows.length) {
+      listEl.appendChild(el("div", {
+        class: "muted small",
+        style: "padding:12px;text-align:center",
+        text: "\u6682\u65E0\u65AD\u70B9\u6216\u6570\u636E\u89C2\u5BDF\u70B9\u3002\u5728\u4E0B\u65B9\u8F93\u5165 Expression \u540E\u70B9\u51FB Define \u6DFB\u52A0\u3002"
+      }));
+    } else {
+      for (const r of rows) {
+        const badgeClass = r.kind === "watchpoint" ? "bp-dlg-kind is-wp" : r.meta.includes("if ") ? "bp-dlg-kind is-cond" : "bp-dlg-kind";
+        const badgeText = r.kind === "watchpoint" ? "DWT" : r.meta.includes("if ") ? "IF" : "BP";
+        const chk = el("input", {
+          type: "checkbox",
+          onclick: (e) => e.stopPropagation(),
+          onchange: (e) => {
+            void r.onToggle(e.target.checked);
+          }
+        });
+        chk.checked = r.enabled;
+        listEl.appendChild(el("div", {
+          class: `bp-dlg-row${selectedKey === r.rowKey ? " is-selected" : ""}`,
+          onclick: r.onSelect
+        }, [
+          chk,
+          el("span", { class: badgeClass, text: badgeText }),
+          el("div", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, [
+            el("span", { text: r.label }),
+            r.meta ? el("span", { class: "muted", text: `  \u2014  ${r.meta}` }) : el("span")
+          ]),
+          r.err ? el("span", { class: "bp-badge-failed", text: `\u26A0 ${r.err}` }) : el("span")
+        ]));
+      }
+    }
+    const killSel = $("bpDlgKillSelBtn");
+    if (killSel) killSel.disabled = !selectedKey;
+    if (state.activeSession) {
+      setStatus(`FPB: ${fpbCount}/6 \xB7 DWT: ${dwtCount}/4`);
+    } else {
+      setStatus("\u672A\u8FDE\u63A5\u8C03\u8BD5\u5668\uFF1A\u65AD\u70B9\u4E0E\u89C2\u5BDF\u70B9\u5DF2\u4FDD\u5B58\u5230\u672C\u5730\uFF0C\u5F00\u59CB\u8C03\u8BD5\u65F6\u81EA\u52A8\u540C\u6B65\u3002");
+    }
+  }
+  function openBreakpointsDialog(prefill) {
+    const dlg = $("breakpointsDialog");
+    if (!dlg) return;
+    selectedId = prefill?.editId ?? null;
+    selectedKey = prefill?.editKey ?? (prefill?.editId != null ? `bound:${prefill.editId}` : null);
+    if (prefill) {
+      fillFormFromItem({
+        expression: prefill.expression,
+        condition: prefill.condition,
+        hit_count_target: prefill.count,
+        command: prefill.command,
+        access: prefill.access ?? null,
+        size: prefill.size ?? 1,
+        size_unit: prefill.size_unit ?? "bytes"
+      });
+    } else {
+      syncAccessControls();
+    }
+    renderBreakpointsDialogList();
+    if (!dlg.open) dlg.showModal();
+    $("bpDlgExpr")?.focus();
+  }
+  async function handleDefine() {
+    const expr = $("bpDlgExpr").value.trim();
+    if (!expr) {
+      setStatus("\u8BF7\u8F93\u5165 Expression (\u5982 main.c:42\u30010x08000208 \u6216 huart3.RxState)\u3002", true);
+      return;
+    }
+    const condRaw = $("bpDlgCond").value.trim();
+    const countVal = Math.max(1, Number.parseInt($("bpDlgCount").value || "1", 10) || 1);
+    const cmdRaw = $("bpDlgCmd").value.trim();
+    const access = normalizeAccessFromChecks();
+    const sizeVal = Math.max(1, Number.parseInt($("bpDlgSize").value || "1", 10) || 1);
+    const sizeUnit = $("bpDlgUnitObjects").checked ? "objects" : "bytes";
+    const fl = access === null ? parseSourceLineExpr(expr) : null;
+    const isAddr = access === null && /^0x[0-9a-f]+$/i.test(expr);
+    const payload = {
+      action: selectedId != null ? "update" : "set",
+      kind: access !== null ? "watchpoint" : "execution",
+      expression: expr,
+      condition: condRaw || void 0,
+      hit_count_target: countVal,
+      command: cmdRaw || void 0,
+      enabled: true
+    };
+    if (selectedId != null) payload.id = selectedId;
+    if (access !== null) {
+      payload.access = access;
+      payload.size = sizeVal;
+      payload.size_unit = sizeUnit;
+    } else if (fl) {
+      payload.file = fl.file;
+      payload.line = fl.line;
+    } else if (isAddr) {
+      payload.address = Number.parseInt(expr, 16);
+    }
+    const cfgKey = access !== null ? `wp:${expr}:${access}` : fl ? `src:${normalizePathKey(fl.file)}:${fl.line}` : `exec:${expr}`;
+    const cfg = {
+      key: cfgKey,
+      kind: access !== null ? "watchpoint" : "execution",
+      expression: expr,
+      file: fl?.file ?? null,
+      line: fl?.line ?? null,
+      address: isAddr ? Number.parseInt(expr, 16) : null,
+      condition: condRaw || null,
+      hit_count_target: countVal,
+      command: cmdRaw || null,
+      access,
+      size: access !== null ? sizeVal : null,
+      size_unit: access !== null ? sizeUnit : void 0,
+      enabled: true
+    };
+    if (state.activeSession) {
+      const { json } = await api("/api/debug/breakpoint", {
+        method: "POST",
+        body: JSON.stringify({ ...payload, session_id: state.activeSession.session_id })
+      });
+      if (!json.ok) {
+        setStatus(json.error?.message || "Define breakpoint failed", true);
+        return;
+      }
+      upsertLocalConfig(cfg);
+      onSnapshotCb?.(json.data);
+      selectedId = null;
+      logEvent(`Defined ${cfg.kind === "watchpoint" ? "DWT watchpoint" : "breakpoint"}: ${expr}`, "ok");
+      renderBreakpointsDialogList();
+    } else {
+      upsertLocalConfig(cfg);
+      onChangedCb?.();
+      renderBreakpointsDialogList();
+      setStatus("\u5DF2\u4FDD\u5B58\u914D\u7F6E\uFF0C\u8FDE\u63A5\u8C03\u8BD5\u5668\u540E\u81EA\u52A8\u4E0B\u53D1\u3002");
+    }
+  }
+  async function handleKillSelected() {
+    if (!selectedKey) return;
+    if (state.activeSession && selectedId != null) {
+      const target = (state.boundBreakpoints || []).find((b) => b.id === selectedId);
+      const { json } = await api("/api/debug/breakpoint", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: state.activeSession.session_id,
+          action: "clear",
+          id: selectedId
+        })
+      });
+      if (!json.ok) {
+        setStatus(json.error?.message || "Kill selected failed", true);
+        return;
+      }
+      if (target?.file && target?.line) {
+        const k = normalizePathKey(target.file);
+        state.sourceBreakpoints.get(k)?.delete(target.line);
+        if (state.sourceBreakpoints.get(k)?.size === 0) state.sourceBreakpoints.delete(k);
+        saveBreakpointsToStorage();
+        removeLocalConfigForSource(target.file, target.line);
+      } else if (target?.kind === "watchpoint") {
+        state.breakpointConfigs = (state.breakpointConfigs || []).filter(
+          (c) => !(c.kind === "watchpoint" && c.expression === target.expression)
+        );
+        saveBreakpointConfigsToStorage();
+      }
+      selectedKey = null;
+      selectedId = null;
+      onSnapshotCb?.(json.data);
+      renderBreakpointsDialogList();
+    } else if (selectedKey.startsWith("saved:")) {
+      const k = selectedKey.slice("saved:".length);
+      const removed = (state.breakpointConfigs || []).find((c) => c.key === k);
+      state.breakpointConfigs = (state.breakpointConfigs || []).filter((c) => c.key !== k);
+      saveBreakpointConfigsToStorage();
+      if (removed?.file && removed?.line) {
+        const sk = normalizePathKey(removed.file);
+        state.sourceBreakpoints.get(sk)?.delete(removed.line);
+        if (state.sourceBreakpoints.get(sk)?.size === 0) state.sourceBreakpoints.delete(sk);
+        saveBreakpointsToStorage();
+      }
+      selectedKey = null;
+      onChangedCb?.();
+      renderBreakpointsDialogList();
+    } else if (selectedKey.startsWith("src:")) {
+      const rest = selectedKey.slice("src:".length);
+      const lastColon = rest.lastIndexOf(":");
+      const sk = rest.slice(0, lastColon);
+      const ln = Number.parseInt(rest.slice(lastColon + 1), 10);
+      state.sourceBreakpoints.get(sk)?.delete(ln);
+      if (state.sourceBreakpoints.get(sk)?.size === 0) state.sourceBreakpoints.delete(sk);
+      saveBreakpointsToStorage();
+      selectedKey = null;
+      onChangedCb?.();
+      renderBreakpointsDialogList();
+    }
+  }
+  async function handleKillAll() {
+    if (state.activeSession) {
+      const { json } = await api("/api/debug/breakpoint", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: state.activeSession.session_id,
+          action: "clear_all"
+        })
+      });
+      if (!json.ok) {
+        setStatus(json.error?.message || "Kill all failed", true);
+        return;
+      }
+      state.sourceBreakpoints.clear();
+      state.breakpointConfigs = [];
+      saveBreakpointsToStorage();
+      saveBreakpointConfigsToStorage();
+      selectedKey = null;
+      selectedId = null;
+      onSnapshotCb?.(json.data);
+      renderBreakpointsDialogList();
+    } else {
+      state.sourceBreakpoints.clear();
+      state.breakpointConfigs = [];
+      saveBreakpointsToStorage();
+      saveBreakpointConfigsToStorage();
+      selectedKey = null;
+      selectedId = null;
+      onChangedCb?.();
+      renderBreakpointsDialogList();
+    }
+  }
+  function initBreakpointsDialog() {
+    $("bpDlgAccessRead")?.addEventListener("change", syncAccessControls);
+    $("bpDlgAccessWrite")?.addEventListener("change", syncAccessControls);
+    $("bpDlgDefineBtn")?.addEventListener("click", () => {
+      void handleDefine();
+    });
+    $("bpDlgKillSelBtn")?.addEventListener("click", () => {
+      void handleKillSelected();
+    });
+    $("bpDlgKillAllBtn")?.addEventListener("click", () => {
+      void handleKillAll();
+    });
+    $("bpDlgCloseBtn")?.addEventListener("click", () => {
+      $("breakpointsDialog")?.close();
+    });
+    $("bpDlgExpr")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void handleDefine();
+      }
+    });
+    $("bpDlgCond")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void handleDefine();
+      }
+    });
+    $("bpManageBtn")?.addEventListener("click", () => openBreakpointsDialog());
+    window.__mcuOnBreakpointsUpdated = () => {
+      const dlg = $("breakpointsDialog");
+      if (dlg?.open) renderBreakpointsDialogList();
+    };
   }
 
   // src/commands/registry.ts
@@ -5463,6 +5950,7 @@
       nameChildren.push(makeWatchTypeIcon(w));
       nameChildren.push(el("span", { class: "keil-tree-label mono", text: w.name }));
       const tLabel = formatWatchTypeLabel(w);
+      const watchExpr = w.path || w.name;
       const actionCell = row.depth === 0 ? el("td", { style: "white-space:nowrap" }, [
         el("button", {
           type: "button",
@@ -5470,6 +5958,18 @@
           text: "\u{1F4C8}",
           title: "\u6DFB\u52A0\u5230\u793A\u6CE2\u5668",
           onclick: () => addWatchVarToScope(w)
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "\u25C6",
+          title: "\u8BBE\u4E3A\u6570\u636E\u65AD\u70B9 (Watchpoint)\u2026",
+          onclick: () => openBreakpointsDialog({
+            expression: watchExpr,
+            access: "write",
+            size: 1,
+            size_unit: "objects"
+          })
         }),
         el("button", {
           type: "button",
@@ -5482,8 +5982,34 @@
             scheduleSaveWorkspaceMemory();
           }
         })
-      ]) : el("td", {});
-      tbody.appendChild(el("tr", { "data-watch-key": row.key, "data-watch-shape": watchRowShape(row), class: row.depth > 0 ? "keil-csl-local" : "" }, [
+      ]) : el("td", { style: "white-space:nowrap" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-xs",
+          text: "\u25C6",
+          title: "\u8BBE\u4E3A\u6570\u636E\u65AD\u70B9 (Watchpoint)\u2026",
+          onclick: () => openBreakpointsDialog({
+            expression: watchExpr,
+            access: "write",
+            size: 1,
+            size_unit: "objects"
+          })
+        })
+      ]);
+      tbody.appendChild(el("tr", {
+        "data-watch-key": row.key,
+        "data-watch-shape": watchRowShape(row),
+        class: row.depth > 0 ? "keil-csl-local" : "",
+        oncontextmenu: (e) => {
+          e.preventDefault();
+          openBreakpointsDialog({
+            expression: watchExpr,
+            access: "write",
+            size: 1,
+            size_unit: "objects"
+          });
+        }
+      }, [
         el("td", {
           title: w.address != null ? `${w.path || w.name} @ 0x${w.address.toString(16).padStart(8, "0")}` : w.path || w.name,
           ondblclick: () => {
@@ -5930,15 +6456,18 @@
       clearInterval(state.periodicDebugTimer);
       state.periodicDebugTimer = null;
     }
-    const hasArmedBreakpoints = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0;
+    const hasArmedBreakpoints = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0 || (state.breakpointConfigs || []).some((c) => c.enabled);
+    const hasAdvancedBp = (state.boundBreakpoints || []).some(
+      (b) => b.enabled !== false && (b.kind === "watchpoint" || Boolean(b.condition) || (b.hit_count_target || 1) > 1)
+    );
     const alreadyHalted = state.lastDebugSnapshot?.halted === true;
     if (!state.activeSession || !state.periodicWindowUpdate && (!hasArmedBreakpoints || alreadyHalted)) {
       return;
     }
-    const intervalMs = state.periodicWindowUpdate ? 500 : 350;
+    const intervalMs = hasAdvancedBp ? 100 : state.periodicWindowUpdate ? 500 : 350;
     state.periodicDebugTimer = window.setInterval(async () => {
       if (!state.activeSession || periodicDebugInFlight) return;
-      const armed = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0;
+      const armed = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0 || (state.breakpointConfigs || []).some((c) => c.enabled);
       const haltedNow = state.lastDebugSnapshot?.halted === true;
       if (!state.periodicWindowUpdate && (!armed || haltedNow)) return;
       periodicDebugInFlight = true;
@@ -5953,7 +6482,8 @@
         periodicDebugFailures = 0;
         const cur = state.lastDebugSnapshot;
         const next = json.data;
-        const changed = !cur || cur.halted !== next.halted || cur.pc !== next.pc || cur.halt_call_count !== next.halt_call_count;
+        const hasLogs = Array.isArray(next.breakpoint_logs) && next.breakpoint_logs.length > 0;
+        const changed = !cur || cur.halted !== next.halted || cur.pc !== next.pc || cur.halt_call_count !== next.halt_call_count || hasLogs;
         if (changed) renderDebugSnapshot(next);
       } catch {
         periodicDebugFailures += 1;
@@ -6221,9 +6751,22 @@
     if (frames.length > 0) nextExpanded.add(0);
     state.expandedFrames = nextExpanded;
     $("dbgModeBadge").textContent = snap.halted ? `HALTED${snap.pc != null ? ` @ 0x${snap.pc.toString(16).padStart(8, "0")}` : ""} (cnt=${snap.halt_call_count})` : `LIVE (halt=${snap.halt_call_count})`;
+    if (!state.isBuilding && $("buildOutputStatus")) {
+      $("buildOutputStatus").textContent = snap.halted ? "Debug halted" : "Debug live";
+    }
     $("haltStatus").textContent = `Halt: ${snap.halt_call_count}`;
+    if (Array.isArray(snap.breakpoint_logs) && snap.breakpoint_logs.length) {
+      for (const line of snap.breakpoint_logs) {
+        appendOutputLine(`[${tsNow()}] ${line}`);
+        logEvent(line, "info");
+      }
+    }
+    if (snap.stop_reason === "watchpoint" || snap.stop_reason === "conditional_breakpoint") {
+      logEvent(`Stopped by ${snap.stop_reason}${snap.pc != null ? ` @ 0x${snap.pc.toString(16).padStart(8, "0")}` : ""}`, "info");
+    }
     renderCallStackLocals(snap);
     renderBreakpointsList(snap.breakpoints || [], snap.breakpoint_details || []);
+    window.__mcuOnBreakpointsUpdated?.();
     syncPeriodicDebugTimer();
     const regsGrid = $("coreRegsGrid");
     regsGrid.replaceChildren();
@@ -6539,7 +7082,7 @@
     }
   }
   async function syncSourceBreakpointsToTarget() {
-    if (!state.activeSession || !state.sourceBreakpoints.size) return;
+    if (!state.activeSession) return;
     let lastSnap = null;
     let boundCount = 0;
     for (const [key, set] of Array.from(state.sourceBreakpoints.entries())) {
@@ -6547,9 +7090,19 @@
       const filePath = openTab?.path || key;
       const baseName = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
       for (const ln of Array.from(set)) {
+        const cfg = getSavedConfigForSource(filePath, ln);
         const { json } = await api("/api/debug/breakpoint", {
           method: "POST",
-          body: JSON.stringify({ session_id: state.activeSession?.session_id, action: "set", file: filePath, line: ln })
+          body: JSON.stringify({
+            session_id: state.activeSession?.session_id,
+            action: "set",
+            file: filePath,
+            line: ln,
+            condition: cfg?.condition || void 0,
+            hit_count_target: cfg?.hit_count_target || void 0,
+            command: cfg?.command || void 0,
+            enabled: cfg ? cfg.enabled : true
+          })
         });
         if (json.ok) {
           lastSnap = json.data;
@@ -6580,11 +7133,36 @@
         }
       }
     }
+    for (const cfg of state.breakpointConfigs || []) {
+      if (cfg.kind !== "watchpoint") continue;
+      const { json } = await api("/api/debug/breakpoint", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: state.activeSession?.session_id,
+          action: "set",
+          kind: "watchpoint",
+          expression: cfg.expression,
+          condition: cfg.condition || void 0,
+          hit_count_target: cfg.hit_count_target || void 0,
+          command: cfg.command || void 0,
+          access: cfg.access || "write",
+          size: cfg.size || 1,
+          size_unit: cfg.size_unit || "bytes",
+          enabled: cfg.enabled
+        })
+      });
+      if (json.ok) {
+        lastSnap = json.data;
+        boundCount += 1;
+      } else {
+        logEvent(`Sync watchpoint ${cfg.expression} failed: ${json.error?.message || "error"}`, "error");
+      }
+    }
     if (lastSnap) renderDebugSnapshot(lastSnap);
     syncEditorDecorations();
     syncPeriodicDebugTimer();
     if (boundCount > 0) {
-      appendOutputLine(`*** Synced ${boundCount} source breakpoint(s) to target ***`);
+      appendOutputLine(`*** Synced ${boundCount} breakpoint(s)/watchpoint(s) to target ***`);
     }
   }
   var debugConnectInFlight = false;
@@ -6651,6 +7229,14 @@
   function initDebugEvents() {
     window.__mcuOnAddWatchChannel = (channel) => addSelectedVarToWatch(channel);
     window.__mcuOnBreakpointChanged = () => syncPeriodicDebugTimer();
+    registerBreakpointsDialogCallbacks(
+      (snap) => renderDebugSnapshot(snap),
+      () => {
+        syncEditorDecorations();
+        renderBreakpointsList();
+        syncPeriodicDebugTimer();
+      }
+    );
     $("tuneDialog").addEventListener("close", async () => {
       const val = $("tuneDialog").returnValue;
       $("tuneDialog").returnValue = "";
@@ -7225,7 +7811,7 @@ Target: ${d.target_or_preset || ""}
   function gitTargetPath() {
     return state.project?.base_dir || state.project?.project_path || void 0;
   }
-  function setStatus(text) {
+  function setStatus2(text) {
     const elStatus = $("gitOpStatus");
     if (elStatus) elStatus.textContent = text;
   }
@@ -7844,11 +8430,11 @@ ${c.author} \xB7 ${c.relative_time}`,
       body: JSON.stringify({ path: repoRoot, files, all })
     });
     if (!json.ok) {
-      setStatus(`\u6682\u5B58\u5931\u8D25: ${json.error?.message || "error"}`);
+      setStatus2(`\u6682\u5B58\u5931\u8D25: ${json.error?.message || "error"}`);
       logEvent(`Git stage failed: ${json.error?.message || "error"}`, "error");
       return;
     }
-    setStatus(all ? "\u5DF2\u6682\u5B58\u5168\u90E8\u66F4\u6539" : `\u5DF2\u6682\u5B58 ${files.join(", ")}`);
+    setStatus2(all ? "\u5DF2\u6682\u5B58\u5168\u90E8\u66F4\u6539" : `\u5DF2\u6682\u5B58 ${files.join(", ")}`);
     await loadGitStatus();
   }
   async function unstageFiles(repoRoot, files, all) {
@@ -7857,11 +8443,11 @@ ${c.author} \xB7 ${c.relative_time}`,
       body: JSON.stringify({ path: repoRoot, files, all })
     });
     if (!json.ok) {
-      setStatus(`\u53D6\u6D88\u6682\u5B58\u5931\u8D25: ${json.error?.message || "error"}`);
+      setStatus2(`\u53D6\u6D88\u6682\u5B58\u5931\u8D25: ${json.error?.message || "error"}`);
       logEvent(`Git unstage failed: ${json.error?.message || "error"}`, "error");
       return;
     }
-    setStatus(all ? "\u5DF2\u53D6\u6D88\u5168\u90E8\u6682\u5B58" : `\u5DF2\u53D6\u6D88\u6682\u5B58 ${files.join(", ")}`);
+    setStatus2(all ? "\u5DF2\u53D6\u6D88\u5168\u90E8\u6682\u5B58" : `\u5DF2\u53D6\u6D88\u6682\u5B58 ${files.join(", ")}`);
     await loadGitStatus();
   }
   async function discardFile(repoRoot, file, untracked) {
@@ -7872,17 +8458,17 @@ ${c.author} \xB7 ${c.relative_time}`,
       body: JSON.stringify({ path: repoRoot, file, untracked })
     });
     if (!json.ok) {
-      setStatus(`\u653E\u5F03\u5931\u8D25: ${json.error?.message || "error"}`);
+      setStatus2(`\u653E\u5F03\u5931\u8D25: ${json.error?.message || "error"}`);
       logEvent(`Git discard failed: ${json.error?.message || "error"}`, "error");
       return;
     }
-    setStatus(`\u5DF2\u653E\u5F03 ${file}`);
+    setStatus2(`\u5DF2\u653E\u5F03 ${file}`);
     await loadGitStatus();
   }
   async function commitChanges(repoRoot, inputEl) {
     const message = inputEl.value.trim();
     if (!message) {
-      setStatus("\u8BF7\u8F93\u5165\u63D0\u4EA4\u8BF4\u660E\u3002");
+      setStatus2("\u8BF7\u8F93\u5165\u63D0\u4EA4\u8BF4\u660E\u3002");
       inputEl.focus();
       return;
     }
@@ -7891,14 +8477,14 @@ ${c.author} \xB7 ${c.relative_time}`,
       body: JSON.stringify({ path: repoRoot, message, amend: false })
     });
     if (!json.ok) {
-      setStatus(`\u63D0\u4EA4\u5931\u8D25: ${json.error?.message || "error"}`);
+      setStatus2(`\u63D0\u4EA4\u5931\u8D25: ${json.error?.message || "error"}`);
       logEvent(`Git commit failed: ${json.error?.message || "error"}`, "error");
       return;
     }
     commitDrafts.delete(repoRoot);
     inputEl.value = "";
     const h = json.data?.hash || "";
-    setStatus(`\u5DF2\u63D0\u4EA4 ${h}`);
+    setStatus2(`\u5DF2\u63D0\u4EA4 ${h}`);
     logEvent(`Git commit ${h}: ${json.data?.summary || message}`, "ok");
     await loadGitStatus();
   }
@@ -7909,12 +8495,12 @@ ${c.author} \xB7 ${c.relative_time}`,
       body: JSON.stringify({ path: repoRoot, branch: branch.trim(), create })
     });
     if (!json.ok) {
-      setStatus(`\u5206\u652F\u5207\u6362\u5931\u8D25: ${json.error?.message || "error"}`);
+      setStatus2(`\u5206\u652F\u5207\u6362\u5931\u8D25: ${json.error?.message || "error"}`);
       logEvent(`Git branch failed: ${json.error?.message || "error"}`, "error");
       await loadGitStatus();
       return;
     }
-    setStatus(create ? `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u81F3 ${branch}` : `\u5DF2\u5207\u6362\u81F3 ${branch}`);
+    setStatus2(create ? `\u5DF2\u521B\u5EFA\u5E76\u5207\u6362\u81F3 ${branch}` : `\u5DF2\u5207\u6362\u81F3 ${branch}`);
     logEvent(`Git branch -> ${branch} (create=${create})`, "ok");
     await loadGitStatus();
   }
@@ -10623,16 +11209,31 @@ Target: ${target || "default"}`)) {
         if (ln < 1 || ln > maxLine) continue;
         const base = (tab.path.split(/[\\/]/).pop() || "").toLowerCase();
         const bound = (state.boundBreakpoints || []).find((b) => {
+          if (b.kind === "watchpoint") return false;
           const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
           return bf === base && (b.line === ln || b.requested_line === ln);
         });
-        const failed = Boolean(bound && bound.enabled === false);
-        const hover = failed ? `\u786C\u4EF6\u65AD\u70B9\u6062\u590D\u5931\u8D25 (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")} \u2014 \u8BF7\u70B9\u51FB\u201C\u540C\u6B65\u201D\u6216\u68C0\u67E5\u786C\u4EF6\u65AD\u70B9\u69FD\u4F4D` : bound ? `\u6E90\u7801\u65AD\u70B9 (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")}` : `\u65AD\u70B9 (Line ${ln})`;
+        const savedCfg = getSavedConfigForSource(tab.path, ln);
+        const failed = Boolean(bound && (bound.last_error || bound.enabled === false && !savedCfg?.enabled));
+        const disabled = bound ? bound.enabled === false && !failed : savedCfg ? !savedCfg.enabled : false;
+        const cond = bound?.condition || savedCfg?.condition || null;
+        const cnt = bound?.hit_count_target ?? savedCfg?.hit_count_target ?? 1;
+        const cmd = bound?.command || savedCfg?.command || null;
+        const isCond = Boolean(cond || cnt > 1 || cmd);
+        const extraParts = [];
+        if (cond) extraParts.push(`if: ${cond}`);
+        if (cnt > 1) extraParts.push(`Count: ${bound?.hit_count || 0}/${cnt}`);
+        if (cmd) extraParts.push(`Log: ${cmd}`);
+        if (bound?.total_hits) extraParts.push(`Hits: ${bound.total_hits}`);
+        const extra = extraParts.length ? `
+${extraParts.join(" \xB7 ")}` : "";
+        const hover = failed ? `\u65AD\u70B9\u9519\u8BEF (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")} \u2014 ${bound.last_error || "\u6062\u590D\u5931\u8D25"}${extra}` : disabled ? `\u5DF2\u7981\u7528\u65AD\u70B9 (Line ${ln})${extra}` : bound ? `${isCond ? "\u6761\u4EF6\u65AD\u70B9" : "\u6E90\u7801\u65AD\u70B9"} (Line ${ln}) @ 0x${bound.address.toString(16).padStart(8, "0")}${extra}` : `${isCond ? "\u6761\u4EF6\u65AD\u70B9" : "\u65AD\u70B9"} (Line ${ln})${extra}`;
+        const glyphClass = failed ? "monaco-bp-glyph monaco-bp-glyph-failed" : disabled ? "monaco-bp-glyph monaco-bp-glyph-disabled" : isCond ? "monaco-bp-glyph monaco-bp-glyph-cond" : "monaco-bp-glyph";
         decs.push({
           range: new window.monaco.Range(ln, 1, ln, 1),
           options: {
             isWholeLine: true,
-            glyphMarginClassName: failed ? "monaco-bp-glyph monaco-bp-glyph-failed" : "monaco-bp-glyph",
+            glyphMarginClassName: glyphClass,
             className: "monaco-bp-line",
             glyphMarginHoverMessage: { value: hover }
           }
@@ -10663,7 +11264,10 @@ Target: ${target || "default"}`)) {
     }
     const adding = !set.has(lineNum);
     if (adding) set.add(lineNum);
-    else set.delete(lineNum);
+    else {
+      set.delete(lineNum);
+      removeLocalConfigForSource(filePath, lineNum);
+    }
     if (!set.size) state.sourceBreakpoints.delete(key);
     saveBreakpointsToStorage();
     syncEditorDecorations();
@@ -10718,7 +11322,8 @@ Target: ${target || "default"}`)) {
     if (bpBadge) {
       let sourceCount = 0;
       for (const s of state.sourceBreakpoints.values()) sourceCount += s.size;
-      bpBadge.textContent = String(Math.max(lastHwBreakpoints.length, sourceCount));
+      const wpCount = (state.boundBreakpoints || []).filter((b) => b.kind === "watchpoint").length || (state.breakpointConfigs || []).filter((c) => c.kind === "watchpoint").length;
+      bpBadge.textContent = String(Math.max(lastHwBreakpoints.length + wpCount, sourceCount + wpCount));
     }
     const shownAddrs = /* @__PURE__ */ new Set();
     for (const [key, set] of state.sourceBreakpoints.entries()) {
@@ -10727,28 +11332,95 @@ Target: ${target || "default"}`)) {
       const baseName = fullPath.split(/[\\/]/).pop() || fullPath;
       for (const ln of Array.from(set).sort((a, b) => a - b)) {
         const bound = (state.boundBreakpoints || []).find((b) => {
+          if (b.kind === "watchpoint") return false;
           const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
           return bf === baseName.toLowerCase() && (b.line === ln || b.requested_line === ln);
         });
+        const savedCfg = getSavedConfigForSource(fullPath, ln);
         if (bound) shownAddrs.add(bound.address);
-        const failed = Boolean(bound && bound.enabled === false);
-        const label = failed ? `\u26A0 ${baseName}:${ln} @ 0x${bound.address.toString(16).padStart(8, "0")} (\u6062\u590D\u5931\u8D25)` : bound ? `\u25CF ${baseName}:${ln} @ 0x${bound.address.toString(16).padStart(8, "0")}` : `\u25CB ${baseName}:${ln} (\u5F85\u540C\u6B65)`;
+        const failed = Boolean(bound && bound.last_error);
+        const enabled = bound ? bound.enabled !== false : savedCfg ? savedCfg.enabled : true;
+        const cond = bound?.condition || savedCfg?.condition || null;
+        const cnt = bound?.hit_count_target ?? savedCfg?.hit_count_target ?? 1;
+        const suffix = `${cond ? ` [if ${cond}]` : ""}${cnt > 1 ? ` [\xD7${cnt}]` : ""}`;
+        const label = failed ? `\u26A0 ${baseName}:${ln}${suffix} (${bound.last_error})` : bound ? `${enabled ? "\u25CF" : "\u25CB"} ${baseName}:${ln} @ 0x${bound.address.toString(16).padStart(8, "0")}${suffix}` : `\u25CB ${baseName}:${ln}${suffix} (\u5F85\u540C\u6B65)`;
         bpList.appendChild(el("div", { class: "section-row" }, [
           el("button", {
             type: "button",
             class: `btn btn-xs mono ${failed ? "bp-badge-failed" : bound ? "bp-badge-bound" : "bp-badge-pending"}`,
-            style: "border:none;background:transparent;padding:0;text-align:left;cursor:pointer",
+            style: "border:none;background:transparent;padding:0;text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
             text: label,
             onclick: () => openEditorFile(fullPath, ln, null, true)
+          }),
+          el("span", { style: "display:flex;gap:2px;flex-shrink:0" }, [
+            el("button", {
+              type: "button",
+              class: "btn btn-xs",
+              title: "\u7F16\u8F91\u6761\u4EF6\u65AD\u70B9",
+              text: "\u270E",
+              onclick: () => openBreakpointsDialog({
+                expression: `${fullPath}:${ln}`,
+                condition: cond || "",
+                count: cnt,
+                command: bound?.command || savedCfg?.command || "",
+                editId: bound?.id
+              })
+            }),
+            el("button", {
+              type: "button",
+              class: "btn btn-xs",
+              text: "\xD7",
+              onclick: () => toggleSourceBreakpoint(fullPath, ln)
+            })
+          ])
+        ]));
+      }
+    }
+    for (const bp of state.boundBreakpoints || []) {
+      if (bp.kind !== "watchpoint") continue;
+      const acc = bp.access === "read" ? "R" : bp.access === "read_write" ? "RW" : "W";
+      const condSuffix = bp.condition ? ` [if ${bp.condition}]` : "";
+      bpList.appendChild(el("div", { class: "section-row" }, [
+        el("span", {
+          class: bp.last_error ? "bp-badge-failed" : bp.enabled === false ? "muted" : "bp-badge-bound",
+          style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
+          text: `${bp.enabled === false ? "\u25CB" : "\u25C6"} ${bp.expression || `0x${bp.address.toString(16)}`} [${acc} ${bp.size || 4}B${bp.watchpoint_mode === "hw_value" || bp.hw_match_value != null ? " \xB7 HW" : bp.watchpoint_mode === "sw_poll" ? " \xB7 SW-Poll" : bp.condition ? " \xB7 SW" : ""}]${condSuffix}`,
+          title: bp.watchpoint_mode === "hw_value" || bp.hw_match_value != null ? "DWT \u786C\u4EF6\u6570\u636E\u503C\u5339\u914D\u5DF2\u542F\u7528\uFF08\u96F6\u505C\u6838\u5168\u901F\u8FD0\u884C\uFF09" : bp.watchpoint_mode === "sw_poll" ? "\u68C0\u6D4B\u5230\u9AD8\u9891\u5199\u5165\uFF0C\u5DF2\u81EA\u52A8\u5207\u6362\u4E3A\u96F6\u505C\u6838\u9AD8\u901F\u76D1\u6D4B\uFF08\u63A5\u8FD1\u76EE\u6807\u503C\u65F6\u81EA\u52A8\u91CD\u88C5 DWT \u7CBE\u786E\u6355\u83B7\uFF09" : bp.condition ? "\u5F53\u524D\u82AF\u7247\u4E0D\u652F\u6301 DWT DATAVMATCH \u6216\u6761\u4EF6\u975E\u7B80\u5355\u76F8\u7B49\uFF0C\u5DF2\u542F\u7528\u8F6F\u4EF6\u6761\u4EF6\u8BC4\u4F30" : void 0
+        }),
+        el("span", { style: "display:flex;gap:2px;flex-shrink:0" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            title: "\u7F16\u8F91\u6570\u636E\u65AD\u70B9",
+            text: "\u270E",
+            onclick: () => openBreakpointsDialog({
+              expression: bp.expression || `0x${bp.address.toString(16).padStart(8, "0")}`,
+              condition: bp.condition || "",
+              count: bp.hit_count_target || 1,
+              command: bp.command || "",
+              access: bp.access || "write",
+              size: bp.size || 4,
+              editId: bp.id
+            })
           }),
           el("button", {
             type: "button",
             class: "btn btn-xs",
             text: "\xD7",
-            onclick: () => toggleSourceBreakpoint(fullPath, ln)
+            onclick: async () => {
+              const { json } = await api("/api/debug/breakpoint", {
+                method: "POST",
+                body: JSON.stringify({
+                  session_id: state.activeSession?.session_id,
+                  action: "clear",
+                  id: bp.id
+                })
+              });
+              if (json.ok) renderBreakpointsList(json.data?.breakpoints || [], json.data?.breakpoint_details || []);
+            }
           })
-        ]));
-      }
+        ])
+      ]));
     }
     for (const bp of lastHwBreakpoints) {
       if (shownAddrs.has(bp)) continue;
@@ -10878,6 +11550,27 @@ Target: ${target || "default"}`)) {
     });
     monacoEditor.onMouseDown((e) => {
       if (e.target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) {
+        if (e.event?.rightButton) {
+          e.event.preventDefault();
+          const ln = e.target.position.lineNumber;
+          if (state.activeTabPath) {
+            const base = (state.activeTabPath.split(/[\\/]/).pop() || "").toLowerCase();
+            const bound = (state.boundBreakpoints || []).find((b) => {
+              if (b.kind === "watchpoint") return false;
+              const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+              return bf === base && (b.line === ln || b.requested_line === ln);
+            });
+            const saved = getSavedConfigForSource(state.activeTabPath, ln);
+            openBreakpointsDialog({
+              expression: `${state.activeTabPath}:${ln}`,
+              condition: bound?.condition || saved?.condition || "",
+              count: bound?.hit_count_target ?? saved?.hit_count_target ?? 1,
+              command: bound?.command || saved?.command || "",
+              editId: bound?.id
+            });
+          }
+          return;
+        }
         toggleSourceBreakpoint(state.activeTabPath, e.target.position.lineNumber);
       }
     });
@@ -11126,6 +11819,32 @@ ${c.value}
       if (state.activeSession) commandRegistry.execute("debug.continue");
     });
     monacoEditor.addCommand(M.KeyCode.F9, () => commandRegistry.execute("debug.toggleBreakpoint"));
+    monacoEditor.addCommand(M.KeyMod.CtrlCmd | M.KeyMod.Shift | M.KeyCode.KeyB, () => commandRegistry.execute("debug.breakpoints"));
+    monacoEditor.addAction({
+      id: "mcu.editConditionalBreakpoint",
+      label: "\u7F16\u8F91\u6761\u4EF6\u65AD\u70B9 (Edit Conditional Breakpoint)\u2026",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 20,
+      run: (ed) => {
+        const pos = ed?.getPosition();
+        if (!state.activeTabPath || !pos?.lineNumber) return;
+        const ln = pos.lineNumber;
+        const base = (state.activeTabPath.split(/[\\/]/).pop() || "").toLowerCase();
+        const bound = (state.boundBreakpoints || []).find((b) => {
+          if (b.kind === "watchpoint") return false;
+          const bf = (b.file || "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() || "";
+          return bf === base && (b.line === ln || b.requested_line === ln);
+        });
+        const saved = getSavedConfigForSource(state.activeTabPath, ln);
+        openBreakpointsDialog({
+          expression: `${state.activeTabPath}:${ln}`,
+          condition: bound?.condition || saved?.condition || "",
+          count: bound?.hit_count_target ?? saved?.hit_count_target ?? 1,
+          command: bound?.command || saved?.command || "",
+          editId: bound?.id
+        });
+      }
+    });
     monacoEditor.addCommand(M.KeyCode.F10, () => {
       if (state.activeSession) commandRegistry.execute("debug.stepOver");
     });
@@ -12654,6 +13373,13 @@ ${c.value}
           }
         }
       },
+      {
+        id: "debug.breakpoints",
+        category: "Debug",
+        title: "Breakpoints\u2026",
+        shortcut: "Ctrl+Shift+B",
+        run: () => openBreakpointsDialog()
+      },
       { id: "debug.w1", category: "Debug", title: "Watch 1", run: () => {
         if (state.activeSession) activateTab("rtab-w1");
       } },
@@ -12810,6 +13536,7 @@ ${inst.error?.message || "\u672A\u77E5\u9519\u8BEF"}`);
     commandRegistry.registerKeybinding({ key: "F5", command: "debug.continue", when: () => Boolean(state.activeSession) });
     commandRegistry.registerKeybinding({ key: "F6", command: "debug.halt", when: () => Boolean(state.activeSession) });
     commandRegistry.registerKeybinding({ key: "F9", command: "debug.toggleBreakpoint" });
+    commandRegistry.registerKeybinding({ key: "b", code: "KeyB", ctrl: true, shift: true, command: "debug.breakpoints" });
     commandRegistry.registerKeybinding({ key: "F10", command: "debug.stepOver", when: () => Boolean(state.activeSession) });
     commandRegistry.registerKeybinding({ key: "F10", ctrl: true, command: "debug.runToCursor", when: () => Boolean(state.activeSession) });
     commandRegistry.registerKeybinding({ key: "F11", command: "debug.stepIn", when: () => Boolean(state.activeSession) });
@@ -13142,6 +13869,7 @@ Connected: ${lspClient.ready}`);
   initI18n();
   initFileIcons();
   initMonacoEditor();
+  initBreakpointsDialog();
   renderBreakpointsList();
   lspClient.updateStatusBadge();
   initDialogClosedByFallback();

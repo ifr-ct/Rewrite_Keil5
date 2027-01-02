@@ -128,6 +128,7 @@
         <button type="button" data-cmd="debug.runToCursor">Run to Cursor Line (运行到光标行)<span class="hint" aria-hidden="true">Ctrl+F10</span></button>
         <button type="button" data-cmd="debug.step">Step Instruction (汇编单步)</button>
         <button type="button" data-cmd="debug.toggleBreakpoint">Toggle Breakpoint<span class="hint" aria-hidden="true">F9</span></button>
+        <button type="button" data-cmd="debug.breakpoints">Breakpoints…<span class="hint" aria-hidden="true">Ctrl+Shift+B</span></button>
         <hr aria-hidden="true">
         <button type="button" data-cmd="debug.w1">Watch 1</button>
         <button type="button" data-cmd="debug.w2">Watch 2</button>
@@ -761,7 +762,10 @@
                 <div class="keil-sub-body">
                   <div class="section-row" style="margin-block-end:4px">
                     <span class="small muted">地址或 file:line</span>
-                    <button id="bpSyncBtn" type="button" class="btn btn-xs" title="同步编辑器源码断点到目标">同步</button>
+                    <span style="display:flex;gap:4px">
+                      <button id="bpManageBtn" type="button" class="btn btn-xs" title="打开条件断点与数据观察点管理器 (Ctrl+Shift+B)">条件…</button>
+                      <button id="bpSyncBtn" type="button" class="btn btn-xs" title="同步编辑器源码断点到目标">同步</button>
+                    </span>
                   </div>
                   <div class="watch-add-row" style="padding:0;border:none;background:transparent">
                     <input id="bpAddrInput" type="text" class="mono" placeholder="0x08000208 或 main.c:20" aria-label="断点地址或源码位置">
@@ -2317,6 +2321,61 @@
         <button type="submit" value="close" class="btn" formnovalidate autofocus>关闭</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Modal 15: Keil-Style Conditional Breakpoints & DWT Watchpoints -->
+  <dialog id="breakpointsDialog" class="dialog-breakpoints" closedby="any" aria-labelledby="bp-dlg-title">
+    <h1 id="bp-dlg-title">Breakpoints (条件断点与数据观察点)</h1>
+    <div class="bp-dlg-section">
+      <div class="small muted" style="margin-block-end:4px">Current Breakpoints:</div>
+      <div id="bpDlgList" class="bp-dlg-list mono small" role="listbox" aria-label="当前断点与观察点列表"></div>
+    </div>
+    <div class="bp-dlg-form">
+      <div class="bp-dlg-fields">
+        <label class="bp-dlg-field">
+          <span>Expression:</span>
+          <input id="bpDlgExpr" type="text" class="mono" spellcheck="false" placeholder="main.c:42 / 0x08000208 / huart3.RxState / huart3.RxState == 34">
+        </label>
+        <label class="bp-dlg-field">
+          <span>Condition:</span>
+          <input id="bpDlgCond" type="text" class="mono" spellcheck="false" placeholder="可选，例如 huart3.RxState == HAL_UART_STATE_BUSY_RX">
+        </label>
+        <label class="bp-dlg-field">
+          <span>Count:</span>
+          <input id="bpDlgCount" type="number" min="1" step="1" value="1" class="mono" style="inline-size:96px">
+        </label>
+        <label class="bp-dlg-field">
+          <span>Command:</span>
+          <input id="bpDlgCmd" type="text" class="mono" spellcheck="false" placeholder='可选日志，如 printf("rx=%x", huart3.RxState)'>
+        </label>
+      </div>
+      <fieldset class="bp-dlg-access-box">
+        <legend>Access</legend>
+        <div class="bp-dlg-access-checks">
+          <label><input id="bpDlgAccessRead" type="checkbox"> Read</label>
+          <label><input id="bpDlgAccessWrite" type="checkbox"> Write</label>
+        </div>
+        <div class="bp-dlg-size-row">
+          <label class="bp-dlg-size-label">
+            <span>Size:</span>
+            <input id="bpDlgSize" type="number" min="1" step="1" value="1" class="mono" style="inline-size:64px" disabled>
+          </label>
+          <div class="bp-dlg-unit-radios">
+            <label><input id="bpDlgUnitBytes" type="radio" name="bpDlgUnit" value="bytes" checked disabled> Bytes</label>
+            <label><input id="bpDlgUnitObjects" type="radio" name="bpDlgUnit" value="objects" disabled> Objects</label>
+          </div>
+        </div>
+      </fieldset>
+    </div>
+    <div id="bpDlgStatus" role="status" class="small muted bp-dlg-status"></div>
+    <div class="bp-dlg-footer">
+      <div class="bp-dlg-footer-left">
+        <button id="bpDlgDefineBtn" type="button" class="btn btn-primary">Define</button>
+        <button id="bpDlgKillSelBtn" type="button" class="btn" disabled>Kill Selected</button>
+        <button id="bpDlgKillAllBtn" type="button" class="btn">Kill All</button>
+      </div>
+      <button id="bpDlgCloseBtn" type="button" class="btn">Close</button>
+    </div>
   </dialog>
 
   <script src="/vendor/xterm.js"></script>

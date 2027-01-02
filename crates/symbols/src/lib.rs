@@ -310,6 +310,26 @@ impl SymbolIndex {
         }
     }
 
+    pub fn lookup_enum_value(&self, name: &str) -> Option<i64> {
+        let q = name.trim();
+        if q.is_empty() {
+            return None;
+        }
+        for entry in &self.type_table {
+            if let dwarf::DwarfTypeKind::Enum { enumerators, .. } = &entry.kind {
+                if let Some((val, _)) = enumerators.iter().find(|(_, n)| n == q) {
+                    return Some(*val);
+                }
+            }
+        }
+        for var in &self.variables {
+            if let Some((val, _)) = var.enum_values.iter().find(|(_, n)| n == q) {
+                return Some(*val);
+            }
+        }
+        None
+    }
+
     pub fn resolve(&self, query: &str) -> McuResult<VariableRef> {
         self.resolve_with_source(query, None)
     }
@@ -728,5 +748,7 @@ mod tests {
             .expect("Thumb callback address resolves");
         assert_eq!(fn_hint.name, "HAL_UART_TxHalfCpltCallback");
         assert_eq!(fn_hint.kind, "function");
+        assert_eq!(idx.lookup_enum_value("HAL_UART_STATE_READY"), Some(0x20));
+        assert_eq!(idx.lookup_enum_value("HAL_UNLOCKED"), Some(0));
     }
 }

@@ -926,6 +926,7 @@ pub struct FastCmsisDapSession {
     pipe: DapPipeline<HardwareDapTransport>,
     actual_speed_khz: u32,
     armed_bps: Vec<u32>,
+    armed_watchpoints: Vec<(u64, u32, mcu_engine::WatchpointAccess, Option<u32>)>,
 }
 
 impl FastCmsisDapSession {
@@ -970,6 +971,7 @@ impl FastCmsisDapSession {
             pipe,
             actual_speed_khz: speed,
             armed_bps: Vec::new(),
+            armed_watchpoints: Vec::new(),
         };
 
         // Initialize DP & power up debug domain
@@ -1222,6 +1224,18 @@ impl FastCmsisDapSession {
         if (dhcsr & DHCSR_C_DEBUGEN) == 0 {
             self.write_mem_u32(DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN)?;
         }
+        {
+            struct Bus<'a>(&'a mut FastCmsisDapSession);
+            impl crate::dwt::DwtBus for Bus<'_> {
+                fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                    self.0.read_mem_u32(a as u32)
+                }
+                fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                    self.0.write_mem_u32(a as u32, v)
+                }
+            }
+            crate::dwt::freeze_stm32_timers_on_halt(&mut Bus(self));
+        }
         let fp_ctrl = self.read_mem_u32(FP_CTRL)?;
         let rev = (fp_ctrl >> 28) & 0xF;
         let num_code = (((fp_ctrl >> 4) & 0xF) | (((fp_ctrl >> 12) & 0x7) << 4)) as usize;
@@ -1283,6 +1297,53 @@ impl FastCmsisDapSession {
             }
         }
         self.armed_bps.retain(|&b| b != aligned);
+        Ok(())
+    }
+
+    pub fn set_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<bool> {
+        struct Bus<'a>(&'a mut FastCmsisDapSession);
+        impl crate::dwt::DwtBus for Bus<'_> {
+            fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                self.0.read_mem_u32(a as u32)
+            }
+            fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                self.0.write_mem_u32(a as u32, v)
+            }
+        }
+        let hw_active = crate::dwt::set_dwt_watchpoint(&mut Bus(self), addr, size, access, match_value)?;
+        let stored_match = if hw_active { match_value } else { None };
+        let entry = (addr, size.max(1), access, stored_match);
+        if !self.armed_watchpoints.contains(&entry) {
+            self.armed_watchpoints.push(entry);
+        }
+        Ok(hw_active)
+    }
+
+    pub fn clear_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<()> {
+        struct Bus<'a>(&'a mut FastCmsisDapSession);
+        impl crate::dwt::DwtBus for Bus<'_> {
+            fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                self.0.read_mem_u32(a as u32)
+            }
+            fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                self.0.write_mem_u32(a as u32, v)
+            }
+        }
+        crate::dwt::clear_dwt_watchpoint(&mut Bus(self), addr, size, access, match_value)?;
+        let entry = (addr, size.max(1), access, match_value);
+        self.armed_watchpoints.retain(|&w| w != entry);
         Ok(())
     }
 
@@ -1453,6 +1514,10 @@ impl FastCmsisDapSession {
         let bps = std::mem::take(&mut self.armed_bps);
         for bp in bps {
             let _ = self.clear_hw_breakpoint(bp as u64);
+        }
+        let wps = std::mem::take(&mut self.armed_watchpoints);
+        for (addr, size, access, match_value) in wps {
+            let _ = self.clear_hw_watchpoint(addr, size, access, match_value);
         }
         let _ = self.pipe.flush_pipeline();
         let _ = self.pipe.send_sync(&[CMD_DISCONNECT]);

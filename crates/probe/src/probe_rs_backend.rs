@@ -1196,6 +1196,22 @@ impl ProbeBackend for ProbeRsBackend {
                 let _ = core.write_word_32(DHCSR_ADDR, DHCSR_DBGKEY | DHCSR_C_DEBUGEN);
             }
         }
+        {
+            struct CoreBus<'a, 'b>(&'a mut probe_rs::Core<'b>);
+            impl crate::dwt::DwtBus for CoreBus<'_, '_> {
+                fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                    self.0.read_word_32(a).map_err(|e| {
+                        McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                    })
+                }
+                fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                    self.0.write_word_32(a, v).map_err(|e| {
+                        McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                    })
+                }
+            }
+            crate::dwt::freeze_stm32_timers_on_halt(&mut CoreBus(&mut core));
+        }
         core.set_hw_breakpoint(addr & !1).map_err(|e| {
             McuError::new(ErrorCode::InvalidInput, FailureStage::ProbeConnect, format!("Set breakpoint @ 0x{addr:08x} failed: {e}"), false, "Check hardware breakpoint slot availability.")
         })?;
@@ -1219,6 +1235,77 @@ impl ProbeBackend for ProbeRsBackend {
         })?;
         core.flush().map_err(|e| {
             McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, format!("Flush clear breakpoint @ 0x{addr:08x} failed: {e}"), true, "Reconnect probe.")
+        })
+    }
+
+    fn set_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<bool> {
+        if let Some(fast) = self.fast_dap.as_mut() {
+            return fast.set_hw_watchpoint(addr, size, access, match_value);
+        }
+        let session = self.session.as_mut().ok_or_else(|| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, "Probe not connected.", true, "Connect probe.")
+        })?;
+        let mut core = session.core(0).map_err(|e| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+        })?;
+        struct CoreBus<'a, 'b>(&'a mut probe_rs::Core<'b>);
+        impl crate::dwt::DwtBus for CoreBus<'_, '_> {
+            fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                self.0.read_word_32(a).map_err(|e| {
+                    McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                })
+            }
+            fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                self.0.write_word_32(a, v).map_err(|e| {
+                    McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                })
+            }
+        }
+        let hw_active = crate::dwt::set_dwt_watchpoint(&mut CoreBus(&mut core), addr, size, access, match_value)?;
+        core.flush().map_err(|e| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, format!("Flush watchpoint @ 0x{addr:08x} failed: {e}"), true, "Reconnect probe.")
+        })?;
+        Ok(hw_active)
+    }
+
+    fn clear_hw_watchpoint(
+        &mut self,
+        addr: u64,
+        size: u32,
+        access: mcu_engine::WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<()> {
+        if let Some(fast) = self.fast_dap.as_mut() {
+            return fast.clear_hw_watchpoint(addr, size, access, match_value);
+        }
+        let session = self.session.as_mut().ok_or_else(|| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, "Probe not connected.", true, "Connect probe.")
+        })?;
+        let mut core = session.core(0).map_err(|e| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+        })?;
+        struct CoreBus<'a, 'b>(&'a mut probe_rs::Core<'b>);
+        impl crate::dwt::DwtBus for CoreBus<'_, '_> {
+            fn read_u32(&mut self, a: u64) -> McuResult<u32> {
+                self.0.read_word_32(a).map_err(|e| {
+                    McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                })
+            }
+            fn write_u32(&mut self, a: u64, v: u32) -> McuResult<()> {
+                self.0.write_word_32(a, v).map_err(|e| {
+                    McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, e.to_string(), true, "Reconnect probe.")
+                })
+            }
+        }
+        crate::dwt::clear_dwt_watchpoint(&mut CoreBus(&mut core), addr, size, access, match_value)?;
+        core.flush().map_err(|e| {
+            McuError::new(ErrorCode::ProbeDisconnected, FailureStage::ProbeConnect, format!("Flush clear watchpoint @ 0x{addr:08x} failed: {e}"), true, "Reconnect probe.")
         })
     }
 

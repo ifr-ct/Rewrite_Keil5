@@ -4,6 +4,7 @@ import { $, activateTab, api, logEvent, openOutputPanel, setBottomPanelOpen, set
 import { refreshGrants, toggleBottomPanel, toggleSidebar } from "../core/shell";
 import { commandRegistry } from "./registry";
 import { openPalette } from "./palette";
+import { openBreakpointsDialog } from "../debug/breakpointsDialog";
 import { getMonacoEditor, toggleSourceBreakpoint } from "../editor/monaco";
 import {
   closeActiveTab,
@@ -164,6 +165,10 @@ export function registerAllCommands(): void {
         }
       },
     },
+    {
+      id: "debug.breakpoints", category: "Debug", title: "Breakpoints…", shortcut: "Ctrl+Shift+B",
+      run: () => openBreakpointsDialog(),
+    },
     { id: "debug.w1", category: "Debug", title: "Watch 1", run: () => { if (state.activeSession) activateTab("rtab-w1"); } },
     { id: "debug.w2", category: "Debug", title: "Watch 2", run: () => { if (state.activeSession) activateTab("rtab-w2"); } },
     { id: "debug.tune", category: "Debug", title: "Hot Tuning (调参)", run: () => { if (state.activeSession) activateTab("rtab-tune"); } },
@@ -297,6 +302,7 @@ export function registerAllCommands(): void {
   commandRegistry.registerKeybinding({ key: "F5", command: "debug.continue", when: () => Boolean(state.activeSession) });
   commandRegistry.registerKeybinding({ key: "F6", command: "debug.halt", when: () => Boolean(state.activeSession) });
   commandRegistry.registerKeybinding({ key: "F9", command: "debug.toggleBreakpoint" });
+  commandRegistry.registerKeybinding({ key: "b", code: "KeyB", ctrl: true, shift: true, command: "debug.breakpoints" });
   commandRegistry.registerKeybinding({ key: "F10", command: "debug.stepOver", when: () => Boolean(state.activeSession) });
   commandRegistry.registerKeybinding({ key: "F10", ctrl: true, command: "debug.runToCursor", when: () => Boolean(state.activeSession) });
   commandRegistry.registerKeybinding({ key: "F11", command: "debug.stepIn", when: () => Boolean(state.activeSession) });

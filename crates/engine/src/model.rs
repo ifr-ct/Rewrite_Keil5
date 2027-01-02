@@ -835,14 +835,124 @@ pub struct LocalVariable {
     pub raw_hex: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointKind {
+    #[default]
+    Execution,
+    Watchpoint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchpointAccess {
+    Read,
+    Write,
+    ReadWrite,
+}
+
+fn default_hit_count_target() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BreakpointSpec {
+    #[serde(default)]
+    pub id: Option<u64>,
+    #[serde(default)]
+    pub kind: BreakpointKind,
+    #[serde(default)]
+    pub address: Option<u64>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default)]
+    pub hit_count_target: Option<u32>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub access: Option<WatchpointAccess>,
+    #[serde(default)]
+    pub size: Option<u32>,
+    #[serde(default)]
+    pub size_unit: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BreakpointInfo {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub kind: BreakpointKind,
     pub address: u64,
     pub file: Option<String>,
     pub line: Option<u32>,
     pub requested_line: Option<u32>,
     pub symbol: Option<String>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(default = "default_hit_count_target")]
+    pub hit_count_target: u32,
+    #[serde(default)]
+    pub hit_count: u32,
+    #[serde(default)]
+    pub total_hits: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<WatchpointAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw_match_value: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watchpoint_mode: Option<String>,
+}
+
+impl BreakpointInfo {
+    pub fn execution_basic(
+        id: u64,
+        address: u64,
+        file: Option<String>,
+        line: Option<u32>,
+        requested_line: Option<u32>,
+        symbol: Option<String>,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            id,
+            kind: BreakpointKind::Execution,
+            address,
+            file,
+            line,
+            requested_line,
+            symbol,
+            enabled,
+            condition: None,
+            hit_count_target: 1,
+            hit_count: 0,
+            total_hits: 0,
+            command: None,
+            access: None,
+            size: None,
+            expression: None,
+            last_error: None,
+            hw_match_value: None,
+            watchpoint_mode: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -906,6 +1016,12 @@ pub struct DebugSnapshot {
     pub breakpoints: Vec<u64>,
     #[serde(default)]
     pub breakpoint_details: Vec<BreakpointInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit_breakpoint_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breakpoint_logs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     pub halt_call_count: u64,

@@ -3822,28 +3822,90 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<UiState>) -> std::i
             struct Req {
                 session_id: Option<String>,
                 action: String,
+                id: Option<u64>,
+                kind: Option<mcu_engine::BreakpointKind>,
                 address: Option<u64>,
                 file: Option<String>,
                 line: Option<u32>,
+                expression: Option<String>,
+                condition: Option<String>,
+                hit_count_target: Option<u32>,
+                command: Option<String>,
+                access: Option<mcu_engine::WatchpointAccess>,
+                size: Option<u32>,
+                size_unit: Option<String>,
+                enabled: Option<bool>,
+                clear_all: Option<bool>,
             }
             let Ok(req) = serde_json::from_slice::<Req>(&body) else {
-                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON (expected action + address or file+line)" } })).await;
+                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Invalid JSON (expected action + breakpoint specification)" } })).await;
             };
-            let is_clear = req.action.eq_ignore_ascii_case("clear");
-            let ipc = if let (Some(file), Some(line)) = (req.file, req.line) {
-                if is_clear {
-                    IpcRequest::DebugSourceBreakpointClear { session_id: req.session_id, file, line }
-                } else {
-                    IpcRequest::DebugSourceBreakpointSet { session_id: req.session_id, file, line }
+            let action = req.action.to_ascii_lowercase();
+            let ipc = if action == "clear_all" || req.clear_all == Some(true) {
+                IpcRequest::DebugBreakpointRemove {
+                    session_id: req.session_id,
+                    id: None,
+                    address: None,
+                    clear_all: true,
                 }
-            } else if let Some(address) = req.address {
-                if is_clear {
+            } else if action == "toggle" {
+                let Some(id) = req.id else {
+                    return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Missing breakpoint id for toggle" } })).await;
+                };
+                IpcRequest::DebugBreakpointToggle {
+                    session_id: req.session_id,
+                    id,
+                    enabled: req.enabled.unwrap_or(true),
+                }
+            } else if action == "clear" {
+                if let Some(id) = req.id {
+                    IpcRequest::DebugBreakpointRemove {
+                        session_id: req.session_id,
+                        id: Some(id),
+                        address: req.address,
+                        clear_all: false,
+                    }
+                } else if let (Some(file), Some(line)) = (req.file, req.line) {
+                    IpcRequest::DebugSourceBreakpointClear { session_id: req.session_id, file, line }
+                } else if let Some(address) = req.address {
                     IpcRequest::DebugBreakpointClear { session_id: req.session_id, address }
                 } else {
-                    IpcRequest::DebugBreakpointSet { session_id: req.session_id, address }
+                    return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Specify id, address, or file+line to clear" } })).await;
                 }
             } else {
-                return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Specify either address or file+line" } })).await;
+                let has_extended = action == "update"
+                    || req.id.is_some()
+                    || req.kind == Some(mcu_engine::BreakpointKind::Watchpoint)
+                    || req.access.is_some()
+                    || req.condition.is_some()
+                    || req.hit_count_target.is_some()
+                    || req.command.is_some()
+                    || req.expression.is_some()
+                    || req.enabled == Some(false);
+                if has_extended {
+                    let spec = mcu_engine::BreakpointSpec {
+                        id: req.id,
+                        kind: req.kind.unwrap_or_default(),
+                        address: req.address,
+                        file: req.file,
+                        line: req.line,
+                        expression: req.expression,
+                        condition: req.condition,
+                        hit_count_target: req.hit_count_target,
+                        command: req.command,
+                        access: req.access,
+                        size: req.size,
+                        size_unit: req.size_unit,
+                        enabled: req.enabled,
+                    };
+                    IpcRequest::DebugBreakpointUpsert { session_id: req.session_id, spec }
+                } else if let (Some(file), Some(line)) = (req.file, req.line) {
+                    IpcRequest::DebugSourceBreakpointSet { session_id: req.session_id, file, line }
+                } else if let Some(address) = req.address {
+                    IpcRequest::DebugBreakpointSet { session_id: req.session_id, address }
+                } else {
+                    return write_json(&mut stream, 400, &json!({ "ok": false, "error": { "message": "Specify either address, file+line, or expression" } })).await;
+                }
             };
             proxy_ipc(&mut stream, &state.pipe_name, &ipc).await
         }

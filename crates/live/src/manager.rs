@@ -1,14 +1,20 @@
 use crate::coalesce::coalesce_reads;
+use crate::condition::{
+    eval_condition_async, extract_watchpoint_eq_const, format_command_log_async,
+    normalize_keil_expression, parse_condition, split_watchpoint_expr_and_condition,
+    AsyncCondResolver, EvalValue,
+};
 use crate::coop::{execute_coop_commit, read_ring_snapshot, RingSnapshot};
 use crate::svd::{SvdDatabase, SvdRegister};
 use mcu_engine::{
     decode_scalar_bytes, encode_scalar_bits, encode_scalar_bytes, now_unix_ms, AuditEntry,
-    AuthorizationGrant, BoardIdentity, BreakpointInfo, CoreRegisters, DbgConfReport, DebugSnapshot,
-    DisasmResponse, ErrorCode, EvidenceLevel, FailureStage, FlashEraseResult, FlashOptions,
-    FlashPlan, FlashResult, GrantOperation, GrantStatus, IdentitySource, McuError, McuResult,
-    MemoryDumpResponse, MemoryRegionKind, ProbeBackend, SampleBatch, SampleEntry, SampleQuality,
-    SampleSource, ScalarType, SessionMachine, SessionState, StackFrame, TraceConfig, TraceEvent,
-    TracePollResult, TraceStatus, TuneMode, TuneReceipt, TuneRequest, TuneStatus, VariableRef,
+    AuthorizationGrant, BoardIdentity, BreakpointInfo, BreakpointKind, BreakpointSpec,
+    CoreRegisters, DbgConfReport, DebugSnapshot, DisasmResponse, ErrorCode, EvidenceLevel,
+    FailureStage, FlashEraseResult, FlashOptions, FlashPlan, FlashResult, GrantOperation,
+    GrantStatus, IdentitySource, LocalVariable, McuError, McuResult, MemoryDumpResponse,
+    MemoryRegionKind, ProbeBackend, SampleBatch, SampleEntry, SampleQuality, SampleSource,
+    ScalarType, SessionMachine, SessionState, StackFrame, TraceConfig, TraceEvent, TracePollResult,
+    TraceStatus, TuneMode, TuneReceipt, TuneRequest, TuneStatus, VariableRef, WatchpointAccess,
     WhitelistConfig, Writability,
 };
 use mcu_probe::{DecodedTracePacket, ItmDecoder, ProbeHandle};
@@ -55,6 +61,30 @@ pub struct WatchSummary {
     pub max_values: BTreeMap<String, f64>,
 }
 
+#[derive(Debug, Clone)]
+pub enum WatchpointRuntimeMode {
+    HwDataValue { match_val: u32 },
+    HwAddressTrap {
+        window_start: Instant,
+        false_hits: u32,
+        precision_locked: bool,
+    },
+    SwNonIntrusivePoll {
+        prev_val: Option<u32>,
+        eq_target: Option<u32>,
+    },
+}
+
+impl WatchpointRuntimeMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WatchpointRuntimeMode::HwDataValue { .. } => "hw_value",
+            WatchpointRuntimeMode::HwAddressTrap { .. } => "hw_trap",
+            WatchpointRuntimeMode::SwNonIntrusivePoll { .. } => "sw_poll",
+        }
+    }
+}
+
 pub struct LiveSession {
     pub id: String,
     pub chip: String,
@@ -74,6 +104,15 @@ pub struct LiveSession {
     pub coop_buf_addr: u64,
     pub breakpoints: BTreeSet<u64>,
     pub breakpoint_meta: BTreeMap<u64, BreakpointInfo>,
+    pub next_bp_id: u64,
+    pub watchpoints: BTreeMap<u64, BreakpointInfo>,
+    pub watchpoint_modes: BTreeMap<u64, WatchpointRuntimeMode>,
+    pub pending_bp_logs: Vec<String>,
+    pub run_epoch: u64,
+    pub last_evaluated_halt_key: Option<(u64, u64, u32)>,
+    pub last_stop_reason: Option<String>,
+    pub last_hit_bp_id: Option<u64>,
+    pub cond_pump_task: Option<tokio::task::JoinHandle<()>>,
     pub trace_active: bool,
     pub trace_config: Option<TraceConfig>,
     pub trace_decoder: ItmDecoder,
@@ -86,7 +125,7 @@ pub struct LiveSession {
 }
 
 pub struct StudioService {
-    inner: Mutex<ServiceInner>,
+    inner: Arc<Mutex<ServiceInner>>,
     next_id: AtomicU64,
     audit_path: Option<PathBuf>,
     workspace_root: PathBuf,
@@ -108,12 +147,12 @@ impl StudioService {
     pub fn with_workspace_root(audit_path: Option<PathBuf>, workspace_root: PathBuf) -> Self {
         let canon = workspace_root.canonicalize().unwrap_or(workspace_root);
         Self {
-            inner: Mutex::new(ServiceInner {
+            inner: Arc::new(Mutex::new(ServiceInner {
                 sessions: HashMap::new(),
                 session_generations: HashMap::new(),
                 grants: HashMap::new(),
                 flash_bindings: HashMap::new(),
-            }),
+            })),
             next_id: AtomicU64::new(1),
             audit_path,
             workspace_root: canon,
@@ -446,6 +485,15 @@ impl StudioService {
                 coop_buf_addr,
                 breakpoints: BTreeSet::new(),
                 breakpoint_meta: BTreeMap::new(),
+                next_bp_id: 1,
+                watchpoints: BTreeMap::new(),
+                watchpoint_modes: BTreeMap::new(),
+                pending_bp_logs: Vec::new(),
+                run_epoch: 0,
+                last_evaluated_halt_key: None,
+                last_stop_reason: None,
+                last_hit_bp_id: None,
+                cond_pump_task: None,
                 trace_active: false,
                 trace_config: None,
                 trace_decoder: ItmDecoder::new(),
@@ -466,13 +514,19 @@ impl StudioService {
                     .map(|(id, _)| id.clone())
                     .collect();
                 for sid in stale_ids {
-                    if let Some(stale) = inner.sessions.remove(&sid) {
+                    if let Some(mut stale) = inner.sessions.remove(&sid) {
+                        if let Some(h) = stale.cond_pump_task.take() {
+                            h.abort();
+                        }
                         Self::revoke_session_grants(&mut inner.grants, &sid);
                         replaced_probes.push(stale.probe);
                     }
                 }
             }
-            if let Some(old) = inner.sessions.insert(session_id.clone(), session) {
+            if let Some(mut old) = inner.sessions.insert(session_id.clone(), session) {
+                if let Some(h) = old.cond_pump_task.take() {
+                    h.abort();
+                }
                 replaced_probes.push(old.probe);
             }
             (snap, replaced_probes)
@@ -556,6 +610,9 @@ impl StudioService {
             rem
         };
         if let Some(mut s) = removed {
+            if let Some(h) = s.cond_pump_task.take() {
+                h.abort();
+            }
             if s.trace_active {
                 let _ = s.probe.stop_trace().await;
                 s.trace_active = false;
@@ -2371,25 +2428,33 @@ impl StudioService {
             Vec::new()
         };
 
-        let breakpoint_details: Vec<BreakpointInfo> = s
-            .breakpoints
-            .iter()
-            .map(|&addr| {
-                if let Some(meta) = s.breakpoint_meta.get(&addr) {
-                    meta.clone()
-                } else {
-                    let frame = s.symbols.resolve_address_to_frame(0, addr);
-                    BreakpointInfo {
-                        address: addr,
-                        file: frame.file,
-                        line: frame.line,
-                        requested_line: frame.line,
-                        symbol: frame.symbol,
-                        enabled: true,
-                    }
-                }
-            })
+        let mut breakpoint_details: Vec<BreakpointInfo> = s
+            .breakpoint_meta
+            .values()
+            .cloned()
             .collect();
+        for &addr in &s.breakpoints {
+            if !s.breakpoint_meta.contains_key(&addr) {
+                let frame = s.symbols.resolve_address_to_frame(0, addr);
+                breakpoint_details.push(BreakpointInfo::execution_basic(
+                    0,
+                    addr,
+                    frame.file,
+                    frame.line,
+                    frame.line,
+                    frame.symbol,
+                    true,
+                ));
+            }
+        }
+        breakpoint_details.extend(s.watchpoints.values().cloned().map(|mut w| {
+            w.watchpoint_mode = s
+                .watchpoint_modes
+                .get(&w.id)
+                .map(|m| m.as_str().to_string());
+            w
+        }));
+        breakpoint_details.sort_by_key(|b| (b.id, b.address));
 
         DebugSnapshot {
             session_id: s.id.clone(),
@@ -2402,9 +2467,112 @@ impl StudioService {
             call_stack,
             breakpoints: s.breakpoints.iter().copied().collect(),
             breakpoint_details,
+            stop_reason: if halted { s.last_stop_reason.clone() } else { None },
+            hit_breakpoint_id: if halted { s.last_hit_bp_id } else { None },
+            breakpoint_logs: Vec::new(),
             warnings: Vec::new(),
             halt_call_count,
         }
+    }
+
+    async fn build_debug_snapshot_drain_logs(
+        s: &mut LiveSession,
+        halted: bool,
+        regs: Option<CoreRegisters>,
+        halt_call_count: u64,
+    ) -> DebugSnapshot {
+        let mut snap = Self::build_debug_snapshot(s, halted, regs, halt_call_count).await;
+        if !s.pending_bp_logs.is_empty() {
+            snap.breakpoint_logs = std::mem::take(&mut s.pending_bp_logs);
+        }
+        snap
+    }
+
+    fn alloc_bp_id(s: &mut LiveSession) -> u64 {
+        let id = s.next_bp_id;
+        s.next_bp_id = s.next_bp_id.saturating_add(1);
+        id
+    }
+
+    fn mark_manual_halt(s: &mut LiveSession, pc: u64, reason: &str) {
+        s.run_epoch = s.run_epoch.saturating_add(1);
+        s.last_stop_reason = Some(reason.into());
+        s.last_hit_bp_id = None;
+        s.last_evaluated_halt_key = Some((s.run_epoch, pc & !1, 0));
+    }
+
+    fn compute_hw_match_value(
+        symbols: &SymbolIndex,
+        target_expr: &str,
+        byte_size: u32,
+        cond: Option<&str>,
+    ) -> Option<u32> {
+        if !matches!(byte_size, 1 | 2 | 4) {
+            return None;
+        }
+        let cond_str = cond?;
+        let ast = parse_condition(cond_str).ok()?;
+        extract_watchpoint_eq_const(&ast, target_expr, |name| symbols.lookup_enum_value(name))
+    }
+
+    async fn rearm_hw_watchpoints(s: &mut LiveSession) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let wps: Vec<(u64, u64, u32, WatchpointAccess, String, Option<String>)> = s
+            .watchpoints
+            .values()
+            .filter(|w| w.enabled)
+            .map(|w| {
+                (
+                    w.id,
+                    w.address,
+                    w.size.unwrap_or(4).max(1),
+                    w.access.unwrap_or(WatchpointAccess::Write),
+                    w.expression.clone().unwrap_or_default(),
+                    w.condition.clone(),
+                )
+            })
+            .collect();
+        for (id, addr, size, access, expr, cond) in wps {
+            let candidate =
+                Self::compute_hw_match_value(&s.symbols, &expr, size, cond.as_deref());
+            match s
+                .probe
+                .set_hw_watchpoint(addr, size, access, candidate)
+                .await
+            {
+                Ok(hw_active) => {
+                    if let Some(w) = s.watchpoints.get_mut(&id) {
+                        w.last_error = None;
+                        w.hw_match_value = if hw_active { candidate } else { None };
+                    }
+                    let mode = if hw_active {
+                        WatchpointRuntimeMode::HwDataValue {
+                            match_val: candidate.unwrap_or(0),
+                        }
+                    } else {
+                        WatchpointRuntimeMode::HwAddressTrap {
+                            window_start: Instant::now(),
+                            false_hits: 0,
+                            precision_locked: false,
+                        }
+                    };
+                    s.watchpoint_modes.insert(id, mode);
+                }
+                Err(e) => {
+                    if let Some(w) = s.watchpoints.get_mut(&id) {
+                        w.enabled = false;
+                        w.hw_match_value = None;
+                        w.last_error = Some(e.message.clone());
+                    }
+                    s.watchpoint_modes.remove(&id);
+                    warnings.push(format!(
+                        "Failed to restore watchpoint '{expr}' @ 0x{addr:08x}: {}",
+                        e.message
+                    ));
+                }
+            }
+        }
+        warnings
     }
 
     async fn rearm_hw_breakpoints(s: &mut LiveSession, addrs: &[u64]) -> Vec<String> {
@@ -2415,21 +2583,30 @@ impl StudioService {
                 Ok(()) => {
                     if let Some(meta) = s.breakpoint_meta.get_mut(&aligned) {
                         meta.enabled = true;
+                        meta.last_error = None;
                     }
                 }
                 Err(e) => {
+                    let next_id = s.next_bp_id;
+                    let mut created = false;
                     let meta = s.breakpoint_meta.entry(aligned).or_insert_with(|| {
+                        created = true;
                         let frame = s.symbols.resolve_address_to_frame(0, aligned);
-                        BreakpointInfo {
-                            address: aligned,
-                            file: frame.file,
-                            line: frame.line,
-                            requested_line: frame.line,
-                            symbol: frame.symbol,
-                            enabled: false,
-                        }
+                        BreakpointInfo::execution_basic(
+                            next_id,
+                            aligned,
+                            frame.file,
+                            frame.line,
+                            frame.line,
+                            frame.symbol,
+                            false,
+                        )
                     });
+                    if created {
+                        s.next_bp_id = s.next_bp_id.saturating_add(1);
+                    }
                     meta.enabled = false;
+                    meta.last_error = Some(e.message.clone());
                     let loc = if let (Some(f), Some(ln)) = (meta.file.as_deref(), meta.line) {
                         let base = f.rsplit(['/', '\\']).next().unwrap_or(f);
                         format!(" ({base}:{ln})")
@@ -2536,18 +2713,678 @@ impl StudioService {
         }
     }
 
-    pub async fn debug_state(&self, session_id: Option<&str>) -> McuResult<DebugSnapshot> {
-        let inner = self.inner.lock().await;
-        let id = Self::pick_session_id(&inner, session_id)?;
-        let s = inner.sessions.get(&id).unwrap();
-        let halted = s.probe.is_core_halted().await?;
-        let regs = if halted {
-            Some(s.probe.read_core_registers().await?)
-        } else {
-            None
+    fn session_needs_sw_cond_pump(s: &LiveSession) -> bool {
+        let wp_needs = s.watchpoints.values().any(|w| {
+            w.enabled && ((w.condition.is_some() && w.hw_match_value.is_none()) || w.hit_count_target > 1)
+        });
+        if wp_needs {
+            return true;
+        }
+        s.breakpoint_meta.values().any(|b| {
+            b.enabled && (b.condition.is_some() || b.hit_count_target > 1)
+        })
+    }
+
+    fn ensure_cond_pump_locked(inner_arc: &Arc<Mutex<ServiceInner>>, s: &mut LiveSession) {
+        if !Self::session_needs_sw_cond_pump(s) {
+            if let Some(h) = s.cond_pump_task.take() {
+                h.abort();
+            }
+            return;
+        }
+        if s.cond_pump_task.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let inner = inner_arc.clone();
+        let sid = s.id.clone();
+        s.cond_pump_task = Some(tokio::spawn(async move {
+            let mut busy_streak = 0u32;
+            loop {
+                if busy_streak == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+                let Ok(mut guard) = inner.try_lock() else {
+                    busy_streak = 0;
+                    continue;
+                };
+                let Some(sess) = guard.sessions.get_mut(&sid) else {
+                    break;
+                };
+                if !StudioService::session_needs_sw_cond_pump(sess)
+                    || sess.last_evaluated_halt_key.is_some()
+                {
+                    break;
+                }
+                let before_epoch = sess.run_epoch;
+                match StudioService::evaluate_halt_if_needed(sess).await {
+                    Ok((true, _, _)) => break,
+                    Ok((false, _, _)) => {
+                        if sess.run_epoch != before_epoch {
+                            busy_streak = (busy_streak + 1).min(32);
+                        } else {
+                            busy_streak = 0;
+                        }
+                    }
+                    Err(_) => break,
+                }
+                if sess.last_evaluated_halt_key.is_none() {
+                    match StudioService::poll_sw_watchpoints_once(sess).await {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }));
+    }
+
+    async fn read_wp_u32(s: &LiveSession, addr: u64, size: u32) -> Option<u32> {
+        let len = match size {
+            1 => 1usize,
+            2 => 2usize,
+            _ => 4usize,
         };
+        let bytes = s.probe.read_memory_bytes(addr, len).await.ok()?;
+        match bytes.len() {
+            1 => Some(bytes[0] as u32),
+            2 => Some(u16::from_le_bytes([bytes[0], bytes[1]]) as u32),
+            4.. => Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+            _ => None,
+        }
+    }
+
+    fn single_wp_can_eval_without_regs(s: &LiveSession, w: &BreakpointInfo) -> bool {
+        let Some(cond_str) = w.condition.as_deref() else {
+            return false;
+        };
+        let cond_ok = parse_condition(cond_str).ok().is_some_and(|ast| {
+            ast.can_eval_without_regs(&mut |p| {
+                let (_, clean) = normalize_keil_expression(p);
+                let norm = clean.replace("->", ".");
+                s.symbols.resolve_with_source(&norm, w.file.as_deref()).is_ok()
+                    || s.symbols.lookup_enum_value(&clean).is_some()
+            })
+        });
+        let cmd_ok = match w.command.as_deref() {
+            None => true,
+            Some(c) => !c.contains('$'),
+        };
+        cond_ok && cmd_ok
+    }
+
+    async fn record_wp_false_hit_and_maybe_demote(s: &mut LiveSession, wp_snapshot: &BreakpointInfo) {
+        let wp_id = wp_snapshot.id;
+        let should_demote = match s.watchpoint_modes.get_mut(&wp_id) {
+            Some(WatchpointRuntimeMode::HwAddressTrap {
+                window_start,
+                false_hits,
+                precision_locked,
+            }) => {
+                if window_start.elapsed() > Duration::from_millis(2000) {
+                    *window_start = Instant::now();
+                    *false_hits = 1;
+                } else {
+                    *false_hits = false_hits.saturating_add(1);
+                }
+                if *precision_locked && *false_hits >= 300 {
+                    *precision_locked = false;
+                    *false_hits = 5;
+                }
+                !*precision_locked && *false_hits >= 5
+            }
+            _ => false,
+        };
+        if !should_demote || !Self::single_wp_can_eval_without_regs(s, wp_snapshot) {
+            return;
+        }
+        let size = wp_snapshot.size.unwrap_or(4).max(1);
+        let access = wp_snapshot.access.unwrap_or(WatchpointAccess::Write);
+        let _ = s
+            .probe
+            .clear_hw_watchpoint(wp_snapshot.address, size, access, None)
+            .await;
+        let eq_target = Self::compute_hw_match_value(
+            &s.symbols,
+            wp_snapshot.expression.as_deref().unwrap_or(""),
+            size,
+            wp_snapshot.condition.as_deref(),
+        );
+        let prev_val = Self::read_wp_u32(s, wp_snapshot.address, size).await;
+        s.watchpoint_modes.insert(
+            wp_id,
+            WatchpointRuntimeMode::SwNonIntrusivePoll {
+                prev_val,
+                eq_target,
+            },
+        );
+        s.pending_bp_logs.push(format!(
+            "[Watchpoint #{}] 检测到高频写入 ({}) 且芯片不支持硬件 DATAVMATCH，已切换为零停核高速监测",
+            wp_id,
+            wp_snapshot.expression.as_deref().unwrap_or("")
+        ));
+    }
+
+    async fn poll_sw_watchpoints_once(s: &mut LiveSession) -> McuResult<bool> {
+        let wp_ids: Vec<u64> = s
+            .watchpoints
+            .values()
+            .filter(|w| {
+                w.enabled
+                    && matches!(
+                        s.watchpoint_modes.get(&w.id),
+                        Some(WatchpointRuntimeMode::SwNonIntrusivePoll { .. })
+                    )
+            })
+            .map(|w| w.id)
+            .collect();
+        if wp_ids.is_empty() {
+            return Ok(false);
+        }
+
+        let dummy_regs = CoreRegisters {
+            r: [0; 13],
+            sp: 0,
+            lr: 0,
+            pc: 0,
+            xpsr: 0,
+        };
+        for wp_id in wp_ids {
+            let Some(wp_snapshot) = s.watchpoints.get(&wp_id).cloned() else {
+                continue;
+            };
+            let size = wp_snapshot.size.unwrap_or(4).max(1);
+            let access = wp_snapshot.access.unwrap_or(WatchpointAccess::Write);
+            let (prev_val, eq_target) = match s.watchpoint_modes.get(&wp_id) {
+                Some(WatchpointRuntimeMode::SwNonIntrusivePoll {
+                    prev_val,
+                    eq_target,
+                }) => (*prev_val, *eq_target),
+                _ => continue,
+            };
+
+            let cur_u32 = Self::read_wp_u32(s, wp_snapshot.address, size).await;
+            let mut crossed = false;
+            if let (Some(target), Some(cur)) = (eq_target, cur_u32) {
+                let dist = target.abs_diff(cur);
+                let approaching = prev_val.is_none_or(|prev| dist <= target.abs_diff(prev));
+                if cur != target && dist <= 150 && approaching {
+                    if s.probe
+                        .set_hw_watchpoint(wp_snapshot.address, size, access, None)
+                        .await
+                        .is_ok()
+                    {
+                        s.watchpoint_modes.insert(
+                            wp_id,
+                            WatchpointRuntimeMode::HwAddressTrap {
+                                window_start: Instant::now(),
+                                false_hits: 0,
+                                precision_locked: true,
+                            },
+                        );
+                        continue;
+                    }
+                }
+                if let Some(prev) = prev_val {
+                    crossed = (prev < target && cur >= target) || (prev > target && cur <= target);
+                }
+            }
+            if let Some(WatchpointRuntimeMode::SwNonIntrusivePoll { prev_val: pv, .. }) =
+                s.watchpoint_modes.get_mut(&wp_id)
+            {
+                *pv = cur_u32;
+            }
+
+            let matched = if crossed {
+                Ok(true)
+            } else if let Some(ref cond_str) = wp_snapshot.condition {
+                match parse_condition(cond_str) {
+                    Ok(ast) => {
+                        let mut resolver =
+                            LiveCondResolver::new(s, &dummy_regs, wp_snapshot.file.as_deref());
+                        eval_condition_async(&ast, &mut resolver)
+                            .await
+                            .map(|v| v.is_truthy())
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                Ok(false)
+            };
+
+            match matched {
+                Err(err) => {
+                    if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                        w.last_error = Some(err.clone());
+                    }
+                    s.pending_bp_logs.push(format!(
+                        "[Watchpoint #{} error] {}: {err}",
+                        wp_id,
+                        wp_snapshot.expression.as_deref().unwrap_or("")
+                    ));
+                    let regs = s.probe.halt_core().await?;
+                    let pc = (regs.pc & !1) as u64;
+                    s.last_stop_reason = Some("watchpoint".into());
+                    s.last_hit_bp_id = Some(wp_id);
+                    s.last_evaluated_halt_key = Some((s.run_epoch, pc, 0));
+                    s.machine.enter_halted_debug();
+                    return Ok(true);
+                }
+                Ok(true) => {
+                    let cmd_log = if let Some(ref cmd) = wp_snapshot.command {
+                        let mut resolver =
+                            LiveCondResolver::new(s, &dummy_regs, wp_snapshot.file.as_deref());
+                        let txt = format_command_log_async(cmd, &mut resolver).await;
+                        if txt.is_empty() { None } else { Some(txt) }
+                    } else {
+                        None
+                    };
+                    let mut should_stop = false;
+                    if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                        w.last_error = None;
+                        w.hit_count = w.hit_count.saturating_add(1);
+                        w.total_hits = w.total_hits.saturating_add(1);
+                        if w.hit_count >= w.hit_count_target.max(1) {
+                            w.hit_count = 0;
+                            should_stop = true;
+                        }
+                    }
+                    if let Some(txt) = cmd_log {
+                        s.pending_bp_logs.push(format!("[Watchpoint #{}] {txt}", wp_id));
+                    }
+                    if should_stop {
+                        let regs = s.probe.halt_core().await?;
+                        let pc = (regs.pc & !1) as u64;
+                        s.last_stop_reason = Some("watchpoint".into());
+                        s.last_hit_bp_id = Some(wp_id);
+                        s.last_evaluated_halt_key = Some((s.run_epoch, pc, 0));
+                        s.machine.enter_halted_debug();
+                        return Ok(true);
+                    }
+                }
+                Ok(false) => {
+                    if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                        w.last_error = None;
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn wp_conditions_can_eval_without_regs(s: &LiveSession) -> bool {
+        s.watchpoints.values().filter(|w| w.enabled).all(|w| {
+            let cond_ok = match w.condition.as_deref() {
+                None => true,
+                Some(c) => parse_condition(c).ok().is_some_and(|ast| {
+                    ast.can_eval_without_regs(&mut |p| {
+                        let (_, clean) = normalize_keil_expression(p);
+                        let norm = clean.replace("->", ".");
+                        s.symbols.resolve_with_source(&norm, w.file.as_deref()).is_ok()
+                            || s.symbols.lookup_enum_value(&clean).is_some()
+                    })
+                }),
+            };
+            let cmd_ok = match w.command.as_deref() {
+                None => true,
+                Some(c) => !c.contains('$'),
+            };
+            cond_ok && cmd_ok
+        })
+    }
+
+    async fn evaluate_halt_if_needed(
+        s: &mut LiveSession,
+    ) -> McuResult<(bool, Option<CoreRegisters>, Vec<String>)> {
+        let mut warnings = Vec::new();
+        const MAX_EVAL_ITERS: usize = 16;
+        let deadline = Instant::now() + Duration::from_millis(25);
+
+        for _ in 0..MAX_EVAL_ITERS {
+            let halted = s.probe.is_core_halted().await?;
+            if !halted {
+                return Ok((false, None, warnings));
+            }
+
+            let has_active_wps = s.watchpoints.values().any(|w| w.enabled);
+            let has_adv_bps = s.breakpoint_meta.values().any(|b| {
+                b.enabled && (b.condition.is_some() || b.hit_count_target > 1 || b.command.is_some())
+            });
+            let dfsr = if has_active_wps || has_adv_bps {
+                s.probe.read_dfsr().await.unwrap_or(0)
+            } else {
+                0
+            };
+
+            // Zero-register fast path for DWTTRAP watchpoints whose conditions only touch globals/enums.
+            if (dfsr & mcu_probe::dwt::DFSR_DWTTRAP) != 0
+                && has_active_wps
+                && s.last_evaluated_halt_key.is_none()
+                && Self::wp_conditions_can_eval_without_regs(s)
+            {
+                let _ = s.probe.clear_dfsr(mcu_probe::dwt::DFSR_DWTTRAP).await;
+                let dummy_regs = CoreRegisters {
+                    r: [0; 13],
+                    sp: 0,
+                    lr: 0,
+                    pc: 0,
+                    xpsr: 0,
+                };
+                let wp_ids: Vec<u64> = s
+                    .watchpoints
+                    .values()
+                    .filter(|w| w.enabled)
+                    .map(|w| w.id)
+                    .collect();
+                let mut should_stop = false;
+                let mut hit_id: Option<u64> = None;
+
+                for wp_id in wp_ids {
+                    let Some(wp_snapshot) = s.watchpoints.get(&wp_id).cloned() else {
+                        continue;
+                    };
+                    let cond_result = if let Some(ref cond_str) = wp_snapshot.condition {
+                        match parse_condition(cond_str) {
+                            Ok(ast) => {
+                                let mut resolver =
+                                    LiveCondResolver::new(s, &dummy_regs, wp_snapshot.file.as_deref());
+                                eval_condition_async(&ast, &mut resolver).await
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Ok(EvalValue::UInt(1))
+                    };
+                    match cond_result {
+                        Err(err) => {
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = Some(err.clone());
+                            }
+                            s.pending_bp_logs.push(format!(
+                                "[Watchpoint #{} error] {}: {err}",
+                                wp_id,
+                                wp_snapshot.expression.as_deref().unwrap_or("")
+                            ));
+                            should_stop = true;
+                            hit_id = Some(wp_id);
+                        }
+                        Ok(val) if val.is_truthy() => {
+                            let cmd_log = if let Some(ref cmd) = wp_snapshot.command {
+                                let mut resolver =
+                                    LiveCondResolver::new(s, &dummy_regs, wp_snapshot.file.as_deref());
+                                let txt = format_command_log_async(cmd, &mut resolver).await;
+                                if txt.is_empty() { None } else { Some(txt) }
+                            } else {
+                                None
+                            };
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = None;
+                                w.hit_count = w.hit_count.saturating_add(1);
+                                w.total_hits = w.total_hits.saturating_add(1);
+                                if w.hit_count >= w.hit_count_target.max(1) {
+                                    w.hit_count = 0;
+                                    should_stop = true;
+                                    hit_id = Some(wp_id);
+                                }
+                            }
+                            if let Some(txt) = cmd_log {
+                                s.pending_bp_logs.push(format!("[Watchpoint #{}] {txt}", wp_id));
+                            }
+                        }
+                        Ok(_) => {
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = None;
+                            }
+                            Self::record_wp_false_hit_and_maybe_demote(s, &wp_snapshot).await;
+                        }
+                    }
+                }
+
+                if should_stop {
+                    let regs = s.probe.read_core_registers().await?;
+                    let pc = (regs.pc & !1) as u64;
+                    s.last_stop_reason = Some("watchpoint".into());
+                    s.last_hit_bp_id = hit_id;
+                    s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+                    s.machine.enter_halted_debug();
+                    return Ok((true, Some(regs), warnings));
+                }
+
+                s.run_epoch = s.run_epoch.saturating_add(1);
+                s.last_evaluated_halt_key = None;
+                s.probe.continue_core().await?;
+                if Instant::now() >= deadline || !s.probe.is_core_halted().await? {
+                    s.machine.exit_halted_debug();
+                    return Ok((false, None, warnings));
+                }
+                continue;
+            }
+
+            let regs = s.probe.read_core_registers().await?;
+            let pc = (regs.pc & !1) as u64;
+
+            let halt_key = (s.run_epoch, pc, dfsr);
+            if s.last_evaluated_halt_key == Some(halt_key) {
+                return Ok((true, Some(regs), warnings));
+            }
+            if let Some((prev_ep, prev_pc, _)) = s.last_evaluated_halt_key {
+                if prev_ep == s.run_epoch && prev_pc == pc && dfsr == 0 {
+                    return Ok((true, Some(regs), warnings));
+                }
+            }
+
+            // 1. Hardware DWT watchpoint trap check (DFSR.DWTTRAP = bit 2)
+            if (dfsr & mcu_probe::dwt::DFSR_DWTTRAP) != 0 && has_active_wps {
+                let _ = s.probe.clear_dfsr(mcu_probe::dwt::DFSR_DWTTRAP).await;
+                let wp_ids: Vec<u64> = s
+                    .watchpoints
+                    .values()
+                    .filter(|w| w.enabled)
+                    .map(|w| w.id)
+                    .collect();
+                let mut should_stop = false;
+                let mut hit_id: Option<u64> = None;
+
+                for wp_id in wp_ids {
+                    let Some(wp_snapshot) = s.watchpoints.get(&wp_id).cloned() else {
+                        continue;
+                    };
+                    let cond_result = if let Some(ref cond_str) = wp_snapshot.condition {
+                        match parse_condition(cond_str) {
+                            Ok(ast) => {
+                                let mut resolver = LiveCondResolver::new(s, &regs, wp_snapshot.file.as_deref());
+                                eval_condition_async(&ast, &mut resolver).await
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Ok(EvalValue::UInt(1))
+                    };
+
+                    match cond_result {
+                        Err(err) => {
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = Some(err.clone());
+                            }
+                            s.pending_bp_logs.push(format!(
+                                "[Watchpoint #{} error] {}: {err}",
+                                wp_id,
+                                wp_snapshot.expression.as_deref().unwrap_or("")
+                            ));
+                            should_stop = true;
+                            hit_id = Some(wp_id);
+                        }
+                        Ok(val) if val.is_truthy() => {
+                            let cmd_log = if let Some(ref cmd) = wp_snapshot.command {
+                                let mut resolver = LiveCondResolver::new(s, &regs, wp_snapshot.file.as_deref());
+                                let txt = format_command_log_async(cmd, &mut resolver).await;
+                                if txt.is_empty() { None } else { Some(txt) }
+                            } else {
+                                None
+                            };
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = None;
+                                w.hit_count = w.hit_count.saturating_add(1);
+                                w.total_hits = w.total_hits.saturating_add(1);
+                                let target = w.hit_count_target.max(1);
+                                if w.hit_count >= target {
+                                    w.hit_count = 0;
+                                    should_stop = true;
+                                    hit_id = Some(wp_id);
+                                }
+                            }
+                            if let Some(txt) = cmd_log {
+                                s.pending_bp_logs.push(format!(
+                                    "[Watchpoint #{}] {txt}",
+                                    wp_id
+                                ));
+                            }
+                        }
+                        Ok(_) => {
+                            if let Some(w) = s.watchpoints.get_mut(&wp_id) {
+                                w.last_error = None;
+                            }
+                        }
+                    }
+                }
+
+                if should_stop {
+                    s.last_stop_reason = Some("watchpoint".into());
+                    s.last_hit_bp_id = hit_id;
+                    s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+                    s.machine.enter_halted_debug();
+                    return Ok((true, Some(regs), warnings));
+                }
+
+                s.run_epoch = s.run_epoch.saturating_add(1);
+                s.last_evaluated_halt_key = None;
+                s.probe.continue_core().await?;
+                if Instant::now() >= deadline || !s.probe.is_core_halted().await? {
+                    s.machine.exit_halted_debug();
+                    return Ok((false, None, warnings));
+                }
+                continue;
+            }
+
+            // 2. Execution breakpoint check
+            if let Some(bp_snapshot) = s
+                .breakpoint_meta
+                .get(&pc)
+                .filter(|b| b.enabled)
+                .cloned()
+            {
+                let is_adv = bp_snapshot.condition.is_some()
+                    || bp_snapshot.hit_count_target > 1
+                    || bp_snapshot.command.is_some();
+                if !is_adv {
+                    if let Some(b) = s.breakpoint_meta.get_mut(&pc) {
+                        b.total_hits = b.total_hits.saturating_add(1);
+                        b.last_error = None;
+                    }
+                    s.last_stop_reason = Some("breakpoint".into());
+                    s.last_hit_bp_id = Some(bp_snapshot.id);
+                    s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+                    s.machine.enter_halted_debug();
+                    return Ok((true, Some(regs), warnings));
+                }
+
+                let cond_result = if let Some(ref cond_str) = bp_snapshot.condition {
+                    match parse_condition(cond_str) {
+                        Ok(ast) => {
+                            let mut resolver = LiveCondResolver::new(s, &regs, bp_snapshot.file.as_deref());
+                            eval_condition_async(&ast, &mut resolver).await
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    Ok(EvalValue::UInt(1))
+                };
+
+                match cond_result {
+                    Err(err) => {
+                        if let Some(b) = s.breakpoint_meta.get_mut(&pc) {
+                            b.last_error = Some(err.clone());
+                        }
+                        s.pending_bp_logs.push(format!(
+                            "[BP #{} condition error @ 0x{pc:08x}] {err}",
+                            bp_snapshot.id
+                        ));
+                        s.last_stop_reason = Some("conditional_breakpoint".into());
+                        s.last_hit_bp_id = Some(bp_snapshot.id);
+                        s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+                        s.machine.enter_halted_debug();
+                        return Ok((true, Some(regs), warnings));
+                    }
+                    Ok(val) if val.is_truthy() => {
+                        let cmd_log = if let Some(ref cmd) = bp_snapshot.command {
+                            let mut resolver = LiveCondResolver::new(s, &regs, bp_snapshot.file.as_deref());
+                            let txt = format_command_log_async(cmd, &mut resolver).await;
+                            if txt.is_empty() { None } else { Some(txt) }
+                        } else {
+                            None
+                        };
+                        let mut stop_here = false;
+                        if let Some(b) = s.breakpoint_meta.get_mut(&pc) {
+                            b.last_error = None;
+                            b.hit_count = b.hit_count.saturating_add(1);
+                            b.total_hits = b.total_hits.saturating_add(1);
+                            if b.hit_count >= b.hit_count_target.max(1) {
+                                b.hit_count = 0;
+                                stop_here = true;
+                            }
+                        }
+                        if let Some(txt) = cmd_log {
+                            s.pending_bp_logs.push(format!("[BP #{}] {txt}", bp_snapshot.id));
+                        }
+                        if stop_here {
+                            s.last_stop_reason = Some("conditional_breakpoint".into());
+                            s.last_hit_bp_id = Some(bp_snapshot.id);
+                            s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+                            s.machine.enter_halted_debug();
+                            return Ok((true, Some(regs), warnings));
+                        }
+                    }
+                    Ok(_) => {
+                        if let Some(b) = s.breakpoint_meta.get_mut(&pc) {
+                            b.last_error = None;
+                        }
+                    }
+                }
+
+                // Condition false or hit count not reached: step off BP and continue.
+                warnings.extend(Self::step_off_breakpoint_if_needed(s, pc).await);
+                s.run_epoch = s.run_epoch.saturating_add(1);
+                s.last_evaluated_halt_key = None;
+                s.probe.continue_core().await?;
+                if Instant::now() >= deadline || !s.probe.is_core_halted().await? {
+                    s.machine.exit_halted_debug();
+                    return Ok((false, None, warnings));
+                }
+                continue;
+            }
+
+            // 3. Unknown/external halt
+            s.last_stop_reason = Some("halt".into());
+            s.last_hit_bp_id = None;
+            s.last_evaluated_halt_key = Some((s.run_epoch, pc, dfsr));
+            s.machine.enter_halted_debug();
+            return Ok((true, Some(regs), warnings));
+        }
+
+        s.machine.exit_halted_debug();
+        Ok((false, None, warnings))
+    }
+
+    pub async fn debug_state(&self, session_id: Option<&str>) -> McuResult<DebugSnapshot> {
+        let mut inner = self.inner.lock().await;
+        let id = Self::pick_session_id(&inner, session_id)?;
+        let s = inner.sessions.get_mut(&id).unwrap();
+        let (halted, regs, warnings) = Self::evaluate_halt_if_needed(s).await?;
         let halt_call_count = s.probe.halt_call_count().await;
-        Ok(Self::build_debug_snapshot(s, halted, regs, halt_call_count).await)
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await;
+        snap.warnings = warnings;
+        Ok(snap)
     }
 
     pub async fn debug_halt(&self, session_id: Option<&str>) -> McuResult<DebugSnapshot> {
@@ -2555,9 +3392,10 @@ impl StudioService {
         let id = Self::pick_session_id(&inner, session_id)?;
         let s = inner.sessions.get_mut(&id).unwrap();
         let regs = s.probe.halt_core().await?;
+        Self::mark_manual_halt(s, regs.pc as u64, "halt");
         s.machine.enter_halted_debug();
         let halt_call_count = s.probe.halt_call_count().await;
-        Ok(Self::build_debug_snapshot(s, true, Some(regs), halt_call_count).await)
+        Ok(Self::build_debug_snapshot_drain_logs(s, true, Some(regs), halt_call_count).await)
     }
 
     pub async fn debug_write_variable(
@@ -2711,13 +3549,25 @@ impl StudioService {
             Self::revoke_session_or_probe_grants(&mut inner.grants, &id, &probe_serial);
 
             let s = inner.sessions.get_mut(&id).unwrap();
+            s.run_epoch = s.run_epoch.saturating_add(1);
+            s.last_evaluated_halt_key = None;
+            s.last_stop_reason = None;
+            s.last_hit_bp_id = None;
+            for b in s.breakpoint_meta.values_mut() {
+                b.hit_count = 0;
+            }
+            for w in s.watchpoints.values_mut() {
+                w.hit_count = 0;
+            }
             let bps: Vec<u64> = s.breakpoints.iter().copied().collect();
             let snap = if halt {
                 let regs = s.probe.reset_and_halt().await?;
-                let warnings = Self::rearm_hw_breakpoints(s, &bps).await;
+                let mut warnings = Self::rearm_hw_breakpoints(s, &bps).await;
+                warnings.extend(Self::rearm_hw_watchpoints(s).await);
+                Self::mark_manual_halt(s, regs.pc as u64, "reset");
                 s.machine.enter_halted_debug();
                 let halt_call_count = s.probe.halt_call_count().await;
-                let mut snap = Self::build_debug_snapshot(s, true, Some(regs), halt_call_count).await;
+                let mut snap = Self::build_debug_snapshot_drain_logs(s, true, Some(regs), halt_call_count).await;
                 snap.warnings = warnings;
                 snap
             } else {
@@ -2726,7 +3576,8 @@ impl StudioService {
                     let _ = s.probe.set_hw_breakpoint(*bp).await;
                 }
                 s.probe.reset_and_run().await?;
-                let warnings = Self::rearm_hw_breakpoints(s, &bps).await;
+                let mut warnings = Self::rearm_hw_breakpoints(s, &bps).await;
+                warnings.extend(Self::rearm_hw_watchpoints(s).await);
                 let halted_now = s.probe.is_core_halted().await.map_err(|mut e| {
                     e.message = format!("MCU reset issued, but post-reset core state read failed: {}", e.message);
                     e
@@ -2746,6 +3597,7 @@ impl StudioService {
                     if s.machine.state() == SessionState::Identified {
                         let _ = s.machine.enter_live_read_only();
                     }
+                    Self::ensure_cond_pump_locked(&self.inner, s);
                     let halt_call_count = s.probe.halt_call_count().await;
                     let mut snap = Self::build_debug_snapshot(s, false, None, halt_call_count).await;
                     snap.warnings = warnings;
@@ -2779,17 +3631,21 @@ impl StudioService {
             let pc = (r.pc & !1) as u64;
             warnings.extend(Self::step_off_breakpoint_if_needed(s, pc).await);
         }
+        s.run_epoch = s.run_epoch.saturating_add(1);
+        s.last_evaluated_halt_key = None;
+        s.last_stop_reason = None;
+        s.last_hit_bp_id = None;
         s.probe.continue_core().await?;
-        let halted = s.probe.is_core_halted().await?;
-        let regs = if halted {
+        let (halted, regs, eval_warnings) = Self::evaluate_halt_if_needed(s).await?;
+        warnings.extend(eval_warnings);
+        if halted {
             s.machine.enter_halted_debug();
-            Some(s.probe.read_core_registers().await?)
         } else {
             s.machine.exit_halted_debug();
-            None
-        };
+            Self::ensure_cond_pump_locked(&self.inner, s);
+        }
         let halt_call_count = s.probe.halt_call_count().await;
-        let mut snap = Self::build_debug_snapshot(s, halted, regs, halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -2805,9 +3661,10 @@ impl StudioService {
         };
         let cur_pc = (cur_regs.pc & !1) as u64;
         let (regs, warnings) = Self::step_one_instruction(s, cur_pc).await?;
+        Self::mark_manual_halt(s, regs.pc as u64, "step");
         s.machine.enter_halted_debug();
         let halt_call_count = s.probe.halt_call_count().await;
-        let mut snap = Self::build_debug_snapshot(s, true, Some(regs), halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, true, Some(regs), halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -2868,8 +3725,9 @@ impl StudioService {
             }
         }
 
+        Self::mark_manual_halt(s, regs.pc as u64, "step");
         let halt_call_count = s.probe.halt_call_count().await;
-        let mut snap = Self::build_debug_snapshot(s, true, Some(regs), halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, true, Some(regs), halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -2946,13 +3804,16 @@ impl StudioService {
         }
 
         if still_halted {
+            Self::mark_manual_halt(s, regs.pc as u64, "step");
             s.machine.enter_halted_debug();
         } else {
+            s.run_epoch = s.run_epoch.saturating_add(1);
+            s.last_evaluated_halt_key = None;
             s.machine.exit_halted_debug();
         }
         let halt_call_count = s.probe.halt_call_count().await;
         let final_regs = if still_halted { Some(regs) } else { None };
-        let mut snap = Self::build_debug_snapshot(s, still_halted, final_regs, halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, still_halted, final_regs, halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -2996,12 +3857,17 @@ impl StudioService {
         let (halted, maybe_regs, warnings) =
             Self::run_with_temp_breakpoint(s, ret_addr, Duration::from_millis(2000)).await?;
         if halted {
+            if let Some(ref r) = maybe_regs {
+                Self::mark_manual_halt(s, r.pc as u64, "step");
+            }
             s.machine.enter_halted_debug();
         } else {
+            s.run_epoch = s.run_epoch.saturating_add(1);
+            s.last_evaluated_halt_key = None;
             s.machine.exit_halted_debug();
         }
         let halt_call_count = s.probe.halt_call_count().await;
-        let mut snap = Self::build_debug_snapshot(s, halted, maybe_regs, halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, halted, maybe_regs, halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -3032,12 +3898,17 @@ impl StudioService {
         let (halted, maybe_regs, warnings) =
             Self::run_with_temp_breakpoint(s, resolved.address, Duration::from_millis(5000)).await?;
         if halted {
+            if let Some(ref r) = maybe_regs {
+                Self::mark_manual_halt(s, r.pc as u64, "run_to_line");
+            }
             s.machine.enter_halted_debug();
         } else {
+            s.run_epoch = s.run_epoch.saturating_add(1);
+            s.last_evaluated_halt_key = None;
             s.machine.exit_halted_debug();
         }
         let halt_call_count = s.probe.halt_call_count().await;
-        let mut snap = Self::build_debug_snapshot(s, halted, maybe_regs, halt_call_count).await;
+        let mut snap = Self::build_debug_snapshot_drain_logs(s, halted, maybe_regs, halt_call_count).await;
         snap.warnings = warnings;
         Ok(snap)
     }
@@ -3049,17 +3920,24 @@ impl StudioService {
         let aligned = address & !1;
         s.probe.set_hw_breakpoint(aligned).await?;
         s.breakpoints.insert(aligned);
+        let bp_id = s
+            .breakpoint_meta
+            .get(&aligned)
+            .map(|m| m.id)
+            .filter(|&x| x != 0)
+            .unwrap_or_else(|| Self::alloc_bp_id(s));
         let frame = s.symbols.resolve_address_to_frame(0, aligned);
         s.breakpoint_meta.insert(
             aligned,
-            BreakpointInfo {
-                address: aligned,
-                file: frame.file,
-                line: frame.line,
-                requested_line: frame.line,
-                symbol: frame.symbol,
-                enabled: true,
-            },
+            BreakpointInfo::execution_basic(
+                bp_id,
+                aligned,
+                frame.file,
+                frame.line,
+                frame.line,
+                frame.symbol,
+                true,
+            ),
         );
         let halted = s.probe.is_core_halted().await?;
         let regs = if halted {
@@ -3068,7 +3946,7 @@ impl StudioService {
             None
         };
         let halt_call_count = s.probe.halt_call_count().await;
-        Ok(Self::build_debug_snapshot(s, halted, regs, halt_call_count).await)
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
     }
 
     pub async fn debug_clear_breakpoint(&self, session_id: Option<&str>, address: u64) -> McuResult<DebugSnapshot> {
@@ -3076,7 +3954,7 @@ impl StudioService {
         let id = Self::pick_session_id(&inner, session_id)?;
         let s = inner.sessions.get_mut(&id).unwrap();
         let aligned = address & !1;
-        s.probe.clear_hw_breakpoint(aligned).await?;
+        let _ = s.probe.clear_hw_breakpoint(aligned).await;
         s.breakpoints.remove(&aligned);
         s.breakpoint_meta.remove(&aligned);
         let halted = s.probe.is_core_halted().await?;
@@ -3086,7 +3964,7 @@ impl StudioService {
             None
         };
         let halt_call_count = s.probe.halt_call_count().await;
-        Ok(Self::build_debug_snapshot(s, halted, regs, halt_call_count).await)
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
     }
 
     pub async fn debug_set_source_breakpoint(
@@ -3110,17 +3988,24 @@ impl StudioService {
         let aligned = resolved.address & !1;
         s.probe.set_hw_breakpoint(aligned).await?;
         s.breakpoints.insert(aligned);
+        let bp_id = s
+            .breakpoint_meta
+            .get(&aligned)
+            .map(|m| m.id)
+            .filter(|&x| x != 0)
+            .unwrap_or_else(|| Self::alloc_bp_id(s));
         let frame = s.symbols.resolve_address_to_frame(0, aligned);
         s.breakpoint_meta.insert(
             aligned,
-            BreakpointInfo {
-                address: aligned,
-                file: Some(resolved.file),
-                line: Some(resolved.line),
-                requested_line: Some(resolved.requested_line),
-                symbol: frame.symbol,
-                enabled: true,
-            },
+            BreakpointInfo::execution_basic(
+                bp_id,
+                aligned,
+                Some(resolved.file),
+                Some(resolved.line),
+                Some(resolved.requested_line),
+                frame.symbol,
+                true,
+            ),
         );
         let halted = s.probe.is_core_halted().await?;
         let regs = if halted {
@@ -3129,7 +4014,509 @@ impl StudioService {
             None
         };
         let halt_call_count = s.probe.halt_call_count().await;
-        Ok(Self::build_debug_snapshot(s, halted, regs, halt_call_count).await)
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
+    }
+
+    pub async fn debug_upsert_breakpoint(
+        &self,
+        session_id: Option<&str>,
+        spec: BreakpointSpec,
+    ) -> McuResult<DebugSnapshot> {
+        let clean_cond = spec
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| c.to_string());
+        if let Some(ref c) = clean_cond {
+            parse_condition(c).map_err(|e| {
+                McuError::new(
+                    ErrorCode::InvalidInput,
+                    FailureStage::SymbolResolve,
+                    format!("Invalid breakpoint condition '{c}': {e}"),
+                    false,
+                    "Use a valid C-style expression such as `err_code == 2` or `(flags & 0x1) != 0`.",
+                )
+            })?;
+        }
+
+        let mut inner = self.inner.lock().await;
+        let id = Self::pick_session_id(&inner, session_id)?;
+        let s = inner.sessions.get_mut(&id).unwrap();
+        let enabled = spec.enabled.unwrap_or(true);
+        let hit_target = spec.hit_count_target.unwrap_or(1).max(1);
+        let clean_cmd = spec
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| c.to_string());
+
+        let is_watchpoint = spec.kind == BreakpointKind::Watchpoint || spec.access.is_some();
+        if is_watchpoint {
+            let access = spec.access.unwrap_or(WatchpointAccess::Write);
+            let raw_expr = spec.expression.as_deref().unwrap_or("").trim();
+            let (src_hint, norm_expr) = normalize_keil_expression(raw_expr);
+            let (target_expr, auto_cond) = if clean_cond.is_none() {
+                split_watchpoint_expr_and_condition(&norm_expr)
+            } else {
+                (norm_expr.clone(), None)
+            };
+            let final_cond = clean_cond.or(auto_cond);
+            if let Some(ref c) = final_cond {
+                parse_condition(c).map_err(|e| {
+                    McuError::new(
+                        ErrorCode::InvalidInput,
+                        FailureStage::SymbolResolve,
+                        format!("Invalid watchpoint condition '{c}': {e}"),
+                        false,
+                        "Check watchpoint condition syntax.",
+                    )
+                })?;
+            }
+
+            let (addr, obj_size, sym_name) = if let Some(a) = spec.address {
+                (a, 4u32, None)
+            } else if let Some(a) = parse_hex_or_dec_addr(&target_expr) {
+                (a, 4u32, None)
+            } else {
+                let var = s
+                    .symbols
+                    .resolve_with_source(&target_expr, src_hint.as_deref().or(spec.file.as_deref()))?;
+                let a = var.address.ok_or_else(|| {
+                    McuError::new(
+                        ErrorCode::InvalidInput,
+                        FailureStage::SymbolResolve,
+                        format!("Variable '{target_expr}' has no fixed memory address."),
+                        false,
+                        "Watchpoints require a variable with a static RAM address.",
+                    )
+                })?;
+                let sz = var
+                    .scalar_type
+                    .map(|st| st.byte_size() as u32)
+                    .or_else(|| var.width.map(|w| w.max(1) as u32))
+                    .unwrap_or(4);
+                (a, sz.max(1), Some(var.qualified_name))
+            };
+
+            let byte_size = if spec
+                .size_unit
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case("objects"))
+            {
+                spec.size.unwrap_or(1).max(1).saturating_mul(obj_size)
+            } else {
+                spec.size.unwrap_or(obj_size).max(1)
+            };
+
+            if let Some(existing_id) = spec.id {
+                if let Some(old) = s.watchpoints.remove(&existing_id) {
+                    s.watchpoint_modes.remove(&existing_id);
+                    if old.enabled {
+                        let _ = s
+                            .probe
+                            .clear_hw_watchpoint(
+                                old.address,
+                                old.size.unwrap_or(4).max(1),
+                                old.access.unwrap_or(WatchpointAccess::Write),
+                                old.hw_match_value,
+                            )
+                            .await;
+                    }
+                }
+            }
+
+            let wp_id = spec.id.unwrap_or_else(|| Self::alloc_bp_id(s));
+            let stored_expr = if target_expr.is_empty() {
+                format!("0x{addr:08x}")
+            } else {
+                target_expr.clone()
+            };
+            let match_candidate = Self::compute_hw_match_value(
+                &s.symbols,
+                &stored_expr,
+                byte_size,
+                final_cond.as_deref(),
+            );
+            let hw_match_value = if enabled {
+                let hw_active = s
+                    .probe
+                    .set_hw_watchpoint(addr, byte_size, access, match_candidate)
+                    .await?;
+                if hw_active {
+                    s.watchpoint_modes.insert(
+                        wp_id,
+                        WatchpointRuntimeMode::HwDataValue {
+                            match_val: match_candidate.unwrap_or(0),
+                        },
+                    );
+                    match_candidate
+                } else {
+                    s.watchpoint_modes.insert(
+                        wp_id,
+                        WatchpointRuntimeMode::HwAddressTrap {
+                            window_start: Instant::now(),
+                            false_hits: 0,
+                            precision_locked: false,
+                        },
+                    );
+                    None
+                }
+            } else {
+                s.watchpoint_modes.remove(&wp_id);
+                None
+            };
+            s.watchpoints.insert(
+                wp_id,
+                BreakpointInfo {
+                    id: wp_id,
+                    kind: BreakpointKind::Watchpoint,
+                    address: addr,
+                    file: src_hint.or(spec.file),
+                    line: None,
+                    requested_line: None,
+                    symbol: sym_name,
+                    enabled,
+                    condition: final_cond,
+                    hit_count_target: hit_target,
+                    hit_count: 0,
+                    total_hits: 0,
+                    command: clean_cmd,
+                    access: Some(access),
+                    size: Some(byte_size),
+                    expression: Some(stored_expr),
+                    last_error: None,
+                    hw_match_value,
+                    watchpoint_mode: s
+                        .watchpoint_modes
+                        .get(&wp_id)
+                        .map(|m| m.as_str().to_string()),
+                },
+            );
+        } else {
+            // Execution breakpoint (conditional, hit-count, or update existing)
+            let existing_addr = spec.id.and_then(|eid| {
+                s.breakpoint_meta
+                    .iter()
+                    .find(|(_, m)| m.id == eid)
+                    .map(|(&a, _)| a)
+            });
+
+            if let Some(old_addr) = existing_addr {
+                let old = s.breakpoint_meta.get(&old_addr).cloned().unwrap();
+                if enabled && !old.enabled {
+                    s.probe.set_hw_breakpoint(old_addr).await?;
+                    s.breakpoints.insert(old_addr);
+                } else if !enabled && old.enabled {
+                    let _ = s.probe.clear_hw_breakpoint(old_addr).await;
+                    s.breakpoints.remove(&old_addr);
+                }
+                if let Some(m) = s.breakpoint_meta.get_mut(&old_addr) {
+                    m.enabled = enabled;
+                    m.condition = clean_cond;
+                    m.hit_count_target = hit_target;
+                    m.hit_count = 0;
+                    m.command = clean_cmd;
+                    m.last_error = None;
+                    if let Some(e) = spec.expression {
+                        if !e.trim().is_empty() {
+                            m.expression = Some(e.trim().to_string());
+                        }
+                    }
+                }
+            } else {
+                let (aligned, file, line, req_line, sym) =
+                    if let (Some(f), Some(ln)) = (spec.file.as_deref(), spec.line) {
+                        let resolved = s.symbols.resolve_line_to_address(f, ln).ok_or_else(|| {
+                            McuError::new(
+                                ErrorCode::NotFound,
+                                FailureStage::SymbolResolve,
+                                format!("No executable DWARF line mapping found for {f}:{ln}."),
+                                false,
+                                "Ensure firmware is compiled with -g debug info.",
+                            )
+                        })?;
+                        let frame = s.symbols.resolve_address_to_frame(0, resolved.address & !1);
+                        (
+                            resolved.address & !1,
+                            Some(resolved.file),
+                            Some(resolved.line),
+                            Some(resolved.requested_line),
+                            frame.symbol,
+                        )
+                    } else if let Some(a) = spec.address {
+                        let aligned = a & !1;
+                        let frame = s.symbols.resolve_address_to_frame(0, aligned);
+                        (aligned, frame.file, frame.line, frame.line, frame.symbol)
+                    } else if let Some(raw_expr) = spec.expression.as_deref() {
+                        let (_, clean) = normalize_keil_expression(raw_expr);
+                        if let Some(a) = parse_hex_or_dec_addr(&clean) {
+                            let aligned = a & !1;
+                            let frame = s.symbols.resolve_address_to_frame(0, aligned);
+                            (aligned, frame.file, frame.line, frame.line, frame.symbol)
+                        } else if let Some((f, ln_s)) = clean.rsplit_once(':') {
+                            let ln = ln_s.trim().parse::<u32>().map_err(|_| {
+                                McuError::new(
+                                    ErrorCode::InvalidInput,
+                                    FailureStage::SymbolResolve,
+                                    format!("Invalid line number in '{clean}'."),
+                                    false,
+                                    "Use `file.c:42`, `0x08000200`, or a function name.",
+                                )
+                            })?;
+                            let resolved =
+                                s.symbols.resolve_line_to_address(f.trim(), ln).ok_or_else(|| {
+                                    McuError::new(
+                                        ErrorCode::NotFound,
+                                        FailureStage::SymbolResolve,
+                                        format!("No executable DWARF line mapping found for {clean}."),
+                                        false,
+                                        "Verify file name and line number.",
+                                    )
+                                })?;
+                            let frame = s.symbols.resolve_address_to_frame(0, resolved.address & !1);
+                            (
+                                resolved.address & !1,
+                                Some(resolved.file),
+                                Some(resolved.line),
+                                Some(resolved.requested_line),
+                                frame.symbol,
+                            )
+                        } else {
+                            let fn_sym = s
+                                .symbols
+                                .functions
+                                .iter()
+                                .find(|f| f.name == clean)
+                                .ok_or_else(|| {
+                                    McuError::new(
+                                        ErrorCode::NotFound,
+                                        FailureStage::SymbolResolve,
+                                        format!("Function or address '{clean}' not found in ELF."),
+                                        false,
+                                        "Use `file.c:line`, `0xADDRESS`, or an existing function name.",
+                                    )
+                                })?;
+                            let aligned = fn_sym.address & !1;
+                            let frame = s.symbols.resolve_address_to_frame(0, aligned);
+                            (aligned, frame.file, frame.line, frame.line, Some(fn_sym.name.clone()))
+                        }
+                    } else {
+                        return Err(McuError::new(
+                            ErrorCode::InvalidInput,
+                            FailureStage::SymbolResolve,
+                            "Specify address, file+line, or expression for breakpoint.",
+                            false,
+                            "Provide a valid breakpoint location.",
+                        ));
+                    };
+
+                if enabled {
+                    s.probe.set_hw_breakpoint(aligned).await?;
+                    s.breakpoints.insert(aligned);
+                } else {
+                    let _ = s.probe.clear_hw_breakpoint(aligned).await;
+                    s.breakpoints.remove(&aligned);
+                }
+                let bp_id = s
+                    .breakpoint_meta
+                    .get(&aligned)
+                    .map(|m| m.id)
+                    .filter(|&x| x != 0)
+                    .unwrap_or_else(|| Self::alloc_bp_id(s));
+                s.breakpoint_meta.insert(
+                    aligned,
+                    BreakpointInfo {
+                        id: bp_id,
+                        kind: BreakpointKind::Execution,
+                        address: aligned,
+                        file,
+                        line,
+                        requested_line: req_line,
+                        symbol: sym,
+                        enabled,
+                        condition: clean_cond,
+                        hit_count_target: hit_target,
+                        hit_count: 0,
+                        total_hits: 0,
+                        command: clean_cmd,
+                        access: None,
+                        size: None,
+                        expression: spec.expression.filter(|e| !e.trim().is_empty()),
+                        last_error: None,
+                        hw_match_value: None,
+                        watchpoint_mode: None,
+                    },
+                );
+            }
+        }
+
+        let halted = s.probe.is_core_halted().await?;
+        let regs = if halted {
+            Some(s.probe.read_core_registers().await?)
+        } else {
+            None
+        };
+        Self::ensure_cond_pump_locked(&self.inner, s);
+        let halt_call_count = s.probe.halt_call_count().await;
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
+    }
+
+    pub async fn debug_toggle_breakpoint(
+        &self,
+        session_id: Option<&str>,
+        bp_id: u64,
+        enabled: bool,
+    ) -> McuResult<DebugSnapshot> {
+        let mut inner = self.inner.lock().await;
+        let id = Self::pick_session_id(&inner, session_id)?;
+        let s = inner.sessions.get_mut(&id).unwrap();
+
+        if let Some(wp) = s.watchpoints.get(&bp_id).cloned() {
+            let size = wp.size.unwrap_or(4).max(1);
+            let access = wp.access.unwrap_or(WatchpointAccess::Write);
+            let next_hw_match = if enabled {
+                let candidate = Self::compute_hw_match_value(
+                    &s.symbols,
+                    wp.expression.as_deref().unwrap_or(""),
+                    size,
+                    wp.condition.as_deref(),
+                );
+                let hw_active = s
+                    .probe
+                    .set_hw_watchpoint(wp.address, size, access, candidate)
+                    .await?;
+                if hw_active {
+                    candidate
+                } else {
+                    None
+                }
+            } else {
+                let _ = s
+                    .probe
+                    .clear_hw_watchpoint(wp.address, size, access, wp.hw_match_value)
+                    .await;
+                None
+            };
+            if let Some(w) = s.watchpoints.get_mut(&bp_id) {
+                w.enabled = enabled;
+                w.last_error = None;
+                w.hw_match_value = next_hw_match;
+            }
+            if enabled {
+                let mode = if let Some(mv) = next_hw_match {
+                    WatchpointRuntimeMode::HwDataValue { match_val: mv }
+                } else {
+                    WatchpointRuntimeMode::HwAddressTrap {
+                        window_start: Instant::now(),
+                        false_hits: 0,
+                        precision_locked: false,
+                    }
+                };
+                s.watchpoint_modes.insert(bp_id, mode);
+            } else {
+                s.watchpoint_modes.remove(&bp_id);
+            }
+        } else if let Some((&addr, _)) = s.breakpoint_meta.iter().find(|(_, m)| m.id == bp_id) {
+            if enabled {
+                s.probe.set_hw_breakpoint(addr).await?;
+                s.breakpoints.insert(addr);
+            } else {
+                let _ = s.probe.clear_hw_breakpoint(addr).await;
+                s.breakpoints.remove(&addr);
+            }
+            if let Some(m) = s.breakpoint_meta.get_mut(&addr) {
+                m.enabled = enabled;
+                m.last_error = None;
+            }
+        }
+
+        let halted = s.probe.is_core_halted().await?;
+        let regs = if halted {
+            Some(s.probe.read_core_registers().await?)
+        } else {
+            None
+        };
+        Self::ensure_cond_pump_locked(&self.inner, s);
+        let halt_call_count = s.probe.halt_call_count().await;
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
+    }
+
+    pub async fn debug_remove_breakpoint(
+        &self,
+        session_id: Option<&str>,
+        bp_id: Option<u64>,
+        address: Option<u64>,
+        clear_all: bool,
+    ) -> McuResult<DebugSnapshot> {
+        let mut inner = self.inner.lock().await;
+        let id = Self::pick_session_id(&inner, session_id)?;
+        let s = inner.sessions.get_mut(&id).unwrap();
+
+        if clear_all {
+            let addrs: Vec<u64> = s.breakpoints.iter().copied().collect();
+            for a in addrs {
+                let _ = s.probe.clear_hw_breakpoint(a).await;
+            }
+            s.breakpoints.clear();
+            s.breakpoint_meta.clear();
+            let wps: Vec<BreakpointInfo> = s.watchpoints.values().cloned().collect();
+            for w in wps {
+                if w.enabled {
+                    let _ = s
+                        .probe
+                        .clear_hw_watchpoint(
+                            w.address,
+                            w.size.unwrap_or(4).max(1),
+                            w.access.unwrap_or(WatchpointAccess::Write),
+                            w.hw_match_value,
+                        )
+                        .await;
+                }
+            }
+            s.watchpoints.clear();
+            s.watchpoint_modes.clear();
+        } else if let Some(eid) = bp_id {
+            if let Some(w) = s.watchpoints.remove(&eid) {
+                s.watchpoint_modes.remove(&eid);
+                if w.enabled {
+                    let _ = s
+                        .probe
+                        .clear_hw_watchpoint(
+                            w.address,
+                            w.size.unwrap_or(4).max(1),
+                            w.access.unwrap_or(WatchpointAccess::Write),
+                            w.hw_match_value,
+                        )
+                        .await;
+                }
+            } else if let Some(addr) = s
+                .breakpoint_meta
+                .iter()
+                .find(|(_, m)| m.id == eid)
+                .map(|(&a, _)| a)
+            {
+                let _ = s.probe.clear_hw_breakpoint(addr).await;
+                s.breakpoints.remove(&addr);
+                s.breakpoint_meta.remove(&addr);
+            }
+        } else if let Some(addr) = address {
+            let aligned = addr & !1;
+            let _ = s.probe.clear_hw_breakpoint(aligned).await;
+            s.breakpoints.remove(&aligned);
+            s.breakpoint_meta.remove(&aligned);
+        }
+
+        let halted = s.probe.is_core_halted().await?;
+        let regs = if halted {
+            Some(s.probe.read_core_registers().await?)
+        } else {
+            None
+        };
+        Self::ensure_cond_pump_locked(&self.inner, s);
+        let halt_call_count = s.probe.halt_call_count().await;
+        Ok(Self::build_debug_snapshot_drain_logs(s, halted, regs, halt_call_count).await)
     }
 
     pub async fn debug_clear_source_breakpoint(
@@ -3235,6 +4622,177 @@ pub fn default_scalar_decode(st: ScalarType, word: u32) -> f64 {
         .unwrap_or(0.0)
 }
 
+fn parse_hex_or_dec_addr(s: &str) -> Option<u64> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+        t.parse::<u64>().ok()
+    } else {
+        None
+    }
+}
+
+fn reg_from_core(regs: &CoreRegisters, name: &str) -> Option<u32> {
+    match name {
+        "r0" => Some(regs.r[0]),
+        "r1" => Some(regs.r[1]),
+        "r2" => Some(regs.r[2]),
+        "r3" => Some(regs.r[3]),
+        "r4" => Some(regs.r[4]),
+        "r5" => Some(regs.r[5]),
+        "r6" => Some(regs.r[6]),
+        "r7" => Some(regs.r[7]),
+        "r8" => Some(regs.r[8]),
+        "r9" => Some(regs.r[9]),
+        "r10" => Some(regs.r[10]),
+        "r11" => Some(regs.r[11]),
+        "r12" => Some(regs.r[12]),
+        "sp" | "r13" => Some(regs.sp),
+        "lr" | "r14" => Some(regs.lr),
+        "pc" | "r15" => Some(regs.pc),
+        "xpsr" | "cpsr" => Some(regs.xpsr),
+        _ => None,
+    }
+}
+
+struct LiveCondResolver<'a> {
+    symbols: Arc<SymbolIndex>,
+    probe: ProbeHandle,
+    regs: &'a CoreRegisters,
+    source_file: Option<&'a str>,
+    locals_cache: Option<Vec<LocalVariable>>,
+}
+
+impl<'a> LiveCondResolver<'a> {
+    fn new(s: &LiveSession, regs: &'a CoreRegisters, source_file: Option<&'a str>) -> Self {
+        Self {
+            symbols: s.symbols.clone(),
+            probe: s.probe.clone(),
+            regs,
+            source_file,
+            locals_cache: None,
+        }
+    }
+
+    async fn read_typed_scalar(&self, addr: u64, st: ScalarType) -> Result<EvalValue, String> {
+        let len = st.byte_size();
+        let bytes = self
+            .probe
+            .read_memory_bytes(addr, len)
+            .await
+            .map_err(|e| e.message)?;
+        let decoded = decode_scalar_bytes(st, &bytes)
+            .ok_or_else(|| format!("Failed to decode {st:?} @ 0x{addr:08x}"))?;
+        Ok(EvalValue::from_scalar(st, decoded.as_f64()))
+    }
+}
+
+impl<'a> AsyncCondResolver for LiveCondResolver<'a> {
+    fn resolve_register(&mut self, name: &str) -> Option<u32> {
+        reg_from_core(self.regs, name)
+    }
+
+    fn resolve_variable<'b>(
+        &'b mut self,
+        path: &'b str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<EvalValue, String>> + Send + 'b>>
+    {
+        Box::pin(async move {
+            let (src_hint, clean) = normalize_keil_expression(path);
+            let src = src_hint.as_deref().or(self.source_file);
+
+            // 1. Bare ARM register fallback
+            if let Some(rv) = reg_from_core(self.regs, &clean.to_ascii_lowercase()) {
+                if self.symbols.resolve_with_source(&clean, src).is_err() {
+                    return Ok(EvalValue::UInt(rv as u64));
+                }
+            }
+
+            // 2. Active frame locals (only evaluated if referenced)
+            if !clean.contains('.') && !clean.contains('[') && !clean.contains("->") {
+                if self.locals_cache.is_none() {
+                    let sp = self.regs.sp as u64;
+                    let stack_base = sp.saturating_sub(64);
+                    let stack_buf = self
+                        .probe
+                        .read_memory_bytes(stack_base, 512)
+                        .await
+                        .unwrap_or_default();
+                    let mut reader = |addr: u64, len: usize| -> Option<Vec<u8>> {
+                        if addr >= stack_base {
+                            let off = (addr - stack_base) as usize;
+                            if off + len <= stack_buf.len() {
+                                return Some(stack_buf[off..off + len].to_vec());
+                            }
+                        }
+                        None
+                    };
+                    let frames = mcu_symbols::unwind::unwind_call_stack(
+                        &self.symbols,
+                        self.regs,
+                        &mut reader,
+                    );
+                    self.locals_cache = Some(
+                        frames
+                            .into_iter()
+                            .next()
+                            .map(|f| f.locals)
+                            .unwrap_or_default(),
+                    );
+                }
+                if let Some(lv) = self
+                    .locals_cache
+                    .as_ref()
+                    .and_then(|ls| ls.iter().find(|l| l.name == clean))
+                {
+                    if let Some(ref rh) = lv.raw_hex {
+                        if let Some(v) = parse_hex_or_dec_addr(rh) {
+                            return Ok(EvalValue::UInt(v));
+                        }
+                    }
+                    if let Ok(f) = lv.value.trim().parse::<f64>() {
+                        return Ok(if lv.value.contains('.') {
+                            EvalValue::Float(f)
+                        } else if f < 0.0 {
+                            EvalValue::Int(f as i64)
+                        } else {
+                            EvalValue::UInt(f as u64)
+                        });
+                    }
+                }
+            }
+
+            // 3. Global/member symbol path via DWARF SymbolIndex
+            let norm_path = clean.replace("->", ".");
+            if let Ok(var) = self.symbols.resolve_with_source(&norm_path, src) {
+                if let (Some(addr), Some(st)) = (var.address, var.scalar_type) {
+                    return self.read_typed_scalar(addr, st).await;
+                }
+                if let Some(addr) = var.address {
+                    return self.read_typed_scalar(addr, ScalarType::U32).await;
+                }
+            }
+
+            // 4. Enumerator constant name from DWARF
+            if let Some(ev) = self.symbols.lookup_enum_value(&clean) {
+                return Ok(EvalValue::Int(ev));
+            }
+
+            Err(format!("Symbol '{clean}' not found"))
+        })
+    }
+
+    fn read_scalar<'b>(
+        &'b mut self,
+        addr: u64,
+        st: ScalarType,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<EvalValue, String>> + Send + 'b>>
+    {
+        Box::pin(async move { self.read_typed_scalar(addr, st).await })
+    }
+}
+
 #[cfg(test)]
 mod stage0_tests {
     use super::*;
@@ -3318,5 +4876,315 @@ mod stage0_tests {
             .await
             .expect("reopen sim session");
         assert!(reopened.generation > old_gen);
+    }
+
+    #[tokio::test]
+    async fn conditional_breakpoints_hit_count_and_watchpoints_work() {
+        let elf = build_demo_elf(DemoCompiler::Gcc, [0x99; 16], true);
+        let (sim, ctrl) = SimProbeBackend::new("sim-cond-bp", [0x99; 16], false);
+        let svc = StudioService::new(None);
+        let opened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim),
+                &elf,
+                "cond.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("cond-bp-sid".into()),
+            )
+            .await
+            .expect("open sim session");
+        let sid = Some(opened.session_id.as_str());
+
+        // 1. Live Watch invariant stays zero-halt
+        let status = svc.session_status(sid).await.unwrap();
+        assert_eq!(status.halt_call_count, 0);
+        assert_eq!(ctrl.halt_call_count(), 0);
+
+        // 2. Reject invalid condition expression immediately
+        let bad = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Execution,
+                    address: Some(0x0800_0208),
+                    condition: Some("10 == )".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(bad.is_err());
+
+        // 3. Conditional execution BP with false condition skips on continue
+        let bp_snap = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Execution,
+                    address: Some(0x0800_0208),
+                    condition: Some("err_code == 999".into()),
+                    hit_count_target: Some(1),
+                    command: Some("printf(\"err=%u\", err_code)".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let bp_id = bp_snap
+            .breakpoint_details
+            .iter()
+            .find(|b| b.address == 0x0800_0208)
+            .unwrap()
+            .id;
+        assert!(bp_id > 0);
+
+        let _ = svc.debug_halt(sid).await.unwrap();
+        let cont_false = svc.debug_continue(sid).await.unwrap();
+        assert!(
+            !cont_false.halted,
+            "false condition must auto-continue past breakpoint"
+        );
+
+        // 4. Manual halt on the exact conditional BP address must NOT auto-continue
+        let manual = svc.debug_halt(sid).await.unwrap();
+        assert!(manual.halted);
+        let polled = svc.debug_state(sid).await.unwrap();
+        assert!(polled.halted, "manual halt must stay halted on state poll");
+
+        // 4b. Stack-resident local variable evaluation (control_step::iter_cnt == 42 @ 0x0800_0200)
+        {
+            let mut inner = svc.inner.lock().await;
+            let s = inner.sessions.get_mut("cond-bp-sid").unwrap();
+            let regs = CoreRegisters {
+                r: [0, 0, 0, 0, 0, 0, 0, 0x2001_FFF0, 0, 0, 0, 0, 0],
+                sp: 0x2001_FFF0,
+                lr: 0x0800_0185,
+                pc: 0x0800_0200,
+                xpsr: 0x0100_0000,
+            };
+            let mut resolver = LiveCondResolver::new(s, &regs, Some("control.c"));
+            let ast = parse_condition("iter_cnt == 42").unwrap();
+            let val = eval_condition_async(&ast, &mut resolver).await.unwrap();
+            assert!(val.is_truthy(), "expected stack local iter_cnt == 42");
+        }
+
+        // 5. Update condition to always true + hit count = 2
+        let _ = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    id: Some(bp_id),
+                    kind: BreakpointKind::Execution,
+                    condition: Some("1 == 1".into()),
+                    hit_count_target: Some(2),
+                    command: Some("err_code".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let toggled = svc.debug_toggle_breakpoint(sid, bp_id, false).await.unwrap();
+        assert!(!toggled.breakpoints.contains(&0x0800_0208));
+        let re_enabled = svc.debug_toggle_breakpoint(sid, bp_id, true).await.unwrap();
+        assert!(re_enabled.breakpoints.contains(&0x0800_0208));
+
+        // 6. Hardware DWT watchpoint on simulated live variable `tick` (DEMO_LIVE_BASE + 0)
+        let wp_snap = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Watchpoint,
+                    address: Some(mcu_symbols::test_elf::DEMO_LIVE_BASE),
+                    expression: Some("tick".into()),
+                    access: Some(WatchpointAccess::Write),
+                    size: Some(4),
+                    size_unit: Some("bytes".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(wp_snap
+            .breakpoint_details
+            .iter()
+            .any(|b| b.kind == BreakpointKind::Watchpoint && b.address == mcu_symbols::test_elf::DEMO_LIVE_BASE));
+
+        let hit_wp = svc.debug_continue(sid).await.unwrap();
+        assert!(hit_wp.halted, "watchpoint write must halt target");
+        assert_eq!(hit_wp.stop_reason.as_deref(), Some("watchpoint"));
+
+        // 7. Clear all removes both FPB breakpoints and DWT watchpoints
+        let cleared = svc.debug_remove_breakpoint(sid, None, None, true).await.unwrap();
+        assert!(cleared.breakpoints.is_empty());
+        assert!(cleared.breakpoint_details.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsatisfied_watchpoint_never_false_halts_after_eval_budget() {
+        let elf = build_demo_elf(DemoCompiler::Gcc, [0x9A; 16], true);
+        let (sim, _ctrl) = SimProbeBackend::new("sim-wp-no-false-halt", [0x9A; 16], false);
+        let svc = StudioService::new(None);
+        let opened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim),
+                &elf,
+                "wp_budget.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("wp-budget-sid".into()),
+            )
+            .await
+            .expect("open sim session");
+        let sid = Some(opened.session_id.as_str());
+
+        let _ = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Watchpoint,
+                    address: Some(mcu_symbols::test_elf::DEMO_LIVE_BASE),
+                    expression: Some("tick".into()),
+                    condition: Some("tick == 999999".into()),
+                    access: Some(WatchpointAccess::Write),
+                    size: Some(4),
+                    size_unit: Some("bytes".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        let _ = svc.debug_halt(sid).await.unwrap();
+        let snap = svc.debug_continue(sid).await.unwrap();
+        assert!(
+            !snap.halted,
+            "unsatisfied watchpoint hitting MAX_EVAL_ITERS must return running, not false-halt"
+        );
+        let inner = svc.inner.lock().await;
+        let s = inner.sessions.get("wp-budget-sid").unwrap();
+        assert_eq!(s.last_evaluated_halt_key, None);
+    }
+
+    #[tokio::test]
+    async fn watchpoint_eq_const_arms_hw_datavmatch_and_halts_at_exact_value() {
+        let elf = build_demo_elf(DemoCompiler::Gcc, [0x9B; 16], true);
+        let (sim, _ctrl) = SimProbeBackend::new("sim-wp-datavmatch", [0x9B; 16], false);
+        let svc = StudioService::new(None);
+        let opened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim),
+                &elf,
+                "wp_hw.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("wp-hw-sid".into()),
+            )
+            .await
+            .expect("open sim session");
+        let sid = Some(opened.session_id.as_str());
+
+        let wp_snap = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Watchpoint,
+                    address: Some(mcu_symbols::test_elf::DEMO_LIVE_BASE),
+                    expression: Some("tick".into()),
+                    condition: Some("tick == 5".into()),
+                    access: Some(WatchpointAccess::Write),
+                    size: Some(4),
+                    size_unit: Some("bytes".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let wp = wp_snap
+            .breakpoint_details
+            .iter()
+            .find(|b| b.kind == BreakpointKind::Watchpoint)
+            .unwrap();
+        assert_eq!(wp.hw_match_value, Some(5));
+
+        let _ = svc.debug_halt(sid).await.unwrap();
+        let snap = svc.debug_continue(sid).await.unwrap();
+        assert!(snap.halted, "DATAVMATCH watchpoint must halt at tick == 5");
+        assert_eq!(snap.stop_reason.as_deref(), Some("watchpoint"));
+        let mem = svc
+            .debug_read_memory(sid, mcu_symbols::test_elf::DEMO_LIVE_BASE, 4)
+            .await
+            .unwrap();
+        assert_eq!(u32::from_le_bytes(mem.bytes[..4].try_into().unwrap()), 5);
+    }
+
+    #[tokio::test]
+    async fn high_freq_watchpoint_demotes_to_sw_poll_and_halts_on_target() {
+        let elf = build_demo_elf(DemoCompiler::Gcc, [0x9C; 16], true);
+        let (sim, _ctrl) = SimProbeBackend::new("sim-wp-sw-poll", [0x9C; 16], false);
+        let svc = StudioService::new(None);
+        let opened = svc
+            .open_live_session_from_bytes(
+                Box::new(sim),
+                &elf,
+                "wp_poll.elf".into(),
+                "STM32H723VGTx",
+                WhitelistConfig::default(),
+                Some("wp-poll-sid".into()),
+            )
+            .await
+            .expect("open sim session");
+        let sid = Some(opened.session_id.as_str());
+
+        let wp_snap = svc
+            .debug_upsert_breakpoint(
+                sid,
+                BreakpointSpec {
+                    kind: BreakpointKind::Watchpoint,
+                    address: Some(mcu_symbols::test_elf::DEMO_LIVE_BASE),
+                    expression: Some("tick".into()),
+                    condition: Some("tick >= 20".into()),
+                    access: Some(WatchpointAccess::Write),
+                    size: Some(4),
+                    size_unit: Some("bytes".into()),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let wp_id = wp_snap
+            .breakpoint_details
+            .iter()
+            .find(|b| b.kind == BreakpointKind::Watchpoint)
+            .unwrap()
+            .id;
+
+        {
+            let mut inner = svc.inner.lock().await;
+            let s = inner.sessions.get_mut("wp-poll-sid").unwrap();
+            let wp = s.watchpoints.get(&wp_id).unwrap().clone();
+            // Simulate 8 rapid false hits within 250ms
+            for _ in 0..8 {
+                StudioService::record_wp_false_hit_and_maybe_demote(s, &wp).await;
+            }
+            assert!(matches!(
+                s.watchpoint_modes.get(&wp_id),
+                Some(WatchpointRuntimeMode::SwNonIntrusivePoll { .. })
+            ));
+
+            // Advance simulated RAM value to target (20) and verify non-intrusive poll halts cleanly
+            let _ = s
+                .probe
+                .write_memory_u32(mcu_symbols::test_elf::DEMO_LIVE_BASE, 20)
+                .await;
+            let triggered = StudioService::poll_sw_watchpoints_once(s).await.unwrap();
+            assert!(triggered, "sw_poll must halt when tick >= 20");
+            assert_eq!(s.last_stop_reason.as_deref(), Some("watchpoint"));
+        }
     }
 }

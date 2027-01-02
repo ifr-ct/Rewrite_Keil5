@@ -379,6 +379,42 @@ pub trait ProbeBackend: Send {
             "Use a backend with hardware breakpoint support.",
         ))
     }
+    fn set_hw_watchpoint(
+        &mut self,
+        _addr: u64,
+        _size: u32,
+        _access: crate::WatchpointAccess,
+        _match_value: Option<u32>,
+    ) -> McuResult<bool> {
+        Err(McuError::new(
+            ErrorCode::Internal,
+            FailureStage::ProbeConnect,
+            "Backend does not support hardware watchpoints.",
+            false,
+            "Use a backend with Cortex-M DWT watchpoint support.",
+        ))
+    }
+    fn clear_hw_watchpoint(
+        &mut self,
+        _addr: u64,
+        _size: u32,
+        _access: crate::WatchpointAccess,
+        _match_value: Option<u32>,
+    ) -> McuResult<()> {
+        Err(McuError::new(
+            ErrorCode::Internal,
+            FailureStage::ProbeConnect,
+            "Backend does not support clearing hardware watchpoints.",
+            false,
+            "Use a backend with Cortex-M DWT watchpoint support.",
+        ))
+    }
+    fn read_dfsr(&mut self) -> McuResult<u32> {
+        self.read_memory_u32(0xE000_ED30)
+    }
+    fn clear_dfsr(&mut self, bits: u32) -> McuResult<()> {
+        self.write_memory_u32(0xE000_ED30, bits)
+    }
     fn read_core_registers(&mut self) -> McuResult<CoreRegisters> {
         Err(McuError::new(
             ErrorCode::Internal,

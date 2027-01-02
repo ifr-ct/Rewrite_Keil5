@@ -88,6 +88,23 @@ export function saveBreakpointsToStorage(): void {
   } catch { /* ignore quota errors */ }
 }
 
+function loadSavedBreakpointConfigs(): import("./types").SavedBreakpointConfig[] {
+  try {
+    const raw = localStorage.getItem("mcu-ide-breakpoint-configs");
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBreakpointConfigsToStorage(): void {
+  try {
+    localStorage.setItem("mcu-ide-breakpoint-configs", JSON.stringify(state.breakpointConfigs || []));
+  } catch { /* ignore quota errors */ }
+}
+
 export const state: StudioState = {
   project: null,
   activeTarget: null,
@@ -132,6 +149,7 @@ export const state: StudioState = {
   lastFindCursor: -1,
   lastDiagnostics: [],
   sourceBreakpoints: loadSavedBreakpoints(),
+  breakpointConfigs: loadSavedBreakpointConfigs(),
   haltedPcLocation: null,
   lastDebugSnapshot: null,
   selectedFrameIndex: 0,

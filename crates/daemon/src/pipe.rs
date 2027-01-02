@@ -544,6 +544,18 @@ pub async fn dispatch_request(service: &StudioService, req: IpcRequest) -> IpcRe
             Ok(snap) => IpcResponse::ok(snap),
             Err(e) => IpcResponse::err(e),
         },
+        IpcRequest::DebugBreakpointUpsert { session_id, spec } => match service.debug_upsert_breakpoint(session_id.as_deref(), spec).await {
+            Ok(snap) => IpcResponse::ok(snap),
+            Err(e) => IpcResponse::err(e),
+        },
+        IpcRequest::DebugBreakpointToggle { session_id, id, enabled } => match service.debug_toggle_breakpoint(session_id.as_deref(), id, enabled).await {
+            Ok(snap) => IpcResponse::ok(snap),
+            Err(e) => IpcResponse::err(e),
+        },
+        IpcRequest::DebugBreakpointRemove { session_id, id, address, clear_all } => match service.debug_remove_breakpoint(session_id.as_deref(), id, address, clear_all).await {
+            Ok(snap) => IpcResponse::ok(snap),
+            Err(e) => IpcResponse::err(e),
+        },
         IpcRequest::DebugDisassemble { session_id, address, count } => match service.debug_disassemble(session_id.as_deref(), address, count).await {
             Ok(res) => IpcResponse::ok(res),
             Err(e) => IpcResponse::err(e),

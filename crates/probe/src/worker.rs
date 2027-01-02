@@ -1,7 +1,7 @@
 use mcu_engine::{
     CoreRegisters, DbgConfReport, ErrorCode, FailureStage, FlashEraseResult, FlashOptions,
     FlashPlan, FlashResult, McuError, McuResult, ProbeBackend, ProbeCapabilities, ProbeInfo,
-    TraceConfig,
+    TraceConfig, WatchpointAccess,
 };
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
@@ -37,6 +37,10 @@ enum ProbeCmd {
     StepCore(oneshot::Sender<McuResult<CoreRegisters>>),
     SetBreakpoint { addr: u64, reply: oneshot::Sender<McuResult<()>> },
     ClearBreakpoint { addr: u64, reply: oneshot::Sender<McuResult<()>> },
+    SetWatchpoint { addr: u64, size: u32, access: WatchpointAccess, match_value: Option<u32>, reply: oneshot::Sender<McuResult<bool>> },
+    ClearWatchpoint { addr: u64, size: u32, access: WatchpointAccess, match_value: Option<u32>, reply: oneshot::Sender<McuResult<()>> },
+    ReadDfsr(oneshot::Sender<McuResult<u32>>),
+    ClearDfsr { bits: u32, reply: oneshot::Sender<McuResult<()>> },
     ReadCoreRegisters(oneshot::Sender<McuResult<CoreRegisters>>),
     Shutdown,
 }
@@ -145,6 +149,14 @@ impl ProbeHandle {
                         ProbeCmd::StepCore(r) => { let _ = r.send(run_guarded(|| backend.step_core())); }
                         ProbeCmd::SetBreakpoint { addr, reply } => { let _ = reply.send(run_guarded(|| backend.set_hw_breakpoint(addr))); }
                         ProbeCmd::ClearBreakpoint { addr, reply } => { let _ = reply.send(run_guarded(|| backend.clear_hw_breakpoint(addr))); }
+                        ProbeCmd::SetWatchpoint { addr, size, access, match_value, reply } => {
+                            let _ = reply.send(run_guarded(|| backend.set_hw_watchpoint(addr, size, access, match_value)));
+                        }
+                        ProbeCmd::ClearWatchpoint { addr, size, access, match_value, reply } => {
+                            let _ = reply.send(run_guarded(|| backend.clear_hw_watchpoint(addr, size, access, match_value)));
+                        }
+                        ProbeCmd::ReadDfsr(r) => { let _ = r.send(run_guarded(|| backend.read_dfsr())); }
+                        ProbeCmd::ClearDfsr { bits, reply } => { let _ = reply.send(run_guarded(|| backend.clear_dfsr(bits))); }
                         ProbeCmd::ReadCoreRegisters(r) => { let _ = r.send(run_guarded(|| backend.read_core_registers())); }
                         ProbeCmd::Shutdown => break,
                     }
@@ -360,6 +372,48 @@ impl ProbeHandle {
     pub async fn clear_hw_breakpoint(&self, addr: u64) -> McuResult<()> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(ProbeCmd::ClearBreakpoint { addr, reply: tx }).await.map_err(|_| Self::closed_err())?;
+        rx.await.map_err(|_| Self::closed_err())?
+    }
+
+    pub async fn set_hw_watchpoint(
+        &self,
+        addr: u64,
+        size: u32,
+        access: WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(ProbeCmd::SetWatchpoint { addr, size, access, match_value, reply: tx })
+            .await
+            .map_err(|_| Self::closed_err())?;
+        rx.await.map_err(|_| Self::closed_err())?
+    }
+
+    pub async fn clear_hw_watchpoint(
+        &self,
+        addr: u64,
+        size: u32,
+        access: WatchpointAccess,
+        match_value: Option<u32>,
+    ) -> McuResult<()> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(ProbeCmd::ClearWatchpoint { addr, size, access, match_value, reply: tx })
+            .await
+            .map_err(|_| Self::closed_err())?;
+        rx.await.map_err(|_| Self::closed_err())?
+    }
+
+    pub async fn read_dfsr(&self) -> McuResult<u32> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(ProbeCmd::ReadDfsr(tx)).await.map_err(|_| Self::closed_err())?;
+        rx.await.map_err(|_| Self::closed_err())?
+    }
+
+    pub async fn clear_dfsr(&self, bits: u32) -> McuResult<()> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(ProbeCmd::ClearDfsr { bits, reply: tx }).await.map_err(|_| Self::closed_err())?;
         rx.await.map_err(|_| Self::closed_err())?
     }
 

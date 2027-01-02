@@ -93,6 +93,7 @@ const PAIRS: Array<[string, string, string]> = [
   ["Run to Cursor Line (运行到光标行)", "运行到光标行", "Run to Cursor Line"],
   ["Step Instruction (汇编单步)", "汇编单步", "Step Instruction"],
   ["Toggle Breakpoint", "切换断点", "Toggle Breakpoint"],
+  ["Breakpoints…", "条件断点与观察点…", "Breakpoints…"],
   ["Call Stack & Locals", "调用栈与局部变量", "Call Stack & Locals"],
   ["Disassembly Window (反汇编)", "反汇编窗口", "Disassembly Window"],
   ["Memory Window (内存)", "内存窗口", "Memory Window"],

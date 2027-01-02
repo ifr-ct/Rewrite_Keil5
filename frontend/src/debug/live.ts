@@ -1,6 +1,7 @@
 import { $, PALETTE, activateTab, api, appendOutputLine, el, logEvent, normalizePathKey, openOutputPanel, resolveEffectiveRunConfig, state, tsNow } from "../core/state";
 import type { DebugStartMode, WatchVar } from "../core/types";
 import { setDebugMode } from "../core/shell";
+import { getSavedConfigForSource, openBreakpointsDialog, registerBreakpointsDialogCallbacks } from "./breakpointsDialog";
 import { getMonacoEditor, getSelectedVariableExpression, renderBreakpointsList, syncEditorDecorations } from "../editor/monaco";
 import { openEditorFile } from "../editor/tabs";
 import { refreshMemoryUsage } from "../project/project";
@@ -997,6 +998,7 @@ export function renderWatchTable(idx: number, tbodyId: string): void {
     nameChildren.push(el("span", { class: "keil-tree-label mono", text: w.name }));
 
     const tLabel = formatWatchTypeLabel(w);
+    const watchExpr = w.path || w.name;
     const actionCell = row.depth === 0
       ? el("td", { style: "white-space:nowrap" }, [
           el("button", {
@@ -1005,6 +1007,18 @@ export function renderWatchTable(idx: number, tbodyId: string): void {
             text: "📈",
             title: "添加到示波器",
             onclick: () => addWatchVarToScope(w),
+          }),
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "◆",
+            title: "设为数据断点 (Watchpoint)…",
+            onclick: () => openBreakpointsDialog({
+              expression: watchExpr,
+              access: "write",
+              size: 1,
+              size_unit: "objects",
+            }),
           }),
           el("button", {
             type: "button",
@@ -1018,9 +1032,35 @@ export function renderWatchTable(idx: number, tbodyId: string): void {
             },
           }),
         ])
-      : el("td", {});
+      : el("td", { style: "white-space:nowrap" }, [
+          el("button", {
+            type: "button",
+            class: "btn btn-xs",
+            text: "◆",
+            title: "设为数据断点 (Watchpoint)…",
+            onclick: () => openBreakpointsDialog({
+              expression: watchExpr,
+              access: "write",
+              size: 1,
+              size_unit: "objects",
+            }),
+          }),
+        ]);
 
-    tbody.appendChild(el("tr", { "data-watch-key": row.key, "data-watch-shape": watchRowShape(row), class: row.depth > 0 ? "keil-csl-local" : "" }, [
+    tbody.appendChild(el("tr", {
+      "data-watch-key": row.key,
+      "data-watch-shape": watchRowShape(row),
+      class: row.depth > 0 ? "keil-csl-local" : "",
+      oncontextmenu: (e: MouseEvent) => {
+        e.preventDefault();
+        openBreakpointsDialog({
+          expression: watchExpr,
+          access: "write",
+          size: 1,
+          size_unit: "objects",
+        });
+      },
+    }, [
       el("td", {
         title: w.address != null ? `${w.path || w.name} @ 0x${w.address.toString(16).padStart(8, "0")}` : (w.path || w.name),
         ondblclick: () => { if (w.has_children) toggleWatchExpand(idx, w); },
@@ -1513,15 +1553,22 @@ export function syncPeriodicDebugTimer(): void {
     clearInterval(state.periodicDebugTimer);
     state.periodicDebugTimer = null;
   }
-  const hasArmedBreakpoints = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0;
+  const hasArmedBreakpoints = (state.boundBreakpoints?.length ?? 0) > 0
+    || state.sourceBreakpoints.size > 0
+    || (state.breakpointConfigs || []).some((c) => c.enabled);
+  const hasAdvancedBp = (state.boundBreakpoints || []).some((b) =>
+    b.enabled !== false && (b.kind === "watchpoint" || Boolean(b.condition) || (b.hit_count_target || 1) > 1),
+  );
   const alreadyHalted = state.lastDebugSnapshot?.halted === true;
   if (!state.activeSession || (!state.periodicWindowUpdate && (!hasArmedBreakpoints || alreadyHalted))) {
     return;
   }
-  const intervalMs = state.periodicWindowUpdate ? 500 : 350;
+  const intervalMs = hasAdvancedBp ? 100 : state.periodicWindowUpdate ? 500 : 350;
   state.periodicDebugTimer = window.setInterval(async () => {
     if (!state.activeSession || periodicDebugInFlight) return;
-    const armed = (state.boundBreakpoints?.length ?? 0) > 0 || state.sourceBreakpoints.size > 0;
+    const armed = (state.boundBreakpoints?.length ?? 0) > 0
+      || state.sourceBreakpoints.size > 0
+      || (state.breakpointConfigs || []).some((c) => c.enabled);
     const haltedNow = state.lastDebugSnapshot?.halted === true;
     if (!state.periodicWindowUpdate && (!armed || haltedNow)) return;
     periodicDebugInFlight = true;
@@ -1536,10 +1583,12 @@ export function syncPeriodicDebugTimer(): void {
       periodicDebugFailures = 0;
       const cur = state.lastDebugSnapshot;
       const next = json.data;
+      const hasLogs = Array.isArray(next.breakpoint_logs) && next.breakpoint_logs.length > 0;
       const changed = !cur
         || cur.halted !== next.halted
         || cur.pc !== next.pc
-        || cur.halt_call_count !== next.halt_call_count;
+        || cur.halt_call_count !== next.halt_call_count
+        || hasLogs;
       if (changed) renderDebugSnapshot(next);
     } catch {
       periodicDebugFailures += 1;
@@ -1847,10 +1896,23 @@ export function renderDebugSnapshot(snap: any): void {
   $("dbgModeBadge").textContent = snap.halted
     ? `HALTED${snap.pc != null ? ` @ 0x${snap.pc.toString(16).padStart(8, "0")}` : ""} (cnt=${snap.halt_call_count})`
     : `LIVE (halt=${snap.halt_call_count})`;
+  if (!state.isBuilding && $("buildOutputStatus")) {
+    $("buildOutputStatus").textContent = snap.halted ? "Debug halted" : "Debug live";
+  }
   $("haltStatus").textContent = `Halt: ${snap.halt_call_count}`;
 
+  if (Array.isArray(snap.breakpoint_logs) && snap.breakpoint_logs.length) {
+    for (const line of snap.breakpoint_logs) {
+      appendOutputLine(`[${tsNow()}] ${line}`);
+      logEvent(line, "info");
+    }
+  }
+  if (snap.stop_reason === "watchpoint" || snap.stop_reason === "conditional_breakpoint") {
+    logEvent(`Stopped by ${snap.stop_reason}${snap.pc != null ? ` @ 0x${snap.pc.toString(16).padStart(8, "0")}` : ""}`, "info");
+  }
   renderCallStackLocals(snap);
   renderBreakpointsList(snap.breakpoints || [], snap.breakpoint_details || []);
+  window.__mcuOnBreakpointsUpdated?.();
   syncPeriodicDebugTimer();
 
   const regsGrid = $("coreRegsGrid");
@@ -2195,7 +2257,7 @@ export async function debugReset(halt = true): Promise<void> {
 }
 
 export async function syncSourceBreakpointsToTarget(): Promise<void> {
-  if (!state.activeSession || !state.sourceBreakpoints.size) return;
+  if (!state.activeSession) return;
   let lastSnap: any = null;
   let boundCount = 0;
   for (const [key, set] of Array.from(state.sourceBreakpoints.entries())) {
@@ -2203,9 +2265,19 @@ export async function syncSourceBreakpointsToTarget(): Promise<void> {
     const filePath = openTab?.path || key;
     const baseName = (filePath.split(/[\\/]/).pop() || filePath).toLowerCase();
     for (const ln of Array.from(set)) {
+      const cfg = getSavedConfigForSource(filePath, ln);
       const { json } = await api("/api/debug/breakpoint", {
         method: "POST",
-        body: JSON.stringify({ session_id: state.activeSession?.session_id, action: "set", file: filePath, line: ln }),
+        body: JSON.stringify({
+          session_id: state.activeSession?.session_id,
+          action: "set",
+          file: filePath,
+          line: ln,
+          condition: cfg?.condition || undefined,
+          hit_count_target: cfg?.hit_count_target || undefined,
+          command: cfg?.command || undefined,
+          enabled: cfg ? cfg.enabled : true,
+        }),
       });
       if (json.ok) {
         lastSnap = json.data;
@@ -2236,11 +2308,36 @@ export async function syncSourceBreakpointsToTarget(): Promise<void> {
       }
     }
   }
+  for (const cfg of state.breakpointConfigs || []) {
+    if (cfg.kind !== "watchpoint") continue;
+    const { json } = await api("/api/debug/breakpoint", {
+      method: "POST",
+      body: JSON.stringify({
+        session_id: state.activeSession?.session_id,
+        action: "set",
+        kind: "watchpoint",
+        expression: cfg.expression,
+        condition: cfg.condition || undefined,
+        hit_count_target: cfg.hit_count_target || undefined,
+        command: cfg.command || undefined,
+        access: cfg.access || "write",
+        size: cfg.size || 1,
+        size_unit: cfg.size_unit || "bytes",
+        enabled: cfg.enabled,
+      }),
+    });
+    if (json.ok) {
+      lastSnap = json.data;
+      boundCount += 1;
+    } else {
+      logEvent(`Sync watchpoint ${cfg.expression} failed: ${json.error?.message || "error"}`, "error");
+    }
+  }
   if (lastSnap) renderDebugSnapshot(lastSnap);
   syncEditorDecorations();
   syncPeriodicDebugTimer();
   if (boundCount > 0) {
-    appendOutputLine(`*** Synced ${boundCount} source breakpoint(s) to target ***`);
+    appendOutputLine(`*** Synced ${boundCount} breakpoint(s)/watchpoint(s) to target ***`);
   }
 }
 
@@ -2315,6 +2412,14 @@ export async function startDebugSession(modeOverride?: DebugStartMode): Promise<
 export function initDebugEvents(): void {
   window.__mcuOnAddWatchChannel = (channel) => addSelectedVarToWatch(channel);
   window.__mcuOnBreakpointChanged = () => syncPeriodicDebugTimer();
+  registerBreakpointsDialogCallbacks(
+    (snap) => renderDebugSnapshot(snap),
+    () => {
+      syncEditorDecorations();
+      renderBreakpointsList();
+      syncPeriodicDebugTimer();
+    },
+  );
 
   $("tuneDialog").addEventListener("close", async () => {
     const val = $("tuneDialog").returnValue;
